@@ -13,7 +13,9 @@ vertex Varying trailVertex(uint v [[vertex_id]], uint i [[instance_id]],
                            const device Item* items [[buffer(0)]], constant View& view [[buffer(1)]]) {
     float2 uv = float2(v & 1, v >> 1);
     Item b = items[i];
-    float2 xy = (b.rect.xy + uv * b.rect.zw) / view.size;
+    float2 xy = b.rect.xy + uv * b.rect.zw;
+    if (b.params.x == 11) xy.x += (uv.y - 0.5) * b.rect.w * b.params.z;
+    xy /= view.size;
     return {float4(xy * float2(2,-2) + float2(-1,1),0,1),uv,b.rect.zw,b.color,b.edge,b.params};
 }
 
@@ -27,6 +29,27 @@ float noise(float2 p) {
     return mix(mix(hash21(i),hash21(i+float2(1,0)),f.x),
                mix(hash21(i+float2(0,1)),hash21(i+1),f.x),f.y);
 }
+
+// Signed inset from the superelliptic silhouette, shared by the bar and
+// its bloom. The same corner cap also works for very short notes.
+float barInset(float2 d, float2 halfSize, float rounding) {
+    float corner = min(halfSize.x,halfSize.y)*rounding;
+    float2 v = max(corner-d,0.0);
+    float2 v2 = v*v;
+    return min(min(d.x,d.y),corner-sqrt(sqrt(dot(v2,v2))));
+}
+
+// Integrate a separable Gaussian over the bar using a smooth approximation
+// of the normal CDF. Short notes naturally contribute less light.
+float blurredBar(float2 offset, float2 halfBar, float sigma) {
+    // Beyond four sigmas the tails are below 8-bit precision. Keep fast tanh finite
+    // even for the far end of a sustained, narrow note.
+    float4 x = clamp(float4(halfBar-offset,halfBar+offset)/sigma,-4.0,4.0);
+    float4 cdf = 0.5+0.5*tanh(0.797885*x*(1.0+0.044715*x*x));
+    float2 coverage = cdf.xy+cdf.zw-1.0;
+    return coverage.x*coverage.y;
+}
+
 fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buffer(1)]],
                              texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -54,21 +77,18 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
         if(in.position.y > view.strike+0.5) discard_fragment();
         float2 halfSize=size*0.5;
         float2 d = min(uv,1-uv)*size;
-        // Continuous superelliptic corners, capped by the smaller dimension
-        // even for staccato bars. Shading never changes the silhouette.
-        float corner = min(halfSize.x,halfSize.y)*in.params.w;
-        float2 v = max(corner-d,0.0);
-        float2 v2 = v*v;
-        float dist = min(min(d.x,d.y),corner-sqrt(sqrt(dot(v2,v2))));
+        float dist = barInset(d, halfSize, in.params.w);
         float edge = 1-smoothstep(in.params.z-0.6,in.params.z+0.6,dist);
         if(in.params.z==0) edge=0;
         float3 color=c.rgb;
         if(kind==4) {
             float facet = saturate(1.0 - dist/max(1.0,halfSize.x*0.43));
-            float gleam = pow(saturate(1-abs(uv.y-0.26+0.12*p.x)*3.3),3.0);
+            // Reflections slide across the facets as the bar falls.
+            float band = (in.position.y-view.strike+0.38*in.position.x)/size.x;
+            float gleam = pow(0.5+0.5*cos(1.3*band+0.9*p.x+1.45*uv.y),5.0);
             float bevel = 0.24 + 0.40*uv.x + 0.25*(1-uv.y);
-            color *= 0.83+0.24*uv.y+0.14*p.x;
-            color += facet*bevel*in.edge.rgb*0.55 + (0.13+facet*0.66)*gleam*in.edge.rgb;
+            color *= 0.78+0.20*uv.y+0.12*p.x;
+            color += facet*bevel*in.edge.rgb*0.48 + (0.28+facet*0.56)*gleam*in.edge.rgb;
         }
         color=mix(color*amp,in.edge.rgb*(kind==4 ? 0.97 : 1.0),edge);
         float alpha = smoothstep(-0.28,0.72,dist);
@@ -91,20 +111,44 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
     }
     // Additive light uses zero source alpha with premultiplied blending.
     if(kind==8) {
-        float2 q=max(abs(p)-in.params.zw,0.0)/max(float2(0.01),1-in.params.zw);
-        return float4(c.rgb*exp(-dot(q,q)*4.3)*amp,0);
+        float pad = in.params.z;
+        if(pad==0) {
+            float line = 0.58*exp(-p.y*p.y*6.5) + 0.42*exp(-abs(p.y)*14.0);
+            return float4(c.rgb*line*amp,0);
+        }
+        float2 halfBar = size*0.5-pad;
+        float2 offset = abs(p)*size*0.5;
+        float r = max(0.0,-barInset(halfBar-offset,halfBar,in.params.w))/pad;
+        float rim = exp(-r*12.0)*saturate(halfBar.y*8.0/pad);
+        float bloom = 0.36*rim + 0.64*blurredBar(offset,halfBar,pad*0.31);
+        return float4(c.rgb*bloom*amp,0);
     }
     if(kind==9) {
-        float r=dot(p,p);
-        float star=exp(-abs(p.y)*30.0-abs(p.x)*4.0);
-        float halo=exp(-r*5.2);
-        return float4((c.rgb*(halo+star)*0.86+float3(exp(-r*42.0)*1.65))*amp,0);
+        // Light spreads up the roll and along the rail, with a shorter
+        // reflection on the key below the contact point.
+        float2 q = float2(p.x, p.y*(p.y>0 ? 1.7 : 1.0));
+        float r = dot(q,q);
+        float halo = 0.50*exp(-r*5.8) + 0.86*exp(-r*26.0);
+        float streak = exp(-abs(p.y)*38.0-p.x*p.x*5.4);
+        float core = exp(-r*65.0);
+        return float4((c.rgb*(halo+streak*0.62)+core*1.8)*amp,0);
+    }
+    if(kind==11) {
+        float r = dot(p,p);
+        float spark = exp(-r*mix(6.0,16.0,in.params.w));
+        float3 light = c.rgb*exp(-r*4.8)*0.56 + mix(c.rgb,float3(1),0.7)*spark;
+        return float4(light*amp,0);
     }
     float age=in.params.z, seed=in.params.w;
-    float2 q=float2(p.x+0.32*p.y,p.y);
-    float wisps=noise(q*float2(3,1.8)+float2(seed,age*2.5));
-    float f=noise(q*float2(7,3)+float2(seed*3,age*3.5));
-    q.x+=0.38*(wisps-0.5);
-    float t=exp(-dot(q,q)*3.4)*smoothstep(0.34,0.92,wisps*0.69+f*0.51);
-    return float4(c.rgb*t*amp,0);
+    // Warp a pair of noise bands in the moving plume's local coordinates.
+    // The envelope goes to zero before the edge of the instance.
+    float2 q = float2(p.x+(fract(seed)-0.5)*1.6*p.y,p.y);
+    float2 flow = float2(seed,age*1.8);
+    float curl = noise(q*1.9+flow)-0.5;
+    q.x += 0.48*curl;
+    float mist = noise(q*float2(3.6,1.9)+flow);
+    float threads = noise(q*float2(9,3.2)+flow*1.7);
+    float envelope = pow(saturate(1.0-dot(p,p)),2.0);
+    float vapor = smoothstep(0.28,0.93,mist*0.7+threads*0.5);
+    return float4(c.rgb*amp*envelope*(0.08+0.86*vapor),0);
 }

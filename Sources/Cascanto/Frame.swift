@@ -83,35 +83,51 @@ struct PlaybackSample {
     let clock: Playhead?
 }
 
+/// A separate PCG hash stream for each onset. Sampling a burst at any age
+/// gives the same trajectories, independent of the number of frames drawn.
+private struct StrikeRandom {
+    private var state: UInt32
+
+    init(_ note: Note) {
+        state = UInt32(truncatingIfNeeded: note.tick &* 128 &+ note.pitch)
+    }
+
+    mutating func next() -> Float {
+        state = state &* 747_796_405 &+ 2_891_336_453
+        let word = ((state >> ((state >> 28) + 4)) ^ state) &* 277_803_737
+        return Float(((word >> 22) ^ word) >> 8) / 16_777_216
+    }
+}
+
 /// Only the playhead can trigger a strike. Once triggered, its lifetime is
 /// measured in host seconds, including time spent paused or past the last note.
 private struct StrikeEffects {
     struct Trail {
-        let birth: Double, pitch: Int, color: Vec, force: Float, seed: Float
+        let birth: Double, pitch: Int, color: Vec, force: Float, random: StrikeRandom
     }
     struct KeyLight {
-        var lastTrail = -Double.infinity, lastStrike = -Double.infinity
+        static let fadeTime = 0.2
+        var lastTrail = -Double.infinity, lastStrike = -Double.infinity, lastLit = -Double.infinity
         var color = Vec.zero
         var strength: Float = 0
+
+        func intensity(at now: Double) -> Float {
+            let release = max(0, 1 - Float((now - lastLit) / Self.fadeTime))
+            return strength * release * release
+        }
     }
     private(set) var trails = [Trail]()
     private(set) var lights = [KeyLight](repeating: KeyLight(), count: 128)
     private var lastPosition: Double?
     private var epoch: Double?
-    private var lastPlaying = -Double.infinity
     private(set) var now = 0.0
     private var rate = 1.0
     private var firstOnset: Double?
     private var lifetime = 0.0
 
-    private func fade(since start: Double) -> Float {
-        max(0, 1 - Float(now - start) / 0.2)
-    }
-    var release: Float { fade(since: lastPlaying) }
-
     /// Return the earliest time to query, including short notes that started
     /// and ended between frames. Paused views only need the visible roll.
-    mutating func begin(time: Double, duration: Double, sample: PlaybackSample?, settings: Settings) -> Double {
+    mutating func begin(time: Double, sample: PlaybackSample?, settings: Settings) -> Double {
         let clock = sample?.clock
         now = sample?.now ?? time
         rate = clock?.rate ?? 1
@@ -133,11 +149,8 @@ private struct StrikeEffects {
             firstOnset = nil
         }
         guard let firstOnset else { return time }
-        if time < duration {
-            lastPlaying = now
-            for k in lights.indices { lights[k].strength = 0 }
-        }
-        return min(time, max(firstOnset, time - lifetime * rate))
+        let history = settings.glow > 0 ? max(KeyLight.fadeTime, lifetime) : 0
+        return min(time, max(firstOnset, time - history * rate))
     }
 
     mutating func visit(_ note: Note, time: Double, light: Vec, force: Float) {
@@ -148,17 +161,19 @@ private struct StrikeEffects {
             lights[k].lastStrike = birth
             if now - birth < lifetime && birth - lights[k].lastTrail > lifetime / 7 {
                 lights[k].lastTrail = birth
-                let seed = Float((note.tick &* 31 &+ k &* 19) & 1023)
-                trails.append(Trail(birth: birth, pitch: k, color: light, force: force, seed: seed))
+                trails.append(Trail(birth: birth, pitch: k, color: light, force: force, random: StrikeRandom(note)))
             }
         }
-        if time < note.end {
-            let attack = fade(since: lights[k].lastStrike)
-            let strength = (0.5 + force * 0.55) * (0.56 + 0.65 * attack)
-            if strength > lights[k].strength {
-                lights[k].color = light
-                lights[k].strength = strength
-            }
+        // Let each key decay independently on release, even for a staccato
+        // note that passed entirely between two samples of the playhead.
+        guard time < note.end || note.start >= firstOnset else { return }
+        let lit = now - max(0, time - note.end) / rate
+        let attack = max(0, 1 - Float((lit - lights[k].lastStrike) / KeyLight.fadeTime))
+        let strength = (0.42 + force * 0.68) * (0.68 + 0.58 * attack * attack)
+        if lit > lights[k].lastLit || (lit == lights[k].lastLit && strength > lights[k].strength) {
+            lights[k].lastLit = lit
+            lights[k].color = light
+            lights[k].strength = strength
         }
     }
 }
@@ -184,7 +199,7 @@ final class Frame {
         items.removeAll(keepingCapacity: true)
         bars.removeAll(keepingCapacity: true)
         if lastID != song.id || sample == nil { effects = StrikeEffects() }
-        let from = effects.begin(time: time, duration: song.duration, sample: sample, settings: s)
+        let from = effects.begin(time: time, sample: sample, settings: s)
         let w = Float(stage.width)
         let h = Float(stage.height)
         let split = Float(stage.split)
@@ -243,9 +258,13 @@ final class Frame {
             }
         }
         if glow > 0 {
-            add(8, Vec(-w / 2, strike - unit * 1.65, 2 * w, unit * 3.3), look.flare.vector, glow * 0.17, 0.66, 0)
+            add(8, Vec(0, strike - unit * 2, w, unit * 4), look.flare.vector, glow * 0.24)
         }
-        song.visit(from: from, through: time + s.fallTime) { n in
+        // Include the leading glow before the bar itself crosses the divider.
+        let margin = glow > 0 ? max(1.5, unit * Float(look.barWidth)) * 2 : 0
+        let clipTop = split - max(unit, margin * 2)
+        var remainingHalos = 3500
+        song.visit(from: from, through: time + s.fallTime + Double(margin / max(1, speed))) { n in
             guard piano.pitches.contains(n.pitch) else { return }
             let key = piano[n.pitch]
             let color: Vec
@@ -263,17 +282,20 @@ final class Frame {
             }
             guard n.end > time else { return }
             let bottom = min(strike + unit * 0.6, strike + Float(age) * speed)
-            let top = max(split - unit, min(bottom - max(2, w / 900), strike - Float(n.end - time) * speed))
+            let top = max(clipTop, min(bottom - max(2, w / 900), strike - Float(n.end - time) * speed))
             let bw = max(1.5, key.width * Float(look.barWidth))
             let bh = max(1.5, bottom - top)
             let edge = look.coloredEdges ? (color * 0.55 + Vec(repeating: 0.45)) : look.edge.vector
             let x = key.middle - bw * 0.5
-            if glow > 0 && bars.count < 3500 {
-                let halo = min(unit * 1.1, bw)
+            if glow > 0 && remainingHalos > 0 {
+                let halo = bw * 2
+                guard bottom + halo > split else { return }
+                remainingHalos -= 1
                 add(
-                    8, Vec(x - halo, top - halo, bw + 2 * halo, bh + 2 * halo), color, glow * 0.24 * force,
-                    bw / (bw + 2 * halo), bh / (bh + 2 * halo))
+                    8, Vec(x - halo, top - halo, bw + 2 * halo, bh + 2 * halo), color,
+                    glow * (0.25 + 0.75 * force), halo, Float(look.rounding))
             }
+            guard bottom > split else { return }
             let intensity = (key.black ? 0.70 : 0.96) * (0.68 + 0.38 * force)
             bars.append(
                 Instance(
@@ -285,13 +307,7 @@ final class Frame {
         animating = false
         for trail in effects.trails where piano.pitches.contains(trail.pitch) {
             let t = Float((effects.now - trail.birth) / look.trailLength)
-            let drift = sin(trail.seed) * t * unit * 1.96
-            let cx = piano[trail.pitch].middle + drift
-            let cy = strike - t * min(unit * 6, horizon * 0.74)
-            let size = unit * (1.3 + 1.6 * t)
-            add(
-                10, Vec(cx - size * 0.5, cy - size * 0.82, size, size * 1.64),
-                trail.color, glow * (1 - t) * trail.force * 0.76, t, trail.seed)
+            drawTrail(trail, age: t, piano: piano, strike: strike, horizon: horizon, glow: glow)
             animating = true
         }
         add(0, Vec(0, strike, w, keyboard), Vec(0.035, 0.033, 0.05, 1))
@@ -305,16 +321,65 @@ final class Frame {
         }
         if glow > 0 {
             add(0, Vec(0, strike - max(1, w / 1200), w, max(1, w / 1100)), look.edge.vector * Vec(1, 1, 1, glow * 0.76))
-            let release = effects.release
-            for k in piano.pitches where effects.lights[k].strength * release > 0 {
-                let size = unit * 5.3
+            for k in piano.pitches {
                 let flare = effects.lights[k]
+                let intensity = flare.intensity(at: effects.now)
+                guard intensity > 0 else { continue }
+                let size = unit * (5.4 + 1.2 * intensity)
                 add(
-                    9, Vec(piano[k].middle - size / 2, strike - size * 0.36, size, size * 0.72),
-                    flare.color, glow * flare.strength * release)
+                    9, Vec(piano[k].middle - size / 2, strike - size * 0.4, size, size * 0.8),
+                    flare.color, glow * intensity)
                 animating = true
             }
         }
         return Uniforms(width: w, height: h, strike: strike, split: split)
+    }
+
+    private func drawTrail(
+        _ trail: StrikeEffects.Trail, age t: Float, piano: PianoLayout, strike: Float, horizon: Float, glow: Float
+    ) {
+        var random = trail.random
+        let unit = piano.width
+        let x = piano[trail.pitch].middle
+        let energy = glow * (0.2 + 0.8 * trail.force)
+        let rise = min(unit * (4 + 2 * random.next()), horizon * 0.78) * (0.65 + 0.4 * trail.force)
+        let drift = (random.next() - 0.5) * 3.2
+        let curl = (random.next() - 0.5) * 1.4
+        let lift = t * (1.65 - 0.65 * t)
+        let wind = drift * lift + curl * sin(.pi * t)
+        let center = x + wind * unit
+        let y = strike - rise * lift
+        let width = unit * (1.6 + 1.8 * t)
+        let height = unit * (2.2 + 2.6 * t)
+        add(
+            10, Vec(center - width / 2, y - height / 2, width, height), trail.color,
+            energy * (1 - t), t, random.next() * 256)
+
+        // A shared current keeps the sparks together. Stagger their emission,
+        // then let individual grains separate, slow down and go out of focus.
+        for _ in 0..<(10 + Int(16 * trail.force)) {
+            let delay = random.next() * 0.22
+            let life = 0.55 + random.next() * 0.45
+            let spread = random.next() - 0.5
+            let speed = 0.62 + random.next() * 0.9
+            let phase = random.next() * 2 * Float.pi
+            let glint = random.next() < 0.1
+            let focus = random.next()
+            let u = (t - delay) / (life - delay)
+            guard u > 0, u < 1 else { continue }
+
+            let progress = u * (1.55 - 0.55 * u)
+            let sway = 0.18 * sin(phase + u * 5)
+            let dx = wind * progress + spread * (0.45 + 2.6 * progress) + sway
+            let cx = x + unit * dx
+            let cy = strike - rise * speed * progress
+            let blur = (1 - focus) * 0.16 + u * 0.08
+            let w = max(2.5, unit * (0.13 + blur))
+            let h = glint ? unit * (0.85 + speed * 0.7) : w * (1.6 - 0.5 * u)
+            let brightness = energy * min(1, u * 14) * (1 - u * u) * (0.42 + focus * 0.84)
+            add(
+                11, Vec(cx - w / 2, cy - h / 2, w, h), trail.color,
+                brightness, -0.5 * spread - 0.15 * wind, focus)
+        }
     }
 }

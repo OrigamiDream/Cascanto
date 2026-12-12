@@ -122,6 +122,97 @@ struct RenderingTests {
         #expect(!frame.animating)
     }
 
+    @Test func particlesVaryPerOnsetAndFollowTheClockAcrossSkippedFrames() throws {
+        let notes = [0, 1024].map { Note(tick: $0, off: $0 + 256, pitch: 60, track: 0, channel: 0, velocity: 90) }
+        let song = try Song(
+            id: UUID(), ppq: 512, tracks: 1, notes: notes, tempos: [0: 500_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let stage = Stage(width: 1040, height: 800, divider: 0.5)
+        let frame = Frame()
+        let clock = Playhead(position: 0, hostTime: 8, rate: 1)
+        var settings = Settings()
+        settings.look.trailLength = 0.5
+        func particles(_ time: Double, live: Bool = true) -> [Vec] {
+            _ = frame.make(
+                stage: stage, song: song, time: time, settings: settings, page: nil,
+                sample: live ? PlaybackSample(now: 8 + time, clock: clock) : nil)
+            return frame.items.filter { $0.params.x == 11 }.map(\.rect)
+        }
+        let first = particles(0.125)
+        try #require(first.count > 1)
+        #expect(first[0] != first[1])
+        #expect(particles(0.1875) != first)
+        #expect(particles(1.125) != first)
+        #expect(particles(0.125, live: false) == first)
+        _ = particles(0.0625)
+        #expect(particles(0.125) == first)
+        settings.trails = false
+        #expect(particles(0.15625).isEmpty)
+        #expect(!frame.items.contains { $0.params.x == 10 })
+        #expect(frame.items.contains { $0.params.x == 9 })
+    }
+
+    @Test func shortStrikeFadesIndependentlyOfHeldKeysWithoutTrails() throws {
+        let notes = [
+            Note(tick: 0, off: 20, pitch: 60, track: 0, channel: 0, velocity: 90),
+            Note(tick: 0, off: 500, pitch: 72, track: 0, channel: 0, velocity: 90),
+        ]
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1, notes: notes, tempos: [0: 500_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let frame = Frame()
+        var settings = Settings()
+        settings.trails = false
+        let clock = Playhead(position: 0, hostTime: 8, rate: 1)
+        func lights(_ time: Double) -> [Float] {
+            _ = frame.make(
+                stage: Stage(width: 1040, height: 800, divider: 0.5), song: song, time: time, settings: settings,
+                page: nil, sample: PlaybackSample(now: 8 + time, clock: clock))
+            return frame.items.filter { $0.params.x == 9 }.map { $0.params.y }
+        }
+        let attack = lights(0.05)
+        let release = lights(0.15)
+        try #require(attack.count == 2 && release.count == 2)
+        #expect(attack[0] > release[0] && release[0] < release[1])
+        #expect(lights(0.25).count == 1)
+    }
+
+    @MainActor @Test func bloomLeadsTheBarAndStaysContinuousAlongLongBlackNotes() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let renderer = try MetalStage(device: device)
+        let stage = Stage(width: 1040, height: 800, divider: 0.5)
+        let (target, pass) = try renderer.renderTarget(for: stage)
+        let note = Note(tick: 2100, off: 3600, pitch: 61, track: 0, channel: 0, velocity: 110)
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1, notes: [note], tempos: [0: 500_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        var settings = Settings()
+        settings.look.guides = false
+        settings.fallTime = 2
+        let x = Int(PianoLayout(range: settings.keys, extent: song.extent, width: Float(stage.width))[61].middle)
+        func render(_ time: Double) throws {
+            let command = try #require(
+                renderer.draw(stage: stage, song: song, time: time, settings: settings, page: nil, pass: pass))
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+        }
+        func blue(_ dx: Int, _ y: Int) -> Int {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x + dx, y, 1, 1), mipmapLevel: 0)
+            return Int(pixel[0])
+        }
+        try render(0.075)  // The note is four pixels above the divider.
+        #expect(blue(0, 400) > blue(32, 400) + 10)
+        #expect(blue(0, 399) == blue(32, 399))
+        try render(1.6)  // The note now spans y = 400...640.
+        for y in [420, 520, 620] {
+            #expect(blue(6, y) > blue(12, y) && blue(12, y) > blue(32, y))
+        }
+        settings.glow = 0
+        try render(1.6)
+        #expect(blue(6, 520) == blue(32, 520))
+    }
+
     @MainActor @Test func wholeNoteHighlightFollowsPrintedInk() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let renderer = try MetalStage(device: device)
