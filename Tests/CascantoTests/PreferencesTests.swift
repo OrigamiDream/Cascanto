@@ -50,16 +50,16 @@ import Testing
     @Test func generalPreferencesPersistAndMissingFoldersFallBackToMacOS() throws {
         defer { store.removePersistentDomain(forName: suite) }
         let preferences = Preferences(store: store)
-        #expect(preferences.showExample && !preferences.showInspector)
+        #expect(!preferences.showExample && !preferences.showInspector)
         #expect(preferences.availableDirectory == nil)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         preferences.directory = folder
-        preferences.showExample = false
+        preferences.showExample = true
         preferences.showInspector = true
         let restored = Preferences(store: store)
         #expect(restored.availableDirectory == folder)
-        #expect(!restored.showExample && restored.showInspector)
+        #expect(restored.showExample && restored.showInspector)
         try FileManager.default.removeItem(at: folder)
         #expect(restored.availableDirectory == nil)
         restored.directory = nil

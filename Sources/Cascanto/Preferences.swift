@@ -19,7 +19,7 @@ import SwiftUI
     init(store: UserDefaults = .standard) {
         self.store = store
         directory = store.string(forKey: "projectDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
-        showExample = store.object(forKey: "showExampleOnLaunch") as? Bool ?? true
+        showExample = store.bool(forKey: "showExampleOnLaunch")
         showInspector = store.bool(forKey: "showInspectorInNewProjects")
     }
 
@@ -144,7 +144,7 @@ private struct GeneralPreferences: View {
                 }
             }
             Section("Workspace") {
-                Toggle("Open Daybreak on launch", isOn: $preferences.showExample)
+                Toggle("Open Daybreak when there are no recent projects", isOn: $preferences.showExample)
                 Toggle("Show the inspector in new projects", isOn: $preferences.showInspector)
             }
         }.formStyle(.grouped)

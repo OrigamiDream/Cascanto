@@ -25,7 +25,7 @@ struct Studio: View {
         .background(.background)
         .overlay { if over { RoundedRectangle(cornerRadius: 9).stroke(.tint, lineWidth: 5).allowsHitTesting(false) } }
         .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
+            let files = urls.filter(MIDIFile.recognizes)
             guard !files.isEmpty else { return false }
             player.add(files)
             return true
@@ -54,7 +54,7 @@ private struct Welcome: View {
     var body: some View {
         VStack(spacing: 18) {
             Image(systemName: "pianokeys").font(.system(size: 54, weight: .light)).foregroundStyle(.tint)
-            Text("New MIDI Project").font(.largeTitle.weight(.semibold))
+            Text("New Cascanto").font(.largeTitle.weight(.semibold))
             Text("Drop a MIDI file here or choose one to begin.").foregroundStyle(.secondary)
             HStack {
                 Button("Choose MIDI…", action: player.chooseFiles).buttonStyle(.borderedProminent)

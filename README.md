@@ -10,7 +10,11 @@ Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for
 
 ## Play
 
-Press **Space** to play the opening example, or **⌘O** to open a Standard MIDI file (format 0 or 1, PPQ timing). **File → Examples** includes two original piano studies, *Daybreak* and *Afterglow*.
+Open a project from Finder, or launch Cascanto to browse **Recent Projects**. Choose cards or a list in the upper right. Cascanto remembers your choice and previews the selected song in each project.
+
+Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically.
+
+Press **⌘O** to open a project or a Standard MIDI file (format 0 or 1, PPQ timing). You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
 
 - Drop MIDI files into the window to build a playlist. **⌘S** saves the songs, order, appearance, and playback settings in a `.cascanto` project.
 - Use **←** and **→** to move by measure. **⌘−** and **⌘=** adjust the speed. **⌘L** toggles repeat.
@@ -21,7 +25,7 @@ Press **Space** to play the opening example, or **⌘O** to open a Standard MIDI
 
 Open **Cascanto → Settings…** with **⌘,**. Changes are saved as you make them.
 
-- **General** sets the starting folder for Open and the first save of a project. You can also start with an empty project and show the inspector in new projects.
+- **General** sets the starting folder for Open and the first save of a project. You can also open *Daybreak* when there are no recent projects and show the inspector in new projects.
 - **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, MIDI imports into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
 - **About** shows the app version and build. Sparkle checks for updates automatically by default. You can turn off background checks or choose **Check for Updates…** at any time.
 

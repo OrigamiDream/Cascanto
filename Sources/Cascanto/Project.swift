@@ -152,6 +152,10 @@ struct Settings: Codable, Equatable, Sendable {
 }
 
 struct MIDIFile: Codable, Identifiable, Equatable, Sendable {
+    static func recognizes(_ url: URL) -> Bool {
+        ["mid", "midi"].contains(url.pathExtension.lowercased())
+    }
+
     var id = UUID()
     let name: String
     let data: Data
@@ -170,6 +174,10 @@ struct MIDIFile: Codable, Identifiable, Equatable, Sendable {
 
 /// Binary property lists keep MIDI bytes verbatim. A project never writes to its imported files.
 struct Project: Codable, Sendable {
+    static func recognizes(_ url: URL) -> Bool {
+        ["cascanto", "miditrail"].contains(url.pathExtension.lowercased())
+    }
+
     var version = 1
     var files: [MIDIFile] = []
     var selected = 0

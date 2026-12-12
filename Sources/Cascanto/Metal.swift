@@ -5,7 +5,9 @@ struct GPUError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-@MainActor final class MetalStage {
+// Each stage belongs to a single screen or preview renderer. Never share its
+// mutable frame and buffer ring between actors.
+final class MetalStage {
     let device: MTLDevice
     let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
@@ -50,6 +52,21 @@ struct GPUError: LocalizedError {
         let masks = image.masks
         let atlas = try upload(masks.pixels, width: masks.width, height: masks.height, format: .r8Unorm)
         return Page(image: image, texture: texture, masks: atlas)
+    }
+
+    func renderTarget(for stage: Stage) throws -> (MTLTexture, MTLRenderPassDescriptor) {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: stage.width, height: stage.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .renderTarget
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw GPUError(message: "Unable to allocate a render target.")
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        return (texture, pass)
     }
 
     private func upload(_ pixels: Data, width: Int, height: Int, format: MTLPixelFormat) throws -> MTLTexture {
@@ -97,5 +114,42 @@ struct GPUError: LocalizedError {
         command.addCompletedHandler { [slots] _ in slots.signal() }
         command.commit()
         return command
+    }
+}
+
+/// Render one still at a time off the main actor. The browser retains only
+/// the thumbnails once the loading task finishes.
+actor ProjectPreviewRenderer {
+    private lazy var renderer = MTLCreateSystemDefaultDevice().flatMap { try? MetalStage(device: $0) }
+
+    func image(for url: URL) throws -> CGImage? {
+        try Task.checkCancellation()
+        let project = try Project.read(Data(contentsOf: url, options: .mappedIfSafe))
+        guard !project.files.isEmpty, let renderer else { return nil }
+        let song = try StandardMIDI().decode(project.files[project.selected])
+        let settings = project.settings
+        let stage = Stage(width: 768, height: 432, divider: settings.divider)
+        let first = song.notes.first
+        let key = stage.key(song: song, tick: first?.tick ?? 0, options: settings.score)
+        let page = try renderer.upload(Engraver().render(song: song, key: key))
+        try Task.checkCancellation()
+
+        let (texture, pass) = try renderer.renderTarget(for: stage)
+        guard
+            let command = renderer.draw(
+                stage: stage, song: song, time: first?.start ?? 0, settings: settings, page: page, pass: pass)
+        else { return nil }
+        command.waitUntilCompleted()
+        guard command.status == .completed,
+            let context = CGContext(
+                data: nil, width: stage.width, height: stage.height, bitsPerComponent: 8,
+                bytesPerRow: stage.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            let bytes = context.data
+        else { return nil }
+        texture.getBytes(
+            bytes, bytesPerRow: context.bytesPerRow, from: MTLRegionMake2D(0, 0, stage.width, stage.height),
+            mipmapLevel: 0)
+        return context.makeImage()
     }
 }

@@ -87,13 +87,47 @@ final class CascantoDocument: NSDocument {
     }
 }
 
-final class Documents: NSDocumentController {
+final class Documents: NSDocumentController, NSWindowDelegate {
+    private var browser: NSWindow?
+
     override var defaultType: String? { CascantoDocument.typeName }
     override func documentClass(forType typeName: String) -> AnyClass? { CascantoDocument.self }
     override func typeForContents(of url: URL) throws -> String {
-        if ["cascanto", "miditrail"].contains(url.pathExtension.lowercased()) { return CascantoDocument.typeName }
+        if Project.recognizes(url) { return CascantoDocument.typeName }
         return try super.typeForContents(of: url)
     }
+
+    func showStartWindow() {
+        if let browser {
+            browser.makeKeyAndOrderFront(nil)
+            return
+        }
+        let projects = RecentProject.available(in: recentDocumentURLs)
+        guard !projects.isEmpty else {
+            if Preferences.shared.showExample {
+                create([Example.daybreak.file], preview: true)
+            } else {
+                create()
+            }
+            return
+        }
+        let view = RecentProjects(projects: projects, documents: self)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: view.initialSize),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = CascantoApp.name
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: view)
+        window.contentMinSize = NSSize(width: 480, height: 310)
+        window.center()
+        browser = window
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) { browser = nil }
 
     @discardableResult func create(_ files: [MIDIFile] = [], preview: Bool = false) -> CascantoDocument {
         let doc = CascantoDocument()
@@ -105,6 +139,7 @@ final class Documents: NSDocumentController {
         addDocument(doc)
         doc.makeWindowControllers()
         doc.showWindows()
+        browser?.close()
         if !files.isEmpty && !preview { doc.updateChangeCount(.changeDone) }
         return doc
     }
@@ -112,13 +147,32 @@ final class Documents: NSDocumentController {
         withContentsOf url: URL, display displayDocument: Bool,
         completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void
     ) {
-        if ["mid", "midi"].contains(url.pathExtension.lowercased()) {
+        if MIDIFile.recognizes(url) {
             do { completionHandler(create([try MIDIFile(url: url)]), false, nil) } catch {
                 completionHandler(nil, false, error)
             }
         } else {
-            super.openDocument(withContentsOf: url, display: displayDocument, completionHandler: completionHandler)
+            super.openDocument(withContentsOf: url, display: displayDocument) {
+                [weak self] document, alreadyOpen, error in
+                if displayDocument, document != nil { self?.browser?.close() }
+                completionHandler(document, alreadyOpen, error)
+            }
         }
+    }
+
+    func open(_ url: URL) {
+        openDocument(withContentsOf: url, display: true) { _, _, error in
+            if let error { NSApp.presentError(error) }
+        }
+    }
+
+    @objc func choose(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        if let folder = Preferences.shared.availableDirectory { panel.directoryURL = folder }
+        panel.allowedContentTypes = [.midi, UTType(exportedAs: CascantoDocument.typeName)]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls { open(url) }
     }
 }
 
@@ -130,44 +184,28 @@ final class Documents: NSDocumentController {
         ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil) : nil
     private var player: Player? { (documents.currentDocument as? CascantoDocument)?.player }
     init(_ documents: Documents) { self.documents = documents }
-    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        if documents.documents.isEmpty {
-            if let path = ProcessInfo.processInfo.environment["CASCANTO_OPEN"] {
-                open(URL(fileURLWithPath: path))
-            } else if Preferences.shared.showExample {
-                documents.create([Example.daybreak.file], preview: true)
-            } else {
-                documents.create()
-            }
+    // Finder can still be opening a document when launch finishes. Let AppKit
+    // tell us when it actually needs an untitled window.
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        if let path = ProcessInfo.processInfo.environment["CASCANTO_OPEN"] {
+            documents.open(URL(fileURLWithPath: path))
+        } else {
+            documents.showStartWindow()
         }
-        NSApp.activate(ignoringOtherApps: true)
-    }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && documents.documents.isEmpty { documents.create() }
         return true
     }
-    private func open(_ url: URL) {
-        documents.openDocument(withContentsOf: url, display: true) { _, _, error in
-            if let error { NSApp.presentError(error) }
-        }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.activate(ignoringOtherApps: true)
     }
     @objc private func settings(_ item: NSMenuItem) {
         PreferencesPanel.show(about: item.tag == 1, updater: updates?.updater)
     }
     @objc private func new(_ item: NSMenuItem) { documents.create() }
-    @objc private func choose(_ item: NSMenuItem) {
-        let panel = NSOpenPanel()
-        if let folder = Preferences.shared.availableDirectory { panel.directoryURL = folder }
-        panel.allowedContentTypes = [.midi, UTType(exportedAs: CascantoDocument.typeName)]
-        panel.allowsMultipleSelection = true
-        if panel.runModal() == .OK { panel.urls.forEach { open($0) } }
-    }
     @objc private func sample(_ item: NSMenuItem) {
         if let example = item.representedObject as? Example { documents.create([example.file], preview: true) }
     }
     @objc private func recent(_ item: NSMenuItem) {
-        if let url = item.representedObject as? URL { open(url) }
+        if let url = item.representedObject as? URL { documents.open(url) }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -224,7 +262,8 @@ final class Documents: NSDocumentController {
         app.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = group("File", in: menu)
         file.addItem(withTitle: "New Project", action: #selector(new), keyEquivalent: "n").target = self
-        file.addItem(withTitle: "Open MIDI or Project…", action: #selector(choose), keyEquivalent: "o").target = self
+        file.addItem(withTitle: "Open MIDI or Project…", action: #selector(Documents.choose), keyEquivalent: "o")
+            .target = documents
         group("Open Recent", in: file).delegate = self
         let samples = group("Examples", in: file)
         for example in Example.allCases {

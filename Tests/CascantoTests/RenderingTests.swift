@@ -45,19 +45,6 @@ struct RenderingTests {
         #expect(abs(slower.rect.w * 2 - before.rect.w) < 0.01)
     }
 
-    private func renderTarget(device: MTLDevice, stage: Stage) throws -> (MTLTexture, MTLRenderPassDescriptor) {
-        let tex = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: stage.width, height: stage.height, mipmapped: false)
-        tex.storageMode = .shared
-        tex.usage = [.renderTarget]
-        let target = try #require(device.makeTexture(descriptor: tex))
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        return (target, pass)
-    }
-
     @MainActor @Test func wholeNoteHighlightFollowsPrintedInk() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let renderer = try MetalStage(device: device)
@@ -74,7 +61,7 @@ struct RenderingTests {
             let key = stage.key(song: song, tick: 0, options: settings.score)
             let image = try Engraver().render(song: song, key: key)
             let page = try renderer.upload(image)
-            let (target, pass) = try renderTarget(device: device, stage: stage)
+            let (target, pass) = try renderer.renderTarget(for: stage)
             let command = try #require(
                 renderer.draw(stage: stage, song: song, time: 1, settings: settings, page: page, pass: pass))
             command.waitUntilCompleted()
@@ -119,7 +106,7 @@ struct RenderingTests {
         let renderer = try MetalStage(device: device)
         let directory = ProcessInfo.processInfo.environment["CASCANTO_RENDER_AUDIT"].map { URL(fileURLWithPath: $0) }
         let stage = Stage(width: 2440, height: 1452, divider: 0.52)
-        let (target, pass) = try renderTarget(device: device, stage: stage)
+        let (target, pass) = try renderer.renderTarget(for: stage)
         var scenes = [(Example.daybreak, 0.0, RollStyle.crystal)]
         if directory != nil {
             scenes += [(.daybreak, 6.4, .frost), (.afterglow, -1, .tracks)]
