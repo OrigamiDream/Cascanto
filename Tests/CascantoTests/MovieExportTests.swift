@@ -15,6 +15,26 @@ struct MovieExportTests {
             ], tempos: [0: 500_000], meters: [0: Meter(count: 2)], keys: [0: 0], markers: [], controls: [])
     }
 
+    @Test func zeroMarginsStillAllowTheLastStrikeAndLastReleaseToFade() throws {
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [
+                Note(tick: 0, off: 1000, pitch: 60, track: 0, channel: 0, velocity: 90),
+                Note(tick: 900, off: 950, pitch: 76, track: 0, channel: 0, velocity: 95),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        var settings = Settings()
+        settings.rate = 2
+        settings.look.trailLength = 1.5
+        let video = MovieSettings(fps: 30, leadingMargin: 0, trailingMargin: 0)
+        func count() -> Int { MovieExport(song: song, settings: settings, video: video).frameCount }
+        // The last attack is at 0.45 s and the held bass key releases at 0.5 s.
+        #expect(count() == 60)
+        settings.trails = false
+        #expect(count() == 22)
+        settings.glow = 0
+        #expect(count() == 15)
+    }
+
     @Test func exportsBothRegionsAndSynchronizedSoundAtPlaybackSpeed() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
@@ -25,7 +45,8 @@ struct MovieExportTests {
         settings.score.bars = 2
         settings.repeatSong = true
         settings.look.background = Tint(0.02, 0.08, 0.35)
-        let video = MovieSettings(width: 640, height: 360, fps: 24)
+        settings.look.trailLength = 1.5
+        let video = MovieSettings(width: 640, height: 360, fps: 24, leadingMargin: 1.5, trailingMargin: 0.5)
         try await MovieExport(song: phrase(), settings: settings, video: video).write(to: url)
         let asset = AVURLAsset(url: url)
         let movies = try await asset.loadTracks(withMediaType: .video)
@@ -33,7 +54,9 @@ struct MovieExportTests {
         let track = try #require(movies.first)
         let audio = try #require(sounds.first)
         let duration = try await asset.load(.duration)
-        #expect(abs(duration.seconds - 1) < 0.002)
+        // The last trail ends at 1.5 + 1.1 / 1.5 + 1.5 seconds, after the
+        // requested 3 seconds. Frame 90 is the first clear frame.
+        #expect(abs(duration.seconds - 91.0 / 24) < 0.002)
         let size = try await track.load(.naturalSize)
         #expect(size == CGSize(width: 640, height: 360))
         let fps = try await track.load(.nominalFrameRate)
@@ -63,24 +86,41 @@ struct MovieExportTests {
             #expect(base[130 * stride + 4] > 220)
             #expect(Int(base[155 * stride + 4]) > Int(base[155 * stride + 6]) + 35)
             #expect(base[350 * stride + 12] > 140)
-            // The first key turns purple on frame 4 and releases on frame 8.
+            // The first key turns purple four frames after the 36-frame lead-in.
             let green = base[350 * stride + Int(piano[60].middle) * 4 + 1]
-            #expect((green < 155) == (4..<8).contains(frame))
+            #expect((green < 155) == (40..<44).contains(frame))
+            // Sparks above the last key are still visible at the requested
+            // cutoff and gone by the end of the extended movie.
+            if frame == 72 || frame == 90 {
+                let x = Int(piano[76].middle)
+                var red: UInt8 = 0
+                for row in 200..<300 {
+                    for column in (x - 40)...(x + 40) {
+                        red = max(red, base[row * stride + column * 4 + 2])
+                    }
+                }
+                #expect((red > 45) == (frame == 72))
+            }
             frame += 1
         }
-        #expect(frame == 24)
+        #expect(frame == 91)
         var firstSound: Double?
+        var release = false
         while let buffer = samples.copyNextSampleBuffer() {
             try buffer.withAudioBufferList { list, _ in
                 let values = UnsafeBufferPointer<Int16>(list[0])
                 if firstSound == nil, let i = values.firstIndex(where: { abs(Int($0)) > 80 }) {
                     firstSound = buffer.presentationTimeStamp.seconds + Double(i / 2) / 48_000
                 }
+                if buffer.presentationTimeStamp.seconds > 2.55 && values.contains(where: { abs(Int($0)) > 80 }) {
+                    release = true
+                }
             }
         }
         try #require(reader.status == .completed)
         let onset = try #require(firstSound)
-        #expect(abs(onset - 0.25 / settings.rate) < 0.01)
+        #expect(abs(onset - (video.leadingMargin + 0.25 / settings.rate)) < 0.01)
+        #expect(release)
     }
 
     @Test func videoOnlySkipsMissingBankAndReplacesDestinationAfterSuccess() async throws {
@@ -107,7 +147,7 @@ struct MovieExportTests {
         let size = try await track.load(.naturalSize)
         #expect(size == CGSize(width: 360, height: 640))
         let duration = try await asset.load(.duration)
-        #expect(abs(duration.seconds - 38.0 / 25) < 0.002)
+        #expect(abs(duration.seconds - 113.0 / 25) < 0.002)
     }
 
     @Test func cancellingDuringEncodingPreservesDestination() async throws {
@@ -153,6 +193,12 @@ struct MovieExportTests {
         player.changed = { _ in edited = true }
         player.showExport()
         #expect(player.inspector && player.inspectorTab == .export)
+        #expect(player.export.video.leadingMargin == 1 && player.export.video.trailingMargin == 2)
+        player.export.leadingMargin = 1.5
+        player.export.trailingMargin = 0
+        #expect(player.export.video.leadingMargin == 1.5 && player.export.video.trailingMargin == 0)
+        #expect(!MovieSettings(leadingMargin: -1).valid)
+        #expect(!MovieSettings(trailingMargin: .infinity).valid)
         for size in ExportSession.Resolution.allCases {
             player.export.resolution = size
             #expect(player.export.video.valid)

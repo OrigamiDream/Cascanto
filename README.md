@@ -37,6 +37,8 @@ MIDI keeps the song’s original tempo and dynamics. Practice speed, playback vo
 
 Press **⌘E** to open the movie options. Choose a resolution, frame rate and video quality. **Custom** accepts even pixel dimensions, including portrait layouts. Leave **Include audio** on to use the current instruments and volume. Click **Export MP4…** to choose a destination.
 
+Under **Timing**, adjust **Leading margin** and **Trailing margin** independently from 0 to 5 seconds in half-second steps. By default, notes approach the keyboard for 1 second before playback and the movie continues for 2 seconds after the song. The last notes can ring out while strike effects fade. If the effects need longer, Cascanto extends the ending automatically. **Movie duration** includes both margins and any extension.
+
 The movie shows the score, piano roll and keyboard with the current colors, effects and divider position. It plays the selected song once from the beginning at the chosen speed. Repeat and playlist transitions are ignored. The default is 1080p at 60 fps with H.264 video and stereo AAC audio.
 
 You can keep working while the movie renders. Return to **Export** to check progress, cancel or show the finished file in Finder. Closing the project cancels an unfinished export. An existing movie is replaced only after the new file is complete.

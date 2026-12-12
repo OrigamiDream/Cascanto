@@ -133,6 +133,7 @@ struct Song: Sendable {
     let markers: [Marker]
     let controls: [Change]
     let duration: Double
+    let lastNoteEnd: Double
     let extent: ClosedRange<Int>
     let audio: PianoPerformance
     let usesEnsemble: Bool
@@ -168,9 +169,11 @@ struct Song: Sendable {
             let ch = Int(sorted[i].channel)
             lastOff[ch] = max(lastOff[ch], sorted[i].off)
         }
+        let lastRelease = max(0, lastOff.max() ?? 0)
+        lastNoteEnd = timeline.seconds(lastRelease)
         // Preserve the audible tail of a held final chord. Empty track padding
         // or unrelated controller events must not create silent bars.
-        var finalTick = max(1, lastOff.max() ?? 0)
+        var finalTick = max(1, lastRelease)
         var pedalDown = [Bool](repeating: false, count: 16)
         for c in self.controls where c.status >> 4 == 11 && c.a == 64 {
             let ch = Int(c.status & 15)
