@@ -82,7 +82,7 @@ enum MusicXML {
         return try builder.song(id)
     }
 
-    private static func attributes(_ element: Element, part: inout Part, into b: ScoreBuilder) throws {
+    private static func attributes(_ element: Element, at tick: Int, part: inout Part, into b: ScoreBuilder) throws {
         if let divisions = element["divisions"] {
             guard let value = divisions.number, value > 0 else { throw ScoreError.invalid }
             part.divisions = value
@@ -111,13 +111,17 @@ enum MusicXML {
         }
         for clef in element.all("clef") {
             let staff = try part.staff(clef.attributes["number"].flatMap(Int.init))
+            let kind: Clef
             switch clef["sign"]?.text {
-            case "G": b.lines[staff].clef = .treble
-            case "F": b.lines[staff].clef = .bass
-            case "C": b.lines[staff].clef = clef["line"]?.integer == 4 ? .tenor : .alto
-            case "percussion": b.lines[staff].clef = .percussion
-            default: break
+            case "G":
+                let shift = clef["clef-octave-change"]?.integer
+                kind = shift == 1 ? .treble8va : shift == -1 ? .treble8vb : .treble
+            case "F": kind = .bass
+            case "C": kind = clef["line"]?.integer == 4 ? .tenor : .alto
+            case "percussion": kind = .percussion
+            default: continue
             }
+            b.setClef(kind, staff: staff, at: tick)
         }
     }
 
@@ -175,7 +179,7 @@ enum MusicXML {
         }
         for event in measure.children {
             switch event.name {
-            case "attributes": try attributes(event, part: &part, into: b)
+            case "attributes": try attributes(event, at: cursor, part: &part, into: b)
             case "direction", "sound":
                 let tick = max(b.start, cursor + (try part.ticks(event["offset"]?.number ?? 0)))
                 direction(event, at: tick, staff: try part.staff(event["staff"]?.integer), into: b)
@@ -218,11 +222,20 @@ enum MusicXML {
                     index = previous.index
                 } else {
                     let count = event["time-modification"]?["actual-notes"]?.integer ?? 0
+                    let normal = event["time-modification"]?["normal-notes"]?.integer ?? 0
+                    // The MusicXML time modification for two-note tremolo
+                    // includes the halving of the displayed note values.
+                    let paired = event["notations"]?["ornaments"]?["tremolo"]?.attributes["type"]
+                    let actual = paired == "start" || paired == "stop" ? count / 2 : count
+                    let tuplet = (2...128).contains(actual) && normal != 1 ? actual : 0
                     let rhythm = Rhythm.written(
                         wholeRest ? "whole" : event["type"]?.text,
-                        dots: min(4, event.all("dot").count), tuplet: (3...128).contains(count) ? count : 0,
+                        dots: min(4, event.all("dot").count), tuplet: tuplet,
                         ticks: duration)
                     var chord = Chord(tick: onset, end: end, rhythm: rhythm, wholeRest: wholeRest, voice: voice)
+                    if tuplet > 0 && (1...128).contains(normal) {
+                        chord.marks.tupletScale = Double(normal) / Double(tuplet)
+                    }
                     chord.marks.grace = grace
                     chord.marks.graceBeams = graceBeams
                     grace.removeAll()
@@ -261,6 +274,9 @@ enum MusicXML {
         return Head(
             pitch: written, on: tick, off: end, incoming: ties.contains("stop") || ties.contains("continue"),
             outgoing: ties.contains("start") || ties.contains("continue"), sound: midi,
+            small: note["type"]?.attributes["size"] == "cue" || note["cue"] != nil,
+            hidden: note.attributes["print-object"] == "no",
+            headValue: note["notehead"]?.attributes["filled"] == "no" ? 2 : nil,
             accidental: note["accidental"] == nil ? nil : written.alteration)
     }
 
@@ -278,6 +294,9 @@ enum MusicXML {
         for entry in note.all("notations").flatMap(\.children) {
             let action = entry.attributes["type"]
             switch entry.name {
+            case "tuplet":
+                if action == "start" { marks.tupletStart = true }
+                if action == "stop" { marks.tupletEnd = true }
             case "slur" where action == "start" || action == "stop":
                 b.span(
                     .slur, staff: staff, tick: tick, begin: action == "start",

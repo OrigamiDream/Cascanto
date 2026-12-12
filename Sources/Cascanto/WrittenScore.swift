@@ -1,10 +1,12 @@
 import Foundation
 
 enum Clef: Sendable {
-    case treble, bass, alto, tenor, percussion
+    case treble, treble8va, treble8vb, bass, alto, tenor, percussion
     var center: Int {
         switch self {
         case .treble, .percussion: 34
+        case .treble8va: 41
+        case .treble8vb: 27
         case .bass: 22
         case .alto: 28
         case .tenor: 26
@@ -23,7 +25,7 @@ struct ScoreMarks: Sendable {
         case marcato = 0xe4ac
         case fermata = 0xe4c0
     }
-    enum Beam { case begin, middle, end }
+    enum Beam { case begin, middle, end, separate }
     struct Tremolo {
         enum Kind { case single, start, stop }
         let kind: Kind
@@ -35,9 +37,19 @@ struct ScoreMarks: Sendable {
     var trillInterval: Int?
     var trillBeats: Int?
     var roll: Roll?
+    var rollStretch = 1.0
+    var fermataStretch = 2.0
+    var tupletScale = 1.0
+    var tupletStart = false
+    var tupletEnd = false
+    struct CrossBeam: Hashable {
+        let staff: Int, voice: Int, tick: Int
+    }
+    var crossBeam: CrossBeam?
     var tremolo: Tremolo?
     var articulations = [Articulation]()
     var stemUp: Bool?
+    var clef: Clef?
     var beam: Beam?
     var lyric: String?
     var grace = [Head]()
@@ -59,6 +71,11 @@ struct WrittenScore: Sendable {
     }
     struct Line: Sendable {
         var clef: Clef
+        var doubleBar = false
+        var changes: [(tick: Int, clef: Clef)] = []
+        func clef(at tick: Int) -> Clef {
+            changes.last { $0.tick <= tick }?.clef ?? clef
+        }
         var fifths = 0
         var chords = [Chord]()
         var dynamics = [Marker]()
@@ -67,11 +84,15 @@ struct WrittenScore: Sendable {
         enum Kind: Hashable { case slur, pedal, octave, hairpin, trill }
         let kind: Kind
         let staff: Int, start: Int, end: Int, value: Int
+        var hidden = false
+        var endStaff: Int?
     }
     var spans = [Span]()
     var title: String?
+    var subtitle: String?
     var composer: String?
     var tempoMarks = Set<Int>()
+    var tempoWords = [Int: String]()
     var staffOffsets = [Double]()
     var staves: [Staff]
     var measures = [Measure]()
@@ -111,11 +132,17 @@ final class ScoreBuilder {
         let staff: Int, number: Int
     }
     private var open = [SpanKey: (tick: Int, value: Int, visible: Bool)]()
-    var tempos = [0: 500_000]
+    private struct Endpoint {
+        let kind: WrittenScore.Span.Kind, staff: Int, start: Int, value: Int
+        let measure: Int, offset: Int, endStaff: Int, hidden: Bool
+    }
+    private var endpoints = [Endpoint]()
+    private var tempos = [0: 500_000]
+    private var tempoTicks = [0]
     var markers = [Marker]()
     var controls = [Change]()
     private var notes = [Note]()
-    private var holds = [Int: Int]()
+    private var holds = [Int: (end: Int, stretch: Double)]()
     private var keys = [0: 0]
     private struct Tie: Hashable { let staff: Int, voice: Int, pitch: Int }
     private var ties = [Tie: Int]()
@@ -139,12 +166,23 @@ final class ScoreBuilder {
     }
 
     static func channel(_ part: Int) -> UInt8 { UInt8(part % 15 + (part % 15 >= 9 ? 1 : 0)) }
+    func setClef(_ clef: Clef, staff: Int, at tick: Int) {
+        if tick == start {
+            lines[staff].clef = clef
+        } else {
+            lines[staff].changes.append((tick, clef))
+        }
+    }
     func setMeter(_ count: Int?, _ unit: Int?) throws {
         guard let count, let unit, (1...255).contains(count), (1...256).contains(unit) else { throw ScoreError.invalid }
         meter = Meter(count: count, unit: unit)
     }
     func tempo(_ bpm: Double, at tick: Int) {
         if (1...1000).contains(bpm) {
+            if tempos[tick] == nil {
+                let next = tempoTicks.boundary { $0 > tick }
+                tempoTicks.insert(tick, at: next)
+            }
             tempos[tick] = Int((60e6 / bpm).rounded())
             score.tempoMarks.insert(tick)
         }
@@ -165,13 +203,67 @@ final class ScoreBuilder {
         value: Int = 0, visible: Bool = true
     ) {
         let key = SpanKey(kind: kind, staff: staff, number: number)
-        if kind == .pedal {
-            controls.append(Change(tick: tick, status: 0xb0 | score.staves[staff].channel, a: 64, b: begin ? 127 : 0))
-        }
         if begin {
             open[key] = (tick, value, visible)
-        } else if let item = open.removeValue(forKey: key), item.visible, tick > item.tick {
-            score.spans.append(.init(kind: kind, staff: staff, start: item.tick, end: tick, value: item.value))
+        } else if let item = open.removeValue(forKey: key), tick > item.tick {
+            score.spans.append(
+                .init(
+                    kind: kind, staff: staff, start: item.tick, end: tick, value: item.value,
+                    hidden: !item.visible))
+        }
+    }
+
+    // MuseScore locations are relative to the starting measure and beat.
+    // Resolve them against actual bar lengths once pickups and tuplets are known.
+    func connect(
+        _ kind: WrittenScore.Span.Kind, staff: Int, at tick: Int, value: Int, visible: Bool,
+        measures: Int, fractions: Int, staffMove: Int
+    ) {
+        guard (0...500_000).contains(measures), (-128...128).contains(staffMove),
+            lines.indices.contains(staff + staffMove)
+        else { return }
+        endpoints.append(
+            Endpoint(
+                kind: kind, staff: staff, start: tick, value: value,
+                measure: score.measures.count + measures, offset: tick - start + fractions,
+                endStaff: staff + staffMove, hidden: !visible))
+    }
+
+    private func resolveSpans() {
+        for item in endpoints where item.measure <= score.measures.count {
+            let bar = item.measure == score.measures.count ? start : score.measures[item.measure].start
+            let end = min(start, bar + item.offset)
+            if end > item.start {
+                score.spans.append(
+                    .init(
+                        kind: item.kind, staff: item.staff, start: item.start, end: end,
+                        value: item.value, hidden: item.hidden, endStaff: item.endStaff))
+            }
+        }
+        for (key, item) in open where key.kind == .pedal && start > item.tick {
+            score.spans.append(
+                .init(
+                    kind: .pedal, staff: key.staff, start: item.tick, end: start,
+                    value: item.value, hidden: !item.visible))
+        }
+        // Several staves may share a channel. Overlapping pedals sustain it
+        // together, while adjacent pedals must release before re-engaging.
+        var events = [(tick: Int, channel: UInt8, delta: Int)]()
+        for span in score.spans where span.kind == .pedal {
+            let channel = score.staves[span.staff].channel
+            events.append((span.start, channel, 1))
+            events.append((span.end, channel, -1))
+        }
+        var down = Array(repeating: 0, count: 16)
+        for event in events.sorted(by: { ($0.tick, $0.delta) < ($1.tick, $1.delta) }) {
+            let i = Int(event.channel)
+            let wasDown = down[i] > 0
+            down[i] += event.delta
+            if wasDown != (down[i] > 0) {
+                // Leave a release at this beat outside the following pedal.
+                let tick = event.tick + (wasDown || event.tick == 0 ? 0 : 1)
+                controls.append(Change(tick: tick, status: 0xb0 | event.channel, a: 64, b: wasDown ? 0 : 127))
+            }
         }
     }
 
@@ -195,6 +287,13 @@ final class ScoreBuilder {
         if lines[0].fifths != score.lines.last?.first?.fifths { keys[start] = lines[0].fifths }
         for channel in levels.keys { levels[channel]?.sort { $0.tick < $1.tick } }
         for staff in lines.indices {
+            lines[staff].changes.sort { $0.tick < $1.tick }
+            var current = lines[staff].clef
+            lines[staff].changes.removeAll {
+                guard $0.clef != current else { return true }
+                current = $0.clef
+                return false
+            }
             let line = lines[staff]
             var chords = line.chords.sorted { $0.tick < $1.tick }
             if chords.isEmpty {
@@ -206,17 +305,23 @@ final class ScoreBuilder {
             }
             var pairs = [Int: Int]()
             for i in chords.indices {
+                chords[i].marks.clef = line.clef(at: chords[i].tick)
                 guard chords[i].tick >= start, chords[i].tick < end, chords[i].end <= end else {
                     throw ScoreError.invalid
                 }
                 if chords[i].marks.articulations.contains(.fermata) {
-                    holds[chords[i].tick] = max(holds[chords[i].tick] ?? 0, chords[i].end)
+                    let existing = holds[chords[i].tick]
+                    holds[chords[i].tick] = (
+                        max(existing?.end ?? 0, chords[i].end),
+                        max(existing?.stretch ?? 1, chords[i].marks.fermataStretch)
+                    )
                 }
                 chords[i].heads.sort { $0.pitch.step < $1.pitch.step }
                 if let tremolo = chords[i].marks.tremolo {
                     if tremolo.kind == .start { pairs[chords[i].voice] = i }
                     if tremolo.kind == .stop, let j = pairs.removeValue(forKey: chords[i].voice) {
-                        let interval = max(1, Self.ppq >> tremolo.strokes)
+                        let interval = max(
+                            1, Int((Double(Self.ppq >> tremolo.strokes) * chords[j].marks.tupletScale).rounded()))
                         let a = chords[j].tick
                         let z = chords[i].end
                         try perform(&chords[j], staff: staff, alternating: (z, interval, a))
@@ -235,7 +340,7 @@ final class ScoreBuilder {
         levels.removeAll(keepingCapacity: true)
         score.measures.append(Measure(start: start, end: end, meter: meter))
         score.lines.append(lines)
-        lines = lines.map { WrittenScore.Line(clef: $0.clef, fifths: $0.fifths) }
+        lines = lines.map { WrittenScore.Line(clef: $0.clef(at: end), fifths: $0.fifths) }
         start = end
         furthest = end
     }
@@ -254,19 +359,28 @@ final class ScoreBuilder {
         let duration = chord.end - chord.tick
         // After-graces divide the second half of their principal note.
         // Short leading graces take a bounded slice of its attack instead.
-        let share = duration / (2 * max(1, marks.grace.count))
+        // MuseScore leaves room for the written turn at the end of a trill.
+        // It is not a second set of performed notes on top of the trill.
+        let trillEnding = marks.graceAfter && marks.ornament == .trill
+        let grace = trillEnding ? [] : marks.grace
+        let share = duration / (2 * max(1, grace.count))
         let graceStep = marks.graceAfter ? share : min(Self.ppq / 12, share)
-        let graceLength = graceStep * marks.grace.count
+        let graceLength = trillEnding ? min(duration / 2, Self.ppq / 8 * marks.grace.count) : graceStep * grace.count
         let afterGrace = chord.tick + (marks.graceAfter ? 0 : graceLength)
         let release = chord.end - (marks.graceAfter ? graceLength : 0)
-        let rollStep = marks.roll == nil ? 0 : min(Self.ppq / 16, (chord.end - afterGrace) / (2 * chord.heads.count))
+        var rollStep = 0
+        if marks.roll != nil && chord.heads.count > 1 {
+            let tempoIndex = tempoTicks[tempoTicks.boundary { $0 > chord.tick } - 1]
+            let rollTicks = Double(Self.ppq) * 66_667 / Double(tempos[tempoIndex] ?? 500_000) * marks.rollStretch
+            rollStep = min(Int(rollTicks.rounded()), (release - afterGrace) * 9 / (10 * (chord.heads.count - 1)))
+        }
         func play(_ pitch: Int, _ on: Int, _ off: Int) throws {
             guard (0...127).contains(pitch), off > on else { return }
             guard notes.count < 2_000_000 else { throw ScoreError.limit }
             if notes.count.isMultiple(of: 4096) { try Task.checkCancellation() }
             notes.append(Note(tick: on, off: off, pitch: pitch, track: staff, channel: channel, velocity: velocity))
         }
-        for (i, head) in marks.grace.enumerated() {
+        for (i, head) in grace.enumerated() {
             let t = (marks.graceAfter ? release : chord.tick) + i * graceStep
             try play(head.sound ?? head.pitch.midi, t, t + graceStep)
         }
@@ -286,10 +400,21 @@ final class ScoreBuilder {
             }
             chord.heads[i].on = on
             chord.heads[i].off = off
-            if head.incoming, let prior = ties.removeValue(forKey: tie), notes[prior].off == chord.tick {
-                notes[prior].off = off
-                if head.outgoing { ties[tie] = prior }
-                continue
+            if head.incoming {
+                var source = Tie(staff: staff, voice: chord.voice + head.tieVoiceOffset, pitch: pitch)
+                // MusicXML can change voice at a tie without naming its source.
+                // Follow a unique open unison only when it ends on this beat.
+                if ties[source] == nil && head.tieVoiceOffset == 0 {
+                    let matches = ties.filter {
+                        $0.key.staff == staff && $0.key.pitch == pitch && notes[$0.value].off == chord.tick
+                    }
+                    if matches.count == 1, let match = matches.first { source = match.key }
+                }
+                if let prior = ties.removeValue(forKey: source), notes[prior].off == chord.tick {
+                    notes[prior].off = off
+                    if head.outgoing { ties[tie] = prior }
+                    continue
+                }
             }
             if let alternating {
                 let first = alternating.start
@@ -334,11 +459,13 @@ final class ScoreBuilder {
     }
 
     func song(_ id: UUID) throws -> Song {
+        resolveSpans()
         // One tempo change affects the full ensemble, including sustained ties.
         // Multiple parts can carry a fermata at the very same beat.
         let original = TempoMap(tempos, ppq: Self.ppq)
-        for (tick, end) in holds.sorted(by: { $0.key < $1.key }) {
-            tempos[tick] = Int((120e6 / original.at(tick).bpm).rounded())
+        for (tick, hold) in holds.sorted(by: { $0.key < $1.key }) {
+            let end = hold.end
+            tempos[tick] = Int((hold.stretch * 60e6 / original.at(tick).bpm).rounded())
             if tempos[end] == nil { tempos[end] = Int((60e6 / original.at(end).bpm).rounded()) }
         }
         return try Song(

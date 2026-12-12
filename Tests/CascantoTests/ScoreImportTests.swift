@@ -230,6 +230,176 @@ struct ScoreImportTests {
         #expect(song.firstBar(ScoreOptions(skipLead: true)) == 1)
     }
 
+    private func readScore(_ bars: String) throws -> Song {
+        let source = "<museScore version=\"4.70\"><Score>\(bars)</Score></museScore>"
+        let bytes = try archive(source, path: "study.mscx", muse: true)
+        return try SongDecoder().decode(SongFile(name: "Study", data: bytes, format: .mscz))
+    }
+
+    private func system(_ song: Song, first: Int = 0, annotate: Bool = true) throws -> SystemImage {
+        let options = ScoreOptions(bars: 2, annotate: annotate)
+        return try Engraver().render(
+            song: song, key: SystemKey(id: song.id, first: first, width: 1400, height: 560, options: options))
+    }
+
+    @Test func relativePedalsSurviveOutOfOrderStopsAndRePedalWithoutHangingNotes() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure len="1/4"><voice>
+              <Spanner type="Pedal"><Pedal><visible>0</visible></Pedal>
+                <next><location><measures>1</measures></location></next></Spanner>
+              <Chord><durationType>eighth</durationType><Note><pitch>60</pitch></Note></Chord>
+              <Rest><durationType>eighth</durationType></Rest>
+            </voice></Measure>
+            <Measure><voice>
+              <Spanner type="Pedal"><Pedal/><next><location><fractions>1/2</fractions></location></next></Spanner>
+              <Spanner type="Pedal"><prev><location><measures>-1</measures></location></prev></Spanner>
+              <Chord><durationType>quarter</durationType><Note><pitch>62</pitch></Note></Chord>
+              <Rest><durationType>quarter</durationType></Rest>
+              <Spanner type="Pedal"><prev><location><fractions>-1/2</fractions></location></prev></Spanner>
+              <Spanner type="Pedal"><prev><location><fractions>-1/2</fractions></location></prev></Spanner>
+              <Rest><durationType>half</durationType></Rest>
+            </voice></Measure></Staff>
+            """)
+        let spans = try #require(song.written?.spans.filter { $0.kind == .pedal })
+        #expect(spans.map(\.hidden) == [true, false])
+        #expect(spans.map(\.start) == [0, song.ppq])
+        #expect(spans.map(\.end) == [song.ppq, 3 * song.ppq])
+        let pedal = song.controls.filter { $0.a == 64 }
+        #expect(pedal.map(\.b) == [127, 0, 127, 0])
+        #expect(pedal[1].tick < pedal[2].tick)
+        try #require(song.audio.strikes.count == 2)
+        #expect(abs(song.audio.strikes[0].end - 0.5) < 1e-9)
+        #expect(abs(song.audio.strikes[1].end - 1.5) < 1e-9)
+        let on = try system(song)
+        let off = try system(song, annotate: false)
+        // There are no other annotations under this single staff.
+        let lower = 1400 * 4 * 340
+        #expect(on.pixels.dropFirst(lower) != off.pixels.dropFirst(lower))
+    }
+
+    @Test func clefsChangeAtTheirOwnTicksAndSmallHeadsKeepTheirHighlights() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure><voice>
+              <Clef><concertClefType>G8va</concertClefType></Clef>
+              <Chord><durationType>quarter</durationType><Note><pitch>84</pitch><small>1</small></Note></Chord>
+              <Clef><concertClefType>G</concertClefType></Clef>
+              <Chord><durationType>quarter</durationType><Note><pitch>72</pitch><headType>half</headType></Note></Chord>
+              <Chord><durationType>half</durationType><Note><pitch>72</pitch></Note>
+                <Note><visible>0</visible><pitch>76</pitch></Note></Chord>
+              <Clef><concertClefType>F</concertClefType></Clef>
+            </voice></Measure>
+            <Measure><voice><Chord><durationType>whole</durationType><Note><pitch>48</pitch></Note></Chord></voice></Measure>
+            </Staff>
+            """)
+        let score = try #require(song.written)
+        #expect(score.lines[0][0].clef == .treble8va)
+        #expect(score.lines[0][0].clef(at: song.ppq) == .treble)
+        #expect(score.lines[1][0].clef == .bass)
+        #expect(song.notes.map(\.pitch) == [84, 72, 72, 76, 48])
+        let page = try system(song)
+        #expect(page.anchors.map(\.tick) == [0, song.ppq, song.ppq * 4, song.ppq * 8])
+        try #require(page.heads.count == 4)
+        #expect(page.heads[0].small && page.heads[1].value == 2)
+        #expect(page.heads[0].y == page.heads[1].y && page.heads[1].y == page.heads[2].y)
+        for head in page.heads {
+            #expect(abs(head.x - page.cursor(Double(head.on))) < 1e-7)
+            let uv = page.masks.placement(head, scale: page.scale).uv
+            #expect(uv.x >= 0 && uv.x + uv.z <= 1.0001)
+        }
+    }
+
+    @Test func tupletsScaleBothExplicitTremoloDurationsAndStrokes() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure><voice>
+              <Rest><durationType>quarter</durationType></Rest>
+              <Tuplet><normalNotes>3</normalNotes><actualNotes>2</actualNotes></Tuplet>
+              <Chord><durationType>half</durationType><duration>1/4</duration>
+                <Note><pitch>48</pitch></Note><TremoloTwoChord><subtype>c64</subtype></TremoloTwoChord></Chord>
+              <Chord><durationType>half</durationType><duration>1/4</duration><Note><pitch>60</pitch></Note></Chord>
+              <endTuplet/>
+            </voice></Measure></Staff>
+            """)
+        let ppq = song.ppq
+        let line = try #require(song.written?.lines[0][0])
+        #expect(line.chords[1].marks.tupletStart && line.chords[2].marks.tupletEnd)
+        #expect(line.chords[2].tick == ppq * 5 / 2)
+        #expect(song.notes.count == 32)
+        #expect(song.notes.last?.off == ppq * 4)
+        let page = try system(song)
+        for (i, note) in song.notes.enumerated() {
+            var sounding = [Double]()
+            page.visitActive(at: Double(note.tick)) { sounding.append($0.x) }
+            #expect(sounding == [page.heads[i % 2].x])
+        }
+    }
+
+    @Test func wholeNoteTremoloPrintsStrokesBetweenStemlessHeads() throws {
+        let part = """
+            <Staff><Measure><voice>
+              <Chord><durationType>whole</durationType><duration>1/2</duration><Note><pitch>60</pitch></Note>
+                <TremoloTwoChord><subtype>c32</subtype></TremoloTwoChord></Chord>
+              <Chord><durationType>whole</durationType><duration>1/2</duration><Note><pitch>72</pitch></Note></Chord>
+            </voice></Measure></Staff>
+            """
+        let song = try readScore(part)
+        let page = try system(song)
+        let plain = try system(
+            readScore(
+                part.replacingOccurrences(
+                    of: "<TremoloTwoChord><subtype>c32</subtype></TremoloTwoChord>", with: "")))
+        #expect(page.heads.count == 2 && page.heads.allSatisfy { $0.value == 1 })
+        #expect(song.notes.count == 32)
+        #expect(page.pixels != plain.pixels)
+    }
+
+    @Test func staffMovesPreserveBeamAndSlurEndpoints() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure><voice>
+              <Rest><durationType>quarter</durationType><visible>0</visible></Rest>
+              <Chord><durationType>quarter</durationType><Note><pitch>79</pitch></Note>
+                <Spanner type="Slur"><prev><location><staves>1</staves><fractions>-1/4</fractions></location></prev></Spanner>
+              </Chord>
+            </voice></Measure></Staff>
+            <Staff><Measure><voice>
+              <Chord><durationType>eighth</durationType><Note><pitch>48</pitch></Note>
+                <Spanner type="Slur"><Slur/><next><location><staves>-1</staves><fractions>1/4</fractions></location></next></Spanner>
+              </Chord>
+              <Chord><durationType>eighth</durationType><staffMove>-1</staffMove><Note><pitch>67</pitch></Note></Chord>
+              <Rest><durationType>half</durationType></Rest>
+              <BarLine><subtype>double</subtype></BarLine>
+            </voice></Measure></Staff>
+            """)
+        let score = try #require(song.written)
+        let top = try #require(score.lines[0][0].chords.first { $0.tick == song.ppq / 2 })
+        let bottom = score.lines[0][1].chords[0]
+        #expect(top.marks.crossBeam != nil && top.marks.crossBeam == bottom.marks.crossBeam)
+        #expect(top.marks.stemUp == false && bottom.marks.stemUp == true)
+        #expect(score.lines[0][1].doubleBar)
+        #expect(score.spans.first?.staff == 1 && score.spans.first?.endStaff == 0)
+        #expect(try system(song).heads.count == 3)
+    }
+
+    @Test func voiceChangingTieAndFermataKeepOneSustainedAttack() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure><voice/><voice><Chord><durationType>whole</durationType>
+              <Note><pitch>60</pitch><Spanner type="Tie"><next><location><voices>-1</voices>
+                <measures>1</measures></location></next></Spanner></Note></Chord></voice></Measure>
+            <Measure><voice><Fermata><timeStretch>3</timeStretch></Fermata>
+              <Chord><durationType>quarter</durationType><Note><pitch>60</pitch>
+                <Spanner type="Tie"><prev><location><voices>1</voices><measures>-1</measures></location></prev></Spanner>
+              </Note></Chord>
+            </voice></Measure></Staff>
+            """)
+        #expect(song.notes.count == 1)
+        #expect(song.notes.first?.end == 3.5)
+        #expect(song.duration == 5)
+    }
+
     @Test func invalidScoresAreRejected() throws {
         let failures: [(SongFile.Format, String)] = [
             (.musicxml, "<html/>"), (.musicxml, "<score-partwise><part>"),
