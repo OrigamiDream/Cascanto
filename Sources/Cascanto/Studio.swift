@@ -157,6 +157,11 @@ struct Performance: View {
     let song: Song
     private var appearance = PerformanceAppearance()
 
+    init(player: Player, song: Song) {
+        self.player = player
+        self.song = song
+    }
+
     var body: some View {
         ZStack {
             Display(

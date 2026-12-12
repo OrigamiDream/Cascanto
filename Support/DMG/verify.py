@@ -49,6 +49,8 @@ expected = {
     "Resources/Cascanto.metal",
     "Resources/SoundFonts/CREDITS.txt",
     "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2",
+    "ZIPFoundation_ZIPFoundation.bundle/Contents/Info.plist",
+    "ZIPFoundation_ZIPFoundation.bundle/Contents/Resources/PrivacyInfo.xcprivacy",
 }
 actual = {str(path.relative_to(resources)) for path in resources.rglob("*") if path.is_file()}
 require(actual == expected, f"Check missing or unexpected resources: {sorted(actual ^ expected)}")

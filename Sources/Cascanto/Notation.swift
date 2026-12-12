@@ -65,6 +65,15 @@ struct Chord: Sendable {
     var marks = ScoreMarks()
     var voice = 0
     fileprivate var source = Int.max
+
+    init(tick: Int, end: Int, rhythm: Rhythm, wholeRest: Bool = false, voice: Int = 0) {
+        self.tick = tick
+        self.end = end
+        self.rhythm = rhythm
+        self.wholeRest = wholeRest
+        self.voice = voice
+    }
+
     var rest: Bool { heads.isEmpty }
     var columns: Int { heads.reduce(0) { max($0, $1.accidental == nil ? 0 : $1.column + 1) } }
 }

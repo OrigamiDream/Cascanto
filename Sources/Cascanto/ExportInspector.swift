@@ -63,6 +63,11 @@ struct ExportInspector: View {
     @Bindable var session: ExportSession
     private var appearance = PerformanceAppearance()
 
+    init(player: Player, session: ExportSession) {
+        self.player = player
+        self.session = session
+    }
+
     var body: some View {
         if let url = session.destination, session.task != nil {
             Section("Exporting MP4") {
