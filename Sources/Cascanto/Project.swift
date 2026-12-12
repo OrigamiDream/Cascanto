@@ -6,7 +6,13 @@ enum Assets {
     #else
         private static let bundle = Bundle.main
     #endif
-    static let root = bundle.resourceURL!.appendingPathComponent("Resources")
+    static let root: URL = {
+        let base = bundle.resourceURL!
+        // In a flat SwiftPM bundle the copied Resources directory is already
+        // the resource root. Xcode and Swift Build nest it under Contents/Resources.
+        let nested = base.appendingPathComponent("Resources", isDirectory: true)
+        return FileManager.default.fileExists(atPath: nested.path) ? nested : base
+    }()
 }
 
 enum RollStyle: String, Codable, CaseIterable {
