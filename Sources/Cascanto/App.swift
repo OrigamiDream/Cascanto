@@ -129,7 +129,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { browser = nil }
 
-    @discardableResult func create(_ files: [MIDIFile] = [], isExample: Bool = false) -> CascantoDocument {
+    @discardableResult func create(_ files: [SongFile] = [], isExample: Bool = false) -> CascantoDocument {
         let doc = CascantoDocument()
         doc.fileType = CascantoDocument.typeName
         doc.player.project = Preferences.shared.newProject(files)
@@ -150,8 +150,8 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         withContentsOf url: URL, display displayDocument: Bool,
         completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void
     ) {
-        if MIDIFile.recognizes(url) {
-            do { completionHandler(create([try MIDIFile(url: url)]), false, nil) } catch {
+        if SongFile.recognizes(url) {
+            do { completionHandler(create([try SongFile(url: url)]), false, nil) } catch {
                 completionHandler(nil, false, error)
             }
         } else {
@@ -172,7 +172,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     @objc func choose(_ sender: Any?) {
         let panel = NSOpenPanel()
         if let folder = Preferences.shared.availableDirectory { panel.directoryURL = folder }
-        panel.allowedContentTypes = [.midi, UTType(exportedAs: CascantoDocument.typeName)]
+        panel.allowedContentTypes = SongFile.types + [UTType(exportedAs: CascantoDocument.typeName)]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         for url in panel.urls { open(url) }
@@ -266,7 +266,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         app.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = group("File", in: menu)
         file.addItem(withTitle: "New Project", action: #selector(new), keyEquivalent: "n").target = self
-        file.addItem(withTitle: "Open MIDI or Project…", action: #selector(Documents.choose), keyEquivalent: "o")
+        file.addItem(withTitle: "Open Song or Project…", action: #selector(Documents.choose), keyEquivalent: "o")
             .target = documents
         group("Open Recent", in: file).delegate = self
         let samples = group("Examples", in: file)
@@ -281,7 +281,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
             item.tag = tag
             item.keyEquivalentModifierMask = mods
         }
-        action(file, "Add MIDI to Playlist…", 10, "p")
+        action(file, "Add Songs to Playlist…", 10, "p")
         action(file, "Choose SoundFont…", 9, "d")
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -353,8 +353,8 @@ private final class StudioWindow: NSWindowController, NSToolbarDelegate {
     ) -> NSToolbarItem? {
         guard id == add || id == inspect else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
-        item.label = id == add ? "Add MIDI" : "Inspector"
-        item.toolTip = id == add ? "Add MIDI to playlist (⌘P)" : "Show or hide project inspector (⌘I)"
+        item.label = id == add ? "Add Songs" : "Inspector"
+        item.toolTip = id == add ? "Add Songs to playlist (⌘P)" : "Show or hide project inspector (⌘I)"
         item.image = NSImage(
             systemSymbolName: id == add ? "plus" : "sidebar.right", accessibilityDescription: item.label)
         item.target = self

@@ -33,6 +33,10 @@ xcuserdata/
 # Local music, projects, and render audits
 *.mid
 *.midi
+*.musicxml
+*.mxl
+*.mscz
+*.mscx
 *.miditrail
 *.cascanto
 *.wav

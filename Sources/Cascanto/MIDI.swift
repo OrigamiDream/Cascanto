@@ -13,7 +13,7 @@ enum MIDIError: LocalizedError {
 }
 
 protocol SongDecoding: Sendable {
-    func decode(_ file: MIDIFile) throws -> Song
+    func decode(_ file: SongFile) throws -> Song
 }
 
 struct StandardMIDI: SongDecoding {
@@ -50,7 +50,7 @@ struct StandardMIDI: SongDecoding {
         let tick: Int, velocity: UInt8
         var next = -1
     }
-    func decode(_ file: MIDIFile) throws -> Song {
+    func decode(_ file: SongFile) throws -> Song {
         try Task.checkCancellation()
         var r = Reader(bytes: Array(file.data), limit: file.data.count)
         guard try r.number(4) == 0x4D54_6864 else { throw MIDIError.invalid }

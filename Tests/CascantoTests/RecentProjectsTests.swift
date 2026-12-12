@@ -42,7 +42,7 @@ struct RecentProjectsTests {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = URL.temporaryDirectory.appending(component: UUID().uuidString + ".cascanto")
         defer { try? FileManager.default.removeItem(at: url) }
-        let damaged = MIDIFile(name: "Skipped", data: Data("MThd".utf8))
+        let damaged = SongFile(name: "Skipped", data: Data("MThd".utf8))
         var project = Project(files: [damaged, Example.afterglow.file], selected: 1)
         project.settings.look.background = Tint(0.9, 0.1, 0.1)
         let saved = try project.encoded()

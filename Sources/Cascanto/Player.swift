@@ -18,7 +18,7 @@ import UniformTypeIdentifiers
         get { project.settings }
         set { project.settings = newValue }
     }
-    var current: MIDIFile? {
+    var current: SongFile? {
         project.files.indices.contains(project.selected) ? project.files[project.selected] : nil
     }
     var clock: Playhead?
@@ -35,7 +35,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private let decoder: any SongDecoding
     @ObservationIgnored private var output: (any PlaybackOutput)?
 
-    init(decoder: any SongDecoding = StandardMIDI(), output: (any PlaybackOutput)? = nil) {
+    init(decoder: any SongDecoding = SongDecoder(), output: (any PlaybackOutput)? = nil) {
         self.decoder = decoder
         self.output = output
     }
@@ -170,10 +170,10 @@ import UniformTypeIdentifiers
     }
     func add(_ urls: [URL]) {
         do {
-            add(try urls.map { try MIDIFile(url: $0) })
+            add(try urls.map { try SongFile(url: $0) })
         } catch { message = error.localizedDescription }
     }
-    func add(_ files: [MIDIFile]) {
+    func add(_ files: [SongFile]) {
         let empty = project.files.isEmpty
         project.files += files
         if empty { load() }
@@ -190,7 +190,7 @@ import UniformTypeIdentifiers
     }
     func chooseFiles() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.midi]
+        panel.allowedContentTypes = SongFile.types
         panel.allowsMultipleSelection = true
         panel.prompt = "Add to Project"
         if panel.runModal() == .OK { add(panel.urls) }

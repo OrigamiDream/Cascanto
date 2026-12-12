@@ -21,7 +21,7 @@ import Testing
     func playbackPreservesTheSilentOpening(autoplay: Bool) async throws {
         // One empty 4/4 measure and one beat before the first note at 120 BPM.
         let track: [UInt8] = [120, 0x90, 60, 80, 24, 0x80, 60, 0, 0, 0xff, 47, 0]
-        let file = MIDIFile(name: "Delayed entry", data: Data(smf([track], ppq: 24)))
+        let file = SongFile(name: "Delayed entry", data: Data(smf([track], ppq: 24)))
         let output = TestOutput()
         let player = Player(output: output)
         defer { player.cleanup() }

@@ -151,35 +151,14 @@ struct Settings: Codable, Equatable, Sendable {
     }
 }
 
-struct MIDIFile: Codable, Identifiable, Equatable, Sendable {
-    static func recognizes(_ url: URL) -> Bool {
-        ["mid", "midi"].contains(url.pathExtension.lowercased())
-    }
-
-    var id = UUID()
-    let name: String
-    let data: Data
-
-    init(name: String, data: Data) {
-        self.name = name
-        self.data = data
-    }
-
-    init(url: URL) throws {
-        name = url.deletingPathExtension().lastPathComponent
-        data = try Data(contentsOf: url)
-        guard data.starts(with: "MThd".utf8) else { throw MIDIError.invalid }
-    }
-}
-
-/// Binary property lists keep MIDI bytes verbatim. A project never writes to its imported files.
+/// Keep the original bytes so projects can be moved without their source files.
 struct Project: Codable, Sendable {
     static func recognizes(_ url: URL) -> Bool {
         ["cascanto", "miditrail"].contains(url.pathExtension.lowercased())
     }
 
     var version = 1
-    var files: [MIDIFile] = []
+    var files: [SongFile] = []
     var selected = 0
     var settings = Settings()
 
@@ -191,7 +170,7 @@ struct Project: Codable, Sendable {
     static func read(_ data: Data) throws -> Self {
         let project = try PropertyListDecoder().decode(Self.self, from: data)
         guard project.version == 1, Set(project.files.map(\.id)).count == project.files.count,
-            project.files.allSatisfy({ $0.data.starts(with: "MThd".utf8) }),
+            project.files.allSatisfy({ $0.hasValidHeader }),
             project.files.indices.contains(project.selected) || (project.files.isEmpty && project.selected == 0)
         else { throw CocoaError(.fileReadCorruptFile) }
         try project.settings.validate()

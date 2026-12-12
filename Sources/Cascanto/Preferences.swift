@@ -39,7 +39,7 @@ import SwiftUI
 
     // Only new documents and the isolated example read these defaults. A saved
     // project always restores its own settings, including legacy bank choices.
-    func newProject(_ files: [MIDIFile] = []) -> Project {
+    func newProject(_ files: [SongFile] = []) -> Project {
         var project = Project(files: files)
         if let data = store.data(forKey: "projectDefaults"),
             let settings = try? PropertyListDecoder().decode(Settings.self, from: data),

@@ -61,7 +61,7 @@ struct RecentProjects: View {
 
             Divider()
             HStack(spacing: 10) {
-                Text("Drop MIDI files here to begin.").foregroundStyle(.secondary)
+                Text("Drop songs here to begin.").foregroundStyle(.secondary)
                 Spacer()
                 Button("Open…") { documents.choose(nil) }
                 Button("New Cascanto", systemImage: "plus") { documents.create() }
@@ -78,9 +78,9 @@ struct RecentProjects: View {
                 documents.open(url)
                 return true
             }
-            let files = urls.filter(MIDIFile.recognizes)
+            let files = urls.filter(SongFile.recognizes)
             guard !files.isEmpty else { return false }
-            do { documents.create(try files.map(MIDIFile.init(url:))) } catch { NSApp.presentError(error) }
+            do { documents.create(try files.map(SongFile.init(url:))) } catch { NSApp.presentError(error) }
             return true
         } isTargeted: {
             over = $0

@@ -106,7 +106,9 @@ struct Measure: Sendable {
     let start: Int, end: Int, meter: Meter
 }
 struct Note: Sendable {
-    let tick: Int, off: Int, pitch: Int, track: Int
+    let tick: Int
+    var off: Int
+    let pitch: Int, track: Int
     let channel: UInt8, velocity: UInt8
     var start = 0.0, end = 0.0
 }
@@ -126,6 +128,7 @@ struct Song: Sendable {
     let notes: [Note]
     let map: TempoMap
     let measures: [Measure]
+    let written: WrittenScore?
     let keys: [KeyChange]
     let markers: [Marker]
     let controls: [Change]
@@ -137,9 +140,11 @@ struct Song: Sendable {
 
     init(
         id: UUID, ppq: Int, tracks: Int, notes input: [Note], tempos: [Int: Int],
-        meters: [Int: Meter], keys: [Int: Int], markers: [Marker], controls: [Change]
+        meters: [Int: Meter], keys: [Int: Int], markers: [Marker], controls: [Change],
+        written: WrittenScore? = nil
     ) throws {
         self.id = id
+        self.written = written
         self.ppq = ppq
         trackCount = tracks
         self.keys = keys.map { KeyChange(tick: $0.key, fifths: $0.value) }.sorted { $0.tick < $1.tick }
@@ -179,6 +184,9 @@ struct Song: Sendable {
         extent = high < low ? 21...108 : low...high
         notes = sorted
         index = IntervalIndex(sorted, end: { $0.end })
+        // Engraved scores have explicit pickup bars, rests and final barlines.
+        // An articulation can release the last note well before the score ends.
+        finalTick = max(finalTick, written?.measures.last?.end ?? 0)
         duration = max(timeline.seconds(finalTick), 0.001)
         var bars = [Measure]()
         let changes = meters.keys.sorted()
@@ -200,7 +208,7 @@ struct Song: Sendable {
                 number += 1
             }
         }
-        measures = bars
+        measures = written?.measures ?? bars
         try Task.checkCancellation()
         audio = PianoPerformance(notes: sorted, controls: self.controls, map: timeline, duration: duration)
     }

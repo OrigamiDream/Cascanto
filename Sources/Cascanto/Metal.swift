@@ -128,7 +128,7 @@ actor ProjectPreviewRenderer {
         try Task.checkCancellation()
         let project = try Project.read(Data(contentsOf: url, options: .mappedIfSafe))
         guard !project.files.isEmpty, let renderer else { return nil }
-        let song = try StandardMIDI().decode(project.files[project.selected])
+        let song = try SongDecoder().decode(project.files[project.selected])
         let settings = project.settings
         let stage = Stage(width: 768, height: 432, divider: settings.divider)
         let first = song.notes.first

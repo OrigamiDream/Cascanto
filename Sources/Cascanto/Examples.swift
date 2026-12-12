@@ -6,7 +6,7 @@ enum Example: String, CaseIterable {
     case daybreak = "Daybreak"
     case afterglow = "Afterglow"
 
-    var file: MIDIFile {
+    var file: SongFile {
         let melody: [[UInt8]]
         let bass: [UInt8]
         switch self {
@@ -46,6 +46,6 @@ enum Example: String, CaseIterable {
         }
         track(melody, channel: 0, velocity: 78)
         track(bass.map { [$0, $0 + 7, $0 + 12, $0 + 7] }, channel: 1, velocity: 56)
-        return MIDIFile(name: rawValue, data: data)
+        return SongFile(name: rawValue, data: data)
     }
 }

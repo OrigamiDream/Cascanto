@@ -4,6 +4,17 @@
     classes = {};
     objectVersion = 60;
     objects = {
+		BB59997BE6F948D394C8FC1F /* MuseScore.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MuseScore.swift"; sourceTree = "<group>"; };
+		857CD343CC7942869EA9CC81 /* Build MuseScore.swift */ = { isa = PBXBuildFile; fileRef = BB59997BE6F948D394C8FC1F /* MuseScore.swift */; };
+		2A5BAAF5A6FA452281661CB9 /* MusicXML.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MusicXML.swift"; sourceTree = "<group>"; };
+		9E98E81A99ED4323ADE2660B /* Build MusicXML.swift */ = { isa = PBXBuildFile; fileRef = 2A5BAAF5A6FA452281661CB9 /* MusicXML.swift */; };
+		1CB8BD9876684551A84BCAAF /* WrittenScore.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WrittenScore.swift"; sourceTree = "<group>"; };
+		4AA59BEF78EA4CA0B8E42CF4 /* Build WrittenScore.swift */ = { isa = PBXBuildFile; fileRef = 1CB8BD9876684551A84BCAAF /* WrittenScore.swift */; };
+		1149B8D4EFC74FB6822374DC /* ScoreImport.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScoreImport.swift"; sourceTree = "<group>"; };
+		45C6F75C21274487B396102D /* Build ScoreImport.swift */ = { isa = PBXBuildFile; fileRef = 1149B8D4EFC74FB6822374DC /* ScoreImport.swift */; };
+		62694F47EAFB49CB92C677B1 /* ZIPFoundation */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/weichsel/ZIPFoundation"; requirement = { kind = exactVersion; version = 0.9.21; }; };
+		F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */ = { isa = XCSwiftPackageProductDependency; package = 62694F47EAFB49CB92C677B1 /* ZIPFoundation */; productName = ZIPFoundation; };
+		11BED0C3370D441E9942A028 /* Link ZIPFoundation */ = { isa = PBXBuildFile; productRef = F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */; };
 		4616844780E1BDD75E0D92D5 /* Sparkle */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.10.1; }; };
 		89D03E461B111F1A3B130FE4 /* Sparkle */ = { isa = XCSwiftPackageProductDependency; package = 4616844780E1BDD75E0D92D5 /* Sparkle */; productName = Sparkle; };
 		11863EEE65BC5EA1757555A4 /* Link Sparkle */ = { isa = PBXBuildFile; productRef = 89D03E461B111F1A3B130FE4 /* Sparkle */; };
@@ -68,6 +79,10 @@
 				48261014689AB35F38AC1065 /* Engraving.swift */,
 				45172556D42494AD07B1C121 /* Frame.swift */,
 				BD4918B90872BA102A7FD36A /* MIDI.swift */,
+				BB59997BE6F948D394C8FC1F /* MuseScore.swift */,
+				2A5BAAF5A6FA452281661CB9 /* MusicXML.swift */,
+				1CB8BD9876684551A84BCAAF /* WrittenScore.swift */,
+				1149B8D4EFC74FB6822374DC /* ScoreImport.swift */,
 				E97CEA297F386A76791C8927 /* Metal.swift */,
 				5C7934DBD7A77ADE9A741A49 /* Music.swift */,
 				77415BF9410F36158181A9C4 /* Notation.swift */,
@@ -97,6 +112,10 @@
 				E555F475EB175ACC5A60A337 /* Build Engraving.swift */,
 				046D5AA32530D6B17F42052E /* Build Frame.swift */,
 				047512327A21343DBF59BFA9 /* Build MIDI.swift */,
+				857CD343CC7942869EA9CC81 /* Build MuseScore.swift */,
+				9E98E81A99ED4323ADE2660B /* Build MusicXML.swift */,
+				4AA59BEF78EA4CA0B8E42CF4 /* Build WrittenScore.swift */,
+				45C6F75C21274487B396102D /* Build ScoreImport.swift */,
 				3571B79C6F75A239DE7C3756 /* Build Metal.swift */,
 				1AE8AFA6E906110151DDD85D /* Build Music.swift */,
 				C5541B81EF68EE04A0086FEA /* Build Notation.swift */,
@@ -116,6 +135,7 @@
 			); runOnlyForDeploymentPostprocessing = 0; };
 		2154AD3826A3890496DC3A82 /* Frameworks phase */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
 				11863EEE65BC5EA1757555A4 /* Link Sparkle */,
+				11BED0C3370D441E9942A028 /* Link ZIPFoundation */,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		81C9171C452B4E74ABA61B38 /* Generate App Icon */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -133,8 +153,8 @@
 				2154AD3826A3890496DC3A82 /* Frameworks phase */,
 				06AC704DEB33D6BF03D1689E /* Resources phase */,
 				81C9171C452B4E74ABA61B38 /* Generate App Icon */,
-			); buildRules = (); dependencies = (); packageProductDependencies = (89D03E461B111F1A3B130FE4 /* Sparkle */,); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
-		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; packageReferences = (4616844780E1BDD75E0D92D5 /* Sparkle */,); projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
+			); buildRules = (); dependencies = (); packageProductDependencies = (89D03E461B111F1A3B130FE4 /* Sparkle */, F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */,); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
+		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; packageReferences = (4616844780E1BDD75E0D92D5 /* Sparkle */, 62694F47EAFB49CB92C677B1 /* ZIPFoundation */,); projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
 		40609A412964FFB79DAE9C3A /* Project Debug */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
 		24B7DFA423B1C8A2130AE03E /* Project Release */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; DEPLOYMENT_POSTPROCESSING = YES; }; name = Release; };
 		6461D2A7140FCEF39EF5FB74 /* Project Settings */ = { isa = XCConfigurationList; buildConfigurations = (

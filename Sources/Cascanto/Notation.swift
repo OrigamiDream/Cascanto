@@ -47,11 +47,13 @@ struct Rhythm: Sendable {
 }
 struct Head: Sendable {
     let pitch: Pitch
-    let on: Int, off: Int
+    var on: Int, off: Int
     let incoming: Bool, outgoing: Bool
     // A coarse display grid can put independently sounding unisons on one head.
     // Keep gaps between those attacks when tinting the written note.
     var extraGates: [Range<Int>] = []
+    var sound: Int?
+    var alternation: Int?
     var accidental: Int?
     var column = 0
 }
@@ -60,6 +62,7 @@ struct Chord: Sendable {
     var heads = [Head]()
     var wholeRest = false
     var accidentalFan = false
+    var marks = ScoreMarks()
     var voice = 0
     fileprivate var source = Int.max
     var rest: Bool { heads.isEmpty }
@@ -415,7 +418,7 @@ struct Notation {
         if trailing > max(1, song.ppq / 64), trailing * 8 > bar.end - (times.last ?? bar.start) {
             rests += parts(cursor, bar.end, measure: bar, rest: true)
         }
-        accidentals(&result)
+        Self.accidentals(&result, keys: options.useKeySignatures ? song.keys : [])
         return (result + rests).sorted { $0.tick < $1.tick }
     }
 
@@ -469,7 +472,7 @@ struct Notation {
     /// A chromatic stack in the recording repeats the black-key signs
     /// on each continuation. Inserting a natural beside every sharp or
     /// flat here would obscure the two diagonals with overlapping signs.
-    private func fan(_ chord: Chord, key: Int) -> [Int] {
+    private static func fan(_ chord: Chord, key: Int) -> [Int] {
         let heads = chord.heads
         guard heads.count >= 12 else { return [] }
         let signs = heads.indices.filter { j in
@@ -479,14 +482,14 @@ struct Notation {
         return signs.count >= 6 ? signs : []
     }
 
-    private func accidentals(_ chords: inout [Chord]) {
+    static func accidentals(_ chords: inout [Chord], keys: [KeyChange]) {
         var state = [Int: Int]()
         var keyChange = -1
         var i = 0
         while i < chords.count {
             let time = chords[i].tick
-            let change = options.useKeySignatures ? song.keys.boundary { $0.tick > time } - 1 : -1
-            let current = change < 0 ? 0 : song.keys[change].fifths
+            let change = keys.boundary { $0.tick > time } - 1
+            let current = change < 0 ? 0 : keys[change].fifths
             if change != keyChange {
                 state.removeAll(keepingCapacity: true)
                 keyChange = change
@@ -498,7 +501,7 @@ struct Notation {
             while end < chords.count && chords[end].tick == time {
                 for h in chords[end].heads where !h.incoming {
                     let p = h.pitch
-                    changes[p.step] = (changes[p.step] ?? p.alteration) == p.alteration ? p.alteration : 2
+                    changes[p.step] = (changes[p.step] ?? p.alteration) == p.alteration ? p.alteration : Int.max
                 }
                 end += 1
             }
@@ -518,7 +521,8 @@ struct Notation {
                     let h = chords[k].heads[j]
                     let p = h.pitch
                     guard !h.incoming,
-                        (state[p.step] ?? Pitch.signature(p.step, current)) != p.alteration || changes[p.step] == 2,
+                        (state[p.step] ?? Pitch.signature(p.step, current)) != p.alteration
+                            || changes[p.step] == Int.max || h.accidental != nil,
                         drawn.insert(p).inserted
                     else { continue }
                     let column = columns.firstIndex { abs($0 - p.step) >= 6 } ?? columns.count

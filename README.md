@@ -1,6 +1,6 @@
 # Cascanto
 
-Cascanto is a native MIDI player for macOS. Follow the score on a grand staff, watch notes fall toward the keyboard, and see which keys are sounding. Slow down a passage, jump between measures, or loop a song while you practice.
+Cascanto is a native MIDI, MusicXML and MuseScore player for macOS. Follow the score, watch notes fall toward the keyboard, and see which keys are sounding. Slow down a passage, jump between measures, or loop a song while you practice.
 
 ## Install
 
@@ -14,12 +14,18 @@ Open a project from Finder, or launch Cascanto to browse **Recent Projects**. Ch
 
 Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically. The first empty project shows a short guide. Reopen it anytime from **Help → Getting Started**.
 
-Press **⌘O** to open a project or a Standard MIDI file (format 0 or 1, PPQ timing). You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
+Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid` and `.midi`, format 0 or 1 with PPQ timing), MusicXML (`.musicxml`, `.xml` and compressed `.mxl`) and MuseScore (`.mscz` and `.mscx`) directly. You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
 
-- Drop MIDI files into the window to build a playlist. **⌘S** saves the songs, order, appearance, and playback settings in a `.cascanto` project.
+- Drop files into the window or press **⌘P** to mix songs of any supported format in a playlist. **⌘S** embeds the original files in a `.cascanto` project with the playlist order, appearance and playback settings. The imported files stay untouched.
 - Use **←** and **→** to move by measure. **⌘−** and **⌘=** adjust the speed. **⌘L** toggles repeat.
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
 - Automatic playback uses piano or the macOS General MIDI synthesizer. **⌘D** selects an external SF2 or DLS bank. Projects store a reference to that bank, so keep it available when moving a project.
+
+## Following a written score
+
+MusicXML and MuseScore files supply the staves, voices, clefs, key signatures, rests and written rhythms. Cascanto displays ties, slurs, dynamics, grace notes, lyrics and common articulations. Trills, turns, mordents, arpeggios and single or alternating tremolos play as a sequence of notes while the score keeps the written symbols. MIDI files use the grand staff transcription and its quantize and split pitch controls.
+
+Choose **2–8 measures** in the score inspector. Cascanto keeps beats evenly spaced for the playhead and carries the last measure into the next system. It lays out the music again, so page breaks, beams, ties and spacing can differ from the printed score. Playback follows the written measure order without expanding repeats or jumps. Unsupported markings may be omitted. Cascanto uses its own audio engine and the selected sound bank. No MuseScore installation is required.
 
 ## Saving projects
 
@@ -32,7 +38,7 @@ If macOS asks for access to Documents, click **Allow** to use the default folder
 Open **Cascanto → Settings…** with **⌘,**. Changes are saved as you make them.
 
 - **General** sets the starting folder for Open and the first save of a project. You can also open *Daybreak* when there are no recent projects and show the inspector in new projects.
-- **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, MIDI imports into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
+- **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, songs imported into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
 - **About** shows the app version and build. Sparkle checks for updates automatically by default. You can turn off background checks or choose **Check for Updates…** at any time.
 
 ## Build and test
@@ -56,3 +62,4 @@ For local signing, run `./build-appcast.sh` after `./build-dmg.sh` on the Mac wi
 Cascanto and its original examples are covered by the [GNU Affero General Public License v3](LICENSE). The bundled [Bravura music font](Sources/Cascanto/Resources/Bravura-LICENSE.txt) uses the SIL Open Font License 1.1. [JV1080 Nice Piano_m](Sources/Cascanto/Resources/SoundFonts/CREDITS.txt) by Xiaosu Du is included unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 [Sparkle](https://sparkle-project.org/) is distributed with its [license and third-party notices](Sources/Cascanto/Resources/Sparkle-LICENSE.txt).
+[ZIPFoundation](https://github.com/weichsel/ZIPFoundation) reads compressed scores under the [MIT license](Sources/Cascanto/Resources/ZIPFoundation-LICENSE.txt).

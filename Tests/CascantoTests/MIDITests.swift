@@ -19,7 +19,7 @@ private func decodeSMF(_ data: [UInt8]) throws -> Song {
     let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mid")
     try Data(data).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
-    return try StandardMIDI().decode(MIDIFile(url: url))
+    return try StandardMIDI().decode(SongFile(url: url))
 }
 
 struct MIDITests {

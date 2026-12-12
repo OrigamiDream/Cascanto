@@ -11,7 +11,7 @@ struct Studio: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Transport(player: player, song: song)
             } else if player.loading {
-                ProgressView("Reading \(player.current?.name ?? "MIDI")…")
+                ProgressView("Reading \(player.current?.name ?? "song")…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Welcome(player: player)
@@ -25,7 +25,7 @@ struct Studio: View {
         .background(.background)
         .overlay { if over { RoundedRectangle(cornerRadius: 9).stroke(.tint, lineWidth: 5).allowsHitTesting(false) } }
         .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(MIDIFile.recognizes)
+            let files = urls.filter(SongFile.recognizes)
             guard !files.isEmpty else { return false }
             player.add(files)
             return true
@@ -82,7 +82,9 @@ struct GettingStarted: View {
                 }
             }
             VStack(alignment: .leading, spacing: 16) {
-                tip("music.note.list", "Start with a song", "Drop in a MIDI file or try a song from File → Examples.")
+                tip(
+                    "music.note.list", "Start with a song",
+                    "Drop in MIDI, MusicXML, or MuseScore files, or try File → Examples.")
                 tip(
                     "play.fill", "Practice at your own pace",
                     "Press Space to play or pause. Use ← and → to move by measure and ⌘− or ⌘= to change speed.")
@@ -119,9 +121,9 @@ private struct Welcome: View {
         VStack(spacing: 18) {
             Image(systemName: "pianokeys").font(.system(size: 54, weight: .light)).foregroundStyle(.tint)
             Text("New Cascanto").font(.largeTitle.weight(.semibold))
-            Text("Drop a MIDI file here or choose one to begin.").foregroundStyle(.secondary)
+            Text("Drop MIDI, MusicXML, or MuseScore files here to begin.").foregroundStyle(.secondary)
             HStack {
-                Button("Choose MIDI…", action: player.chooseFiles).buttonStyle(.borderedProminent)
+                Button("Choose Files…", action: player.chooseFiles).buttonStyle(.borderedProminent)
                 Menu("Examples") {
                     ForEach(Example.allCases, id: \.self) { example in
                         Button(example.rawValue) { player.add([example.file]) }
@@ -286,7 +288,7 @@ private struct Playlist: View {
             HStack {
                 Text("Playlist").font(.headline)
                 Spacer()
-                Button("Add MIDI…", action: player.chooseFiles)
+                Button("Add Songs…", action: player.chooseFiles)
             }
             Divider()
             List(
@@ -449,17 +451,21 @@ struct Inspector: View {
         }
     }
     @ViewBuilder var notation: some View {
-        Section("Grand staff") {
+        Section(player.song?.written == nil ? "Grand staff" : "Written score") {
             Stepper("Measures   \(player.settings.score.bars)", value: $player.settings.score.bars, in: 2...8)
-            Picker("Quantize", selection: $player.settings.score.grid) {
-                Text("Automatic").tag(0)
-                ForEach([16, 32, 64, 128, 256], id: \.self) { Text("1/\($0)").tag($0) }
+            if player.song?.written == nil {
+                Picker("Quantize", selection: $player.settings.score.grid) {
+                    Text("Automatic").tag(0)
+                    ForEach([16, 32, 64, 128, 256], id: \.self) { Text("1/\($0)").tag($0) }
+                }
+                Stepper(
+                    "Split pitch   \(player.settings.score.splitPitch)", value: $player.settings.score.splitPitch,
+                    in: 36...84)
+                Toggle("Key signatures", isOn: $player.settings.score.useKeySignatures)
+            } else {
+                Text("Uses the score’s staves, rhythms and key signatures.").foregroundStyle(.secondary)
             }
-            Stepper(
-                "Split pitch   \(player.settings.score.splitPitch)", value: $player.settings.score.splitPitch,
-                in: 36...84)
             Toggle("Skip silent lead-in on score", isOn: $player.settings.score.skipLead)
-            Toggle("Key signatures", isOn: $player.settings.score.useKeySignatures)
             Toggle("Tempo, markers and pedal", isOn: $player.settings.score.annotate)
             color("Active notes", $player.settings.highlight)
             color("Playhead", $player.settings.cursor)
