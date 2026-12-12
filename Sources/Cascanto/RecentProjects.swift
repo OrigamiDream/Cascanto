@@ -33,6 +33,35 @@ struct RecentProject: Identifiable {
 }
 
 extension NSDocumentController {
+    private static let bookmarksKey = "recentProjectBookmarks"
+
+    // macOS can discard an ad hoc signed app's recent list when its signature
+    // changes. Keep bookmarks in the app's preferences so they survive updates.
+    func saveRecentProjects(to store: UserDefaults = .standard) {
+        let projects = RecentProject.available(in: recentDocumentURLs).prefix(maximumRecentDocumentCount)
+        store.set(projects.compactMap { try? $0.url.bookmarkData() }, forKey: Self.bookmarksKey)
+    }
+
+    func restoreRecentProjects(from store: UserDefaults = .standard, build: String = CascantoApp.version) {
+        // An empty list on the same build can be an intentional macOS clear.
+        // Otherwise prefer AppKit's list whenever it survived the update.
+        let previousBuild = store.string(forKey: "recentProjectsBuild")
+        defer { store.set(build, forKey: "recentProjectsBuild") }
+        guard previousBuild != build, recentDocumentURLs.isEmpty, maximumRecentDocumentCount > 0 else {
+            saveRecentProjects(to: store)
+            return
+        }
+        let bookmarks = store.array(forKey: Self.bookmarksKey) as? [Data] ?? []
+        let urls = bookmarks.compactMap { bookmark in
+            var stale = false
+            return try? URL(
+                resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                bookmarkDataIsStale: &stale)
+        }
+        let projects = RecentProject.available(in: urls).prefix(maximumRecentDocumentCount)
+        for project in projects.reversed() { noteNewRecentDocumentURL(project.url) }
+    }
+
     func renameRecentProject(_ project: RecentProject, to name: String) throws -> URL {
         let destination = try project.destination(for: name)
         guard destination != project.url else { return project.url }

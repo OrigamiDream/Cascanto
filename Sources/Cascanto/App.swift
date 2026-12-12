@@ -19,6 +19,8 @@ enum CascantoApp {
         }
         let app = NSApplication.shared
         let documents = Documents()
+        // Restore before Finder can open a project and change the recent list.
+        documents.restoreRecentProjects()
         let delegate = AppDelegate(documents)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -90,6 +92,16 @@ final class CascantoDocument: NSDocument {
 
 final class Documents: NSDocumentController, NSWindowDelegate {
     private var browser: NSWindow?
+
+    override func noteNewRecentDocumentURL(_ url: URL) {
+        super.noteNewRecentDocumentURL(url)
+        saveRecentProjects()
+    }
+
+    override func clearRecentDocuments(_ sender: Any?) {
+        super.clearRecentDocuments(sender)
+        saveRecentProjects()
+    }
 
     override var defaultType: String? { CascantoDocument.typeName }
     override func documentClass(forType typeName: String) -> AnyClass? { CascantoDocument.self }
