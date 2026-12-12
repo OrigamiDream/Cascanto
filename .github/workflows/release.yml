@@ -33,6 +33,12 @@ jobs:
         run: swift test -c release
       - name: Build and verify universal installer
         run: ./build-dmg.sh
+      - name: Sign the installer and Sparkle feed
+        if: github.event_name == 'push'
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          printf '%s\n' "${SPARKLE_PRIVATE_ED_KEY:?Missing Sparkle signing key}" | ./build-appcast.sh --stdin
       - name: Pass verified files to the release job
         if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -41,6 +47,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/appcast.xml
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
@@ -61,7 +68,7 @@ jobs:
         run: |
           image="Cascanto-${GITHUB_REF_NAME#v}.dmg"
           sha256sum --check "$image.sha256"
-          gh release create "$GITHUB_REF_NAME" "$image" "$image.sha256" \
+          gh release create "$GITHUB_REF_NAME" "$image" "$image.sha256" appcast.xml \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "Cascanto ${GITHUB_REF_NAME#v}" \
             --notes "Open the DMG and drag Cascanto to Applications. Requires macOS 15 or later on Apple silicon or Intel. This build is ad hoc signed and has not been notarized by Apple."

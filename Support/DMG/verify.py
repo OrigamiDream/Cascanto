@@ -17,8 +17,15 @@ def require(condition, message):
 
 volume = Path(sys.argv[1])
 app = volume / "Cascanto.app"
-architectures = subprocess.check_output(["lipo", "-archs", app / "Contents/MacOS/Cascanto"], text=True).split()
-require({"arm64", "x86_64"}.issubset(architectures), f"Expected a universal app, found {architectures}")
+sparkle = app / "Contents/Frameworks/Sparkle.framework/Versions/Current"
+for binary in (
+    app / "Contents/MacOS/Cascanto",
+    sparkle / "Sparkle",
+    sparkle / "Autoupdate",
+    sparkle / "Updater.app/Contents/MacOS/Updater",
+):
+    architectures = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+    require({"arm64", "x86_64"}.issubset(architectures), f"Expected universal {binary.name}, found {architectures}")
 require((volume / "Applications").readlink() == Path("/Applications"), "Invalid Applications link")
 require((volume / ".background.tiff").is_file(), "Missing Retina background")
 with DSStore.open(str(volume / ".DS_Store"), "r") as store:
@@ -32,6 +39,7 @@ expected = {
     "LICENSE",
     "Resources/Bravura.otf",
     "Resources/Bravura-LICENSE.txt",
+    "Resources/Sparkle-LICENSE.txt",
     "Resources/Cascanto.metal",
     "Resources/SoundFonts/CREDITS.txt",
     "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2",

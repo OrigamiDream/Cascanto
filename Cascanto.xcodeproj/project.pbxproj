@@ -4,6 +4,11 @@
     classes = {};
     objectVersion = 60;
     objects = {
+		4616844780E1BDD75E0D92D5 /* Sparkle */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.10.1; }; };
+		89D03E461B111F1A3B130FE4 /* Sparkle */ = { isa = XCSwiftPackageProductDependency; package = 4616844780E1BDD75E0D92D5 /* Sparkle */; productName = Sparkle; };
+		11863EEE65BC5EA1757555A4 /* Link Sparkle */ = { isa = PBXBuildFile; productRef = 89D03E461B111F1A3B130FE4 /* Sparkle */; };
+		AA2A0754496416FCEC1F1975 /* Build Preferences.swift */ = { isa = PBXBuildFile; fileRef = E9FF038654B06D7F2FCF4117 /* Preferences.swift */; };
+		E9FF038654B06D7F2FCF4117 /* Preferences.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Preferences.swift"; sourceTree = "<group>"; };
 		5063ADBEA5DDE6272868CE8D /* Build App.swift */ = { isa = PBXBuildFile; fileRef = 4411227784337DBB3AE28994 /* App.swift */; };
 		1B8EF095123158EE977F2E8B /* Build Audio.swift */ = { isa = PBXBuildFile; fileRef = 737028A13441C1392BB7B182 /* Audio.swift */; };
 		1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */ = { isa = PBXBuildFile; fileRef = 4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */; };
@@ -65,6 +70,7 @@
 				1E685F9C1663AAFB49B60611 /* PianoMixer.swift */,
 				5B294C224D77F84DA995610F /* PianoSamples.swift */,
 				D9971AA8CEDEB53072ACC646 /* Player.swift */,
+				E9FF038654B06D7F2FCF4117 /* Preferences.swift */,
 				C4D26EEB1999F8C68124B3A2 /* Project.swift */,
 				CC09F57B5F14DD09C786F5E9 /* Split.swift */,
 				A4DA2F77F377620BB0BC5E4C /* Studio.swift */,
@@ -91,6 +97,7 @@
 				091597B6A16C8CC5BD171553 /* Build PianoMixer.swift */,
 				496087E6066B393DF5E4AA30 /* Build PianoSamples.swift */,
 				7F986AFA7108CC30F38CD9C1 /* Build Player.swift */,
+				AA2A0754496416FCEC1F1975 /* Build Preferences.swift */,
 				A1E6BD5BBCE12AAC56238DF8 /* Build Project.swift */,
 				8D2582F71D7D7B69946AAE40 /* Build Split.swift */,
 				1823630521FACC4F4C194346 /* Build Studio.swift */,
@@ -100,6 +107,7 @@
 				18658E2EBDF2B5B7160A28F1 /* Build LICENSE */,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		2154AD3826A3890496DC3A82 /* Frameworks phase */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
+				11863EEE65BC5EA1757555A4 /* Link Sparkle */,
 			); runOnlyForDeploymentPostprocessing = 0; };
 		81C9171C452B4E74ABA61B38 /* Generate App Icon */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -117,16 +125,16 @@
 				2154AD3826A3890496DC3A82 /* Frameworks phase */,
 				06AC704DEB33D6BF03D1689E /* Resources phase */,
 				81C9171C452B4E74ABA61B38 /* Generate App Icon */,
-			); buildRules = (); dependencies = (); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
-		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
+			); buildRules = (); dependencies = (); packageProductDependencies = (89D03E461B111F1A3B130FE4 /* Sparkle */,); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
+		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; packageReferences = (4616844780E1BDD75E0D92D5 /* Sparkle */,); projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
 		40609A412964FFB79DAE9C3A /* Project Debug */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
 		24B7DFA423B1C8A2130AE03E /* Project Release */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; DEPLOYMENT_POSTPROCESSING = YES; }; name = Release; };
 		6461D2A7140FCEF39EF5FB74 /* Project Settings */ = { isa = XCConfigurationList; buildConfigurations = (
 				40609A412964FFB79DAE9C3A /* Project Debug */,
 				24B7DFA423B1C8A2130AE03E /* Project Release */,
 			); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		0EBCCE7E849217E0F38EE944 /* Target Debug */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
-		7991A9F77295B3B6F9BF6599 /* Target Release */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
+		0EBCCE7E849217E0F38EE944 /* Target Debug */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
+		7991A9F77295B3B6F9BF6599 /* Target Release */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
 		C603B96F480F0506D98B8056 /* Target Settings */ = { isa = XCConfigurationList; buildConfigurations = (
 				0EBCCE7E849217E0F38EE944 /* Target Debug */,
 				7991A9F77295B3B6F9BF6599 /* Target Release */,

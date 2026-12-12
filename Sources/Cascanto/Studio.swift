@@ -32,7 +32,13 @@ struct Studio: View {
         } isTargeted: {
             over = $0
         }
-        .alert(
+        .playerAlerts(player)
+    }
+}
+
+extension View {
+    @MainActor func playerAlerts(_ player: Player) -> some View {
+        alert(
             CascantoApp.name,
             isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })
         ) {
@@ -68,7 +74,7 @@ private struct Welcome: View {
     }
 }
 
-private struct Performance: View {
+struct Performance: View {
     @Bindable var player: Player
     let song: Song
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,9 +104,10 @@ private struct Performance: View {
     }
 }
 
-private struct Transport: View {
+struct Transport: View {
     @Bindable var player: Player
     let song: Song
+    var showsPlaylist = true
     @State private var volume = false
     @State private var speed = false
 
@@ -109,10 +116,12 @@ private struct Transport: View {
             Scrubber(player: player)
             HStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    Button("Playlist", systemImage: "music.note.list") { player.playlist.toggle() }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .help("Playlist (⌘J)")
-                        .popover(isPresented: $player.playlist, arrowEdge: .top) { Playlist(player: player) }
+                    if showsPlaylist {
+                        Button("Playlist", systemImage: "music.note.list") { player.playlist.toggle() }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .help("Playlist (⌘J)")
+                            .popover(isPresented: $player.playlist, arrowEdge: .top) { Playlist(player: player) }
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(player.current?.name ?? "").font(.headline).lineLimit(1)
                         if player.settings.showSummary { Summary(player: player, song: song) }
@@ -261,16 +270,28 @@ private struct RateSlider: View {
     }
 }
 
-private struct Inspector: View {
+struct Inspector: View {
     @Bindable var player: Player
+    var editingDefaults = false
     @State private var tab = 0
+    @State private var confirmReset = false
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Project").font(.headline)
+                Text(editingDefaults ? "New Project Defaults" : "Project").font(.headline)
                 Spacer()
-                Button("Close Inspector", systemImage: "xmark") { player.inspector = false }
-                    .buttonStyle(.borderless).labelStyle(.iconOnly).help("Close inspector")
+                if editingDefaults {
+                    Button("Reset All…") { confirmReset = true }
+                        .controlSize(.small)
+                        .confirmationDialog("Reset new project defaults?", isPresented: $confirmReset) {
+                            Button("Reset All", role: .destructive) { player.settings = Settings() }
+                        } message: {
+                            Text("This restores the original roll, score and sound settings for future projects.")
+                        }
+                } else {
+                    Button("Close Inspector", systemImage: "xmark") { player.inspector = false }
+                        .buttonStyle(.borderless).labelStyle(.iconOnly).help("Close inspector")
+                }
             }.padding(.horizontal, 16).padding(.top, 15)
             Picker("Inspector", selection: $tab) {
                 Text("Roll").tag(0)

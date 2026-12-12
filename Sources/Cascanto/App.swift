@@ -1,4 +1,5 @@
 import AppKit
+import Sparkle
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -24,6 +25,13 @@ final class CascantoDocument: NSDocument {
     var preview = false
     private var reverting = false
     override class var autosavesInPlace: Bool { true }
+    override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
+        guard super.prepareSavePanel(savePanel) else { return false }
+        if fileURL == nil, let folder = Preferences.shared.availableDirectory {
+            savePanel.directoryURL = folder
+        }
+        return true
+    }
     override func data(ofType typeName: String) throws -> Data { try player.project.encoded() }
     override nonisolated func read(from data: Data, ofType typeName: String) throws {
         let project = try Project.read(data)
@@ -82,7 +90,8 @@ final class Documents: NSDocumentController {
         let doc = CascantoDocument()
         doc.fileType = CascantoDocument.typeName
         doc.preview = preview
-        doc.player.project.files = files
+        doc.player.project = Preferences.shared.newProject(files)
+        doc.player.inspector = Preferences.shared.showInspector
         if let name = files.first?.name { doc.displayName = name }
         addDocument(doc)
         doc.makeWindowControllers()
@@ -106,6 +115,10 @@ final class Documents: NSDocumentController {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let documents: Documents
+    // A bare SwiftPM executable has no updatable application bundle.
+    private let updates =
+        Bundle.main.bundleURL.pathExtension == "app"
+        ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil) : nil
     private var player: Player? { (documents.currentDocument as? CascantoDocument)?.player }
     init(_ documents: Documents) { self.documents = documents }
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
@@ -113,8 +126,10 @@ final class Documents: NSDocumentController {
         if documents.documents.isEmpty {
             if let path = ProcessInfo.processInfo.environment["CASCANTO_OPEN"] {
                 open(URL(fileURLWithPath: path))
-            } else {
+            } else if Preferences.shared.showExample {
                 documents.create([Example.daybreak.file], preview: true)
+            } else {
+                documents.create()
             }
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -128,9 +143,13 @@ final class Documents: NSDocumentController {
             if let error { NSApp.presentError(error) }
         }
     }
+    @objc private func settings(_ item: NSMenuItem) {
+        PreferencesPanel.show(about: item.tag == 1, updater: updates?.updater)
+    }
     @objc private func new(_ item: NSMenuItem) { documents.create() }
     @objc private func choose(_ item: NSMenuItem) {
         let panel = NSOpenPanel()
+        if let folder = Preferences.shared.availableDirectory { panel.directoryURL = folder }
         panel.allowedContentTypes = [.midi, UTType(exportedAs: CascantoDocument.typeName)]
         panel.allowsMultipleSelection = true
         if panel.runModal() == .OK { panel.urls.forEach { open($0) } }
@@ -180,9 +199,17 @@ final class Documents: NSDocumentController {
         }
         let name = CascantoApp.name
         let app = group(name, in: menu)
-        app.addItem(
-            withTitle: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-            keyEquivalent: "")
+        let about = app.addItem(withTitle: "About \(name)", action: #selector(settings), keyEquivalent: "")
+        about.target = self
+        about.tag = 1
+        if let updates {
+            app.addItem(
+                withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
+                keyEquivalent: ""
+            ).target = updates
+        }
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

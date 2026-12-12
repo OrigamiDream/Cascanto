@@ -17,6 +17,14 @@ Press **Space** to play the opening example, or **⌘O** to open a Standard MIDI
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
 - Automatic playback uses piano or the macOS General MIDI synthesizer. **⌘D** selects an external SF2 or DLS bank. Projects store a reference to that bank, so keep it available when moving a project.
 
+## Settings
+
+Open **Cascanto → Settings…** with **⌘,**. Changes are saved as you make them.
+
+- **General** sets the starting folder for Open and the first save of a project. You can also start with an empty project and show the inspector in new projects.
+- **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, MIDI imports into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
+- **About** shows the app version and build. Sparkle checks for updates automatically by default. You can turn off background checks or choose **Check for Updates…** at any time.
+
 ## Build and test
 
 Open `Cascanto.xcodeproj` in Xcode 26 or later and run the **Cascanto** scheme, or use Terminal on a Mac with Xcode selected.
@@ -29,8 +37,12 @@ open dist/Cascanto.app
 
 Run `./build-dmg.sh` with Python 3.11 or later to create a universal DMG and SHA-256 checksum in `dist/`. The script installs its pinned packaging tools in a local virtual environment under `.build/`.
 
-The [release workflow](.github/workflows/release.yml) runs the tests and checks the mounted installer. A manual run only verifies the build. Pushing a tag such as `v1.2.0` sets the app version and publishes the DMG and checksum to GitHub Releases.
+The [release workflow](.github/workflows/release.yml) runs the tests and checks the mounted installer. A manual run only verifies the build. Pushing a tag such as `v1.2.0` sets the app version and publishes the DMG, checksum and signed `appcast.xml` to GitHub Releases. The app reads the feed from the latest release. The workflow run number supplies the increasing build number Sparkle compares.
+
+For local signing, run `./build-appcast.sh` after `./build-dmg.sh` on the Mac with the `org.cascanto.app` Sparkle key in Keychain. Tagged builds use the matching `SPARKLE_PRIVATE_ED_KEY` GitHub Actions secret. Only the public key belongs in [Info.plist](Support/Info.plist). Keep a secure backup of the signing key and follow [Sparkle’s signing guidance](https://sparkle-project.org/documentation/) before changing keys.
 
 ## Licenses
 
 Cascanto and its original examples are covered by the [GNU Affero General Public License v3](LICENSE). The bundled [Bravura music font](Sources/Cascanto/Resources/Bravura-LICENSE.txt) uses the SIL Open Font License 1.1. [JV1080 Nice Piano_m](Sources/Cascanto/Resources/SoundFonts/CREDITS.txt) by Xiaosu Du is included unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+[Sparkle](https://sparkle-project.org/) is distributed with its [license and third-party notices](Sources/Cascanto/Resources/Sparkle-LICENSE.txt).
