@@ -42,4 +42,6 @@ xcuserdata/
 *.wav
 *.dls
 *.sf2
+*.sf3
 !Sources/Cascanto/Resources/SoundFonts/JV1080_Nice_Piano_m.sf2
+!Tests/CascantoTests/Fixtures/Loop.sf3

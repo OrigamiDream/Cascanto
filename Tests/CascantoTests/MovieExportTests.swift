@@ -178,9 +178,13 @@ struct MovieExportTests {
         defer { piano.stop() }
         let song = try phrase()
         let video = MovieSettings(width: 640, height: 360, fps: 30)
-        let movie = MovieExport(song: song, settings: Settings(), video: video)
+        var settings = Settings()
+        if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] {
+            settings.bankChoice = .file(URL(fileURLWithPath: path))
+        }
+        let movie = MovieExport(song: song, settings: settings, video: video)
         async let export: Void = movie.write(to: url)
-        _ = try await piano.play(song, at: 0, settings: Settings())
+        _ = try await piano.play(song, at: 0, settings: settings)
         try await export
         #expect(piano.playbackError == nil && piano.bufferedFrames > 0)
         let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio)

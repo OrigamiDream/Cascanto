@@ -456,9 +456,12 @@ struct AudioTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] != nil))
     func customSoundFontSurvivesSeek() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"])
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = SoundFontLibrary(directory: folder)
         let out = try OfflinePiano()
         var settings = Settings()
-        settings.soundFont = URL(fileURLWithPath: path)
+        settings.bankChoice = .file(try await library.importFile(URL(fileURLWithPath: path)))
         let attack = try await out.render(song(), settings: settings)
         let resumed = try await out.render(song(), at: 0.25, settings: settings)
         #expect((attack.max() ?? 0) > 0.0001)

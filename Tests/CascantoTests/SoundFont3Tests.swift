@@ -1,0 +1,86 @@
+import AVFoundation
+import Testing
+
+@testable import Cascanto
+
+struct SoundFont3Tests {
+    // An original mixed bank with 800 silent PCM frames, then 200 ms of 400 Hz mono
+    // Vorbis at 8 kHz. Program 0 loops frames 200..<1400 of the second sample on C4.
+    private var fixture: URL { Bundle.module.url(forResource: "Loop", withExtension: "sf3")! }
+    private let root = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+
+    @MainActor @Test func importedBankKeepsItsNameAndPlaysAfterReopening() async throws {
+        let suite = root.lastPathComponent
+        let store = try #require(UserDefaults(suiteName: suite))
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            store.removePersistentDomain(forName: suite)
+            try? manager.removeItem(at: root)
+        }
+        let source = root.appending(component: "Test Loop.SF3")
+        try manager.copyItem(at: fixture, to: source)
+        let library = root.appending(component: "Banks", directoryHint: .isDirectory)
+        let preferences = Preferences(store: store, soundFontDirectory: library)
+        let bank = try await preferences.addSoundFont(source)
+        #expect(bank == library.appending(component: source.lastPathComponent))
+        #expect(manager.contentsEqual(atPath: source.path, andPath: bank.path))
+        #expect(try await preferences.addSoundFont(source) == bank)
+        var project = Project()
+        project.settings.bankChoice = .file(bank)
+        let saved = try project.encoded()
+        try manager.removeItem(at: source)
+        #expect(Preferences(store: store, soundFontDirectory: library).soundFonts == [bank])
+        let settings = try Project.read(saved).settings
+        #expect(settings.bankChoice == .file(bank))
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let sampler = try PianoSamples(format: format)
+        try sampler.load(file: settings.resolvedSoundFont, program: settings.preset)
+        let pcm = try sampler.sample(pitch: 60, velocity: 100, frames: 48_000)
+        // This entire half-second must come from the relocated loop, well past the sample's end.
+        let tail = pcm.left.suffix(24_000)
+        #expect((tail.max() ?? 0) > 0.01)
+        let cycles = zip(tail, tail.dropFirst()).filter { $0.0 <= 0 && $0.1 > 0 }.count
+        #expect((199...201).contains(cycles))
+    }
+
+    @Test func cacheIsSharedByContentAndRebuiltAfterEviction() throws {
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let decoded = try SoundFont3.playableFile(fixture, cache: root)
+        let original = try Data(contentsOf: decoded)
+        #expect(decoded.pathExtension == "sf2")
+        #expect(original[32] == 2)
+        let renamed = root.appending(component: "Mislabelled.sf2")
+        try manager.copyItem(at: fixture, to: renamed)
+        #expect(try SoundFont3.playableFile(renamed, cache: root) == decoded)
+        try manager.removeItem(at: decoded)
+        let rebuilt = try SoundFont3.playableFile(fixture, cache: root)
+        #expect(try Data(contentsOf: rebuilt) == original)
+        #expect(try SoundFont3.playableFile(rebuilt, cache: root) == rebuilt)
+        try original.dropLast().write(to: rebuilt)
+        let repaired = try SoundFont3.playableFile(fixture, cache: root)
+        #expect(try Data(contentsOf: repaired) == original)
+    }
+
+    @Test func damagedSamplesAndOffsetsLeaveNoPartialFiles() async throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let source = root.appending(component: "Broken.sf3")
+        let library = SoundFontLibrary(directory: root.appending(component: "Banks"))
+        let data = try Data(contentsOf: fixture)
+        let sample = try #require(data.range(of: Data("OggS".utf8)))
+        let headers = try #require(data.range(of: Data("shdr".utf8)))
+        let end = headers.upperBound + 4 + 46 + 24
+        let finalPage = try #require(data.range(of: Data("OggS".utf8), options: .backwards))
+        for index in [4, sample.lowerBound, sample.upperBound + 16, finalPage.upperBound + 16, end + 3] {
+            var damaged = data
+            damaged[index] ^= 0xff
+            try damaged.write(to: source)
+            #expect(throws: (any Error).self) { try SoundFont3.playableFile(source, cache: root) }
+            await #expect(throws: (any Error).self) { try await library.importFile(source) }
+            #expect(try manager.contentsOfDirectory(atPath: root.path) == [source.lastPathComponent])
+        }
+    }
+}

@@ -63,10 +63,12 @@ Open **Cascanto → Settings…** with **⌘,**. Changes are saved as you make t
 
 - **General** sets the starting folder for Open and the first save of a project. You can also open *Daybreak* when there are no recent projects and show the inspector in new projects.
 - **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, songs imported into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
-- **SoundFonts** lets you add one or more SF2 or DLS files with **Add SoundFonts…** or by dropping them into the list. They appear in the **Bank** menu for every project and in **Projects** settings.
+- **SoundFonts** lets you add one or more SF2, SF3 or DLS files with **Add SoundFonts…** or by dropping them into the list. They appear in the **Bank** menu for every project and in **Projects** settings.
 - **About** shows the app version and build. Sparkle checks for updates automatically by default. You can turn off background checks or choose **Check for Updates…** at any time.
 
 Cascanto copies imported banks to `~/Library/Application Support/Cascanto/SoundFonts/`. You can delete the originals after import. Removing a bank from the list keeps its copy for projects that use it. **Show in Finder** opens the folder. Projects reference these copies, so import the bank again if you move a project to another Mac. For older projects that refer to an external file, use **⌘D** to import it and save the project before deleting the original.
+
+For SF3 banks such as MuseScore’s **MS Basic.sf3**, Cascanto keeps the original SF3 and decodes Ogg Vorbis samples during import. Playback and MP4 export share the decoded copy in `~/Library/Caches/Cascanto/SoundFonts/`. It can be much larger than the original (about 467 MiB for MS Basic). If you clear the cache, Cascanto rebuilds it the next time you use the bank.
 
 ## Build and test
 
@@ -90,3 +92,4 @@ Cascanto and its original examples are covered by the [GNU Affero General Public
 
 [Sparkle](https://sparkle-project.org/) is distributed with its [license and third-party notices](Sources/Cascanto/Resources/Sparkle-LICENSE.txt).
 [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) reads compressed scores under the [MIT license](Sources/Cascanto/Resources/ZIPFoundation-LICENSE.txt).
+[libogg](https://github.com/sbooth/ogg-binary-xcframework) and [libvorbis](https://github.com/sbooth/vorbis-binary-xcframework) decode SF3 samples under the [Xiph.org BSD license](Sources/Cascanto/Resources/Xiph-LICENSE.txt).

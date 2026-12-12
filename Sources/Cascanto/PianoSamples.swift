@@ -72,6 +72,7 @@ final class PianoSamples {
         guard FileManager.default.isReadableFile(atPath: file.path) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
         }
+        let playable = try SoundFont3.playableFile(file)
         try Self.samplerLifecycle.withLock { _ in
             if self.file != nil {
                 engine.stop()
@@ -83,7 +84,7 @@ final class PianoSamples {
                 newest = -1
             }
             try sampler.loadSoundBankInstrument(
-                at: file, program: UInt8(program),
+                at: playable, program: UInt8(program),
                 bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
             engine.prepare()
             try engine.start()
