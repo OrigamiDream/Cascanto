@@ -49,6 +49,70 @@ extension View {
     }
 }
 
+struct GettingStarted: View {
+    private static let shownKey = "HasSeenGettingStarted"
+
+    static func showIfNeeded() {
+        if !UserDefaults.standard.bool(forKey: shownKey) { show() }
+    }
+
+    static func show() {
+        let content = NSHostingController(rootView: GettingStarted())
+        content.safeAreaRegions = []
+        let panel = NSPanel(contentViewController: content)
+        panel.styleMask = [.titled, .fullSizeContentView]
+        panel.title = "Getting Started"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.center()
+        NSApp.runModal(for: panel)
+        panel.orderOut(nil)
+        UserDefaults.standard.set(true, forKey: shownKey)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 72, height: 72).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to Cascanto").font(.largeTitle.bold())
+                    Text("Follow the score and watch the keys light up.").foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                tip("music.note.list", "Start with a song", "Drop in a MIDI file or try a song from File → Examples.")
+                tip(
+                    "play.fill", "Practice at your own pace",
+                    "Press Space to play or pause. Use ← and → to move by measure and ⌘− or ⌘= to change speed.")
+                tip(
+                    "doc", "Save your project",
+                    "Press ⌘S to save your playlist and settings in a .cascanto file. Press ⌘O to open it again.")
+            }
+            Button("Got It") { NSApp.stopModal() }
+                .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .onExitCommand { NSApp.stopModal() }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(28)
+        .frame(width: 496)
+    }
+
+    private func tip(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.tint)
+                .frame(width: 32, height: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).foregroundStyle(.secondary)
+            }
+        }.accessibilityElement(children: .combine)
+    }
+}
+
 private struct Welcome: View {
     let player: Player
     var body: some View {

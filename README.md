@@ -12,7 +12,7 @@ Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for
 
 Open a project from Finder, or launch Cascanto to browse **Recent Projects**. Choose cards or a list in the upper right. Cascanto remembers your choice and previews the selected song in each project.
 
-Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically.
+Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically. The first empty project shows a short guide. Reopen it anytime from **Help → Getting Started**.
 
 Press **⌘O** to open a project or a Standard MIDI file (format 0 or 1, PPQ timing). You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
 
@@ -20,6 +20,12 @@ Press **⌘O** to open a project or a Standard MIDI file (format 0 or 1, PPQ tim
 - Use **←** and **→** to move by measure. **⌘−** and **⌘=** adjust the speed. **⌘L** toggles repeat.
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
 - Automatic playback uses piano or the macOS General MIDI synthesizer. **⌘D** selects an external SF2 or DLS bank. Projects store a reference to that bank, so keep it available when moving a project.
+
+## Saving projects
+
+By default, Cascanto creates `~/Documents/Cascanto` when you first save a new project and opens the Save dialog there. You can choose another location. Existing projects stay where you opened them.
+
+If macOS asks for access to Documents, click **Allow** to use the default folder. If the folder is unavailable, choose **Save Elsewhere** or check **System Settings → Privacy & Security → Files & Folders → Cascanto** and click **Try Again**.
 
 ## Settings
 

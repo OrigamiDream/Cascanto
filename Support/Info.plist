@@ -18,6 +18,7 @@
 <key>SUVerifyUpdateBeforeExtraction</key><true/>
 <key>SURequireSignedFeed</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Cascanto creates a Cascanto folder in Documents to save and reopen your music projects.</string>
 <key>NSHumanReadableCopyright</key><string>Cascanto · AGPL-3.0</string>
 <key>CFBundleDocumentTypes</key><array>
 <dict>

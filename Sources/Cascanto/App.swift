@@ -36,7 +36,8 @@ final class CascantoDocument: NSDocument {
     override class var autosavesInPlace: Bool { true }
     override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
         guard super.prepareSavePanel(savePanel) else { return false }
-        if fileURL == nil, let folder = Preferences.shared.availableDirectory {
+        // AppKit can give an untitled draft a temporary file URL before its first Save.
+        if fileURL == nil || isDraft, let folder = Preferences.shared.firstSaveDirectory() {
             savePanel.directoryURL = folder
         }
         return true
@@ -141,6 +142,10 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         doc.showWindows()
         browser?.close()
         if !files.isEmpty && !preview { doc.updateChangeCount(.changeDone) }
+        if files.isEmpty {
+            // Wait until AppKit has finished launching and activated the new window.
+            DispatchQueue.main.async { GettingStarted.showIfNeeded() }
+        }
         return doc
     }
     override func openDocument(
@@ -201,6 +206,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         PreferencesPanel.show(about: item.tag == 1, updater: updates?.updater)
     }
     @objc private func new(_ item: NSMenuItem) { documents.create() }
+    @objc private func gettingStarted(_ item: NSMenuItem) { GettingStarted.show() }
     @objc private func sample(_ item: NSMenuItem) {
         if let example = item.representedObject as? Example { documents.create([example.file], preview: true) }
     }
@@ -315,6 +321,9 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         NSApp.windowsMenu = window
+        let help = group("Help", in: menu)
+        help.addItem(withTitle: "Getting Started…", action: #selector(gettingStarted), keyEquivalent: "?").target = self
+        NSApp.helpMenu = help
         return menu
     }
 }

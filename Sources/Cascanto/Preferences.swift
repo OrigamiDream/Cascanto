@@ -31,6 +31,12 @@ import SwiftUI
         return directory
     }
 
+    func firstSaveDirectory(in documents: URL = .documentsDirectory) -> URL? {
+        // A custom location keeps its normal macOS fallback if it becomes unavailable.
+        if directory != nil { return availableDirectory }
+        return ProjectFolder.saveDirectory(in: documents)
+    }
+
     // Only new documents and the isolated example read these defaults. A saved
     // project always restores its own settings, including legacy bank choices.
     func newProject(_ files: [MIDIFile] = []) -> Project {
@@ -125,10 +131,11 @@ private struct GeneralPreferences: View {
                     Image(systemName: "folder.fill").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Default project folder")
-                        let path = preferences.directory?.path
-                        Text(path.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Last used folder")
+                        let path = preferences.directory.map { ($0.path as NSString).abbreviatingWithTildeInPath }
+                            ?? "~/Documents/Cascanto"
+                        Text(path)
                             .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle).help(path ?? "Last used folder")
+                            .lineLimit(1).truncationMode(.middle).help(path)
                     }
                     Spacer()
                     if preferences.directory != nil {
@@ -137,7 +144,9 @@ private struct GeneralPreferences: View {
                     Button("Choose…", action: chooseFolder)
                 }
             } footer: {
-                if preferences.directory != nil && preferences.availableDirectory == nil {
+                if preferences.directory == nil {
+                    Text("Cascanto creates this folder the first time you save a project.")
+                } else if preferences.availableDirectory == nil {
                     Text("This folder is unavailable. Cascanto will use the last folder you opened.")
                 } else {
                     Text("Used when opening a file or saving a project for the first time.")
