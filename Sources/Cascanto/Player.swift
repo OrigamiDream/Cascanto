@@ -1,10 +1,10 @@
 import AppKit
 import Observation
-import UniformTypeIdentifiers
 
 @MainActor @Observable final class Player {
     var song: Song?
     var loading = false
+    private(set) var importingBank = false
     var message: String?
     var inspector = false
     var inspectorTab = InspectorTab.roll
@@ -203,14 +203,20 @@ import UniformTypeIdentifiers
         if panel.runModal() == .OK { add(panel.urls) }
     }
     func chooseBank() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = ["sf2", "dls"].compactMap { UTType(filenameExtension: $0) }
-        panel.prompt = "Use Sound Bank"
-        if panel.runModal() == .OK, let url = panel.url {
-            var selection = settings
-            selection.soundFont = url
-            selection.instruments = .single
-            settings = selection
+        guard !importingBank, let url = SoundFontLibrary.choose(multiple: false).first else { return }
+        let previous = settings.bankChoice
+        let mode = settings.instruments
+        importingBank = true
+        Task { [weak self] in
+            defer { self?.importingBank = false }
+            do {
+                let copy = try await Preferences.shared.addSoundFont(url)
+                // A large import can finish after the user has chosen another instrument.
+                guard let self, settings.bankChoice == previous, settings.instruments == mode else { return }
+                settings.bankChoice = .file(copy)
+            } catch {
+                self?.message = "Unable to add \(url.lastPathComponent). \(error.localizedDescription)"
+            }
         }
     }
 }

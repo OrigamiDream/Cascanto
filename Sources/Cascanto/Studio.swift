@@ -548,26 +548,34 @@ struct Inspector: View {
             Picker("Playback", selection: $player.settings.instruments) {
                 ForEach(InstrumentMode.allCases, id: \.self) { Text($0.name).tag($0) }
             }
-            if player.settings.usesGeneralMIDI(for: player.song) {
+            let generalMIDI = player.settings.usesGeneralMIDI(for: player.song)
+            if generalMIDI {
                 Text("General MIDI uses the file’s instruments, with percussion on channel 10.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Choose Single instrument to use a SoundFont.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 instrumentBank
             }
+            if player.importingBank {
+                ProgressView("Adding SoundFont…")
+            } else if !generalMIDI {
+                Button("Choose SoundFont…", action: player.chooseBank)
+            }
         }
     }
     @ViewBuilder var instrumentBank: some View {
-        Picker(
-            "Bank",
-            selection: Binding(
-                get: { player.settings.selectedBank },
-                set: { bank in
-                    if let bank { player.settings.selectBank(bank) }
-                })
-        ) {
-            ForEach(PianoBank.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
-            if let file = player.settings.soundFont {
-                Text(file.lastPathComponent).tag(PianoBank?.none)
+        let files = Preferences.shared.soundFonts
+        Picker("Bank", selection: $player.settings.bankChoice) {
+            ForEach(PianoBank.allCases, id: \.self) { Text($0.name).tag(BankChoice.builtIn($0)) }
+            if !files.isEmpty {
+                Divider()
+                ForEach(files, id: \.self) { file in
+                    Text(file.lastPathComponent).tag(BankChoice.file(file))
+                }
+            }
+            if let current = player.settings.soundFont?.standardizedFileURL, !files.contains(current) {
+                Text("\(current.lastPathComponent) (Project only)").tag(BankChoice.file(current))
             }
         }
         if let programs = player.settings.selectedBank?.programs {
@@ -578,6 +586,5 @@ struct Inspector: View {
         } else {
             Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
         }
-        Button("Choose SoundFont…", action: player.chooseBank)
     }
 }
