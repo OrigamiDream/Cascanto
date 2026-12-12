@@ -238,7 +238,8 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         case 12: p.settings.rate = max(0.25, p.settings.rate - 0.05)
         case 13: p.seek(p.time() - 5)
         case 14: p.seek(p.time() + 5)
-        case 15: p.showExport()
+        case 15: p.showExport(.mp4)
+        case 16: p.showExport(.midi)
         default: break
         }
     }
@@ -289,7 +290,8 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
         file.addItem(withTitle: "Save As…", action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
-        action(file, "Export Movie…", 15, "e")
+        action(file, "Export MP4…", 15, "e")
+        action(file, "Export MIDI…", 16, "e", [.command, .shift])
         let edit = group("Edit", in: menu)
         for (name, key) in [
             ("Undo", "z"), ("Redo", "Z"), ("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a"),
@@ -365,7 +367,7 @@ private final class StudioWindow: NSWindowController, NSToolbarDelegate {
             item.action = #selector(choose)
         case export:
             item.label = "Export"
-            item.toolTip = "Export movie (⌘E)"
+            item.toolTip = "Export MP4 (⌘E) or MIDI (⇧⌘E)"
             symbol = "square.and.arrow.up"
             item.action = #selector(showExport)
         case inspect:

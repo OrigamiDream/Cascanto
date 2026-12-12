@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor @Observable final class Preferences {
     static let shared = Preferences()
     private let store: UserDefaults
+    let soundFontLibrary: SoundFontLibrary
 
     var directory: URL? {
         didSet { store.set(directory?.path, forKey: "projectDirectory") }
@@ -15,12 +16,33 @@ import SwiftUI
     var showInspector: Bool {
         didSet { store.set(showInspector, forKey: "showInspectorInNewProjects") }
     }
+    private(set) var soundFonts: [URL] {
+        didSet { store.set(soundFonts.map(\.lastPathComponent), forKey: "registeredSoundFonts") }
+    }
 
-    init(store: UserDefaults = .standard) {
+    init(store: UserDefaults = .standard, soundFontDirectory: URL = SoundFontLibrary.defaultDirectory) {
+        soundFontLibrary = SoundFontLibrary(directory: soundFontDirectory)
         self.store = store
         directory = store.string(forKey: "projectDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
         showExample = store.bool(forKey: "showExampleOnLaunch")
         showInspector = store.bool(forKey: "showInspectorInNewProjects")
+        var seen = Set<String>()
+        soundFonts = (store.stringArray(forKey: "registeredSoundFonts") ?? []).compactMap { name in
+            guard !name.contains("/"), seen.insert(name).inserted else { return nil }
+            let url = soundFontDirectory.appending(component: name, directoryHint: .notDirectory)
+            return SoundFontLibrary.recognizes(url) ? url : nil
+        }
+    }
+
+    func addSoundFont(_ source: URL) async throws -> URL {
+        let url = try await soundFontLibrary.importFile(source)
+        if !soundFonts.contains(url) { soundFonts.append(url) }
+        return url
+    }
+
+    // A saved project can still need this copy after it leaves the menu.
+    func removeSoundFont(_ url: URL) {
+        soundFonts.removeAll { $0 == url }
     }
 
     var availableDirectory: URL? {
@@ -72,8 +94,9 @@ final class PreferencesPanel: NSTabViewController, NSWindowDelegate {
         tabs.transitionOptions = []
         tabs.add("General", "gearshape", GeneralPreferences(), width: 500, height: 260)
         tabs.add("Projects", "pianokeys", ProjectPreferences(player: tabs.preview), width: 990, height: 570)
+        tabs.add("SoundFonts", "waveform", SoundFontPreferences(), width: 540, height: 370)
         tabs.add("About", "info.circle", AboutPreferences(updater: updater), width: 500, height: 330)
-        tabs.selectedTabViewItemIndex = about ? 2 : 0
+        tabs.selectedTabViewItemIndex = about ? tabs.tabViewItems.count - 1 : 0
 
         let panel = NSPanel(
             contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)

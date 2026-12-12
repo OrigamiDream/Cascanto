@@ -47,6 +47,93 @@ import Testing
         #expect(preferences.newProject().settings == Settings())
     }
 
+    @Test func soundFontsPersistAsCopiesAndRemainAvailableToSavedProjects() async throws {
+        defer { store.removePersistentDomain(forName: suite) }
+        let manager = FileManager.default
+        let folder = URL.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
+        let library = folder.appending(component: "Library", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appending(component: "Grand ♯.SF2")
+        try manager.copyItem(at: PianoBank.jv1080.url, to: source)
+
+        let preferences = Preferences(store: store, soundFontDirectory: library)
+        let piano = try await preferences.addSoundFont(source)
+        #expect(piano == library.appending(component: source.lastPathComponent))
+        #expect(manager.contentsEqual(atPath: source.path, andPath: piano.path))
+        #expect(try await preferences.addSoundFont(source) == piano)
+        let dls = try await preferences.addSoundFont(PianoBank.system.url)
+        #expect(dls.deletingLastPathComponent() == library)
+        #expect(preferences.soundFonts == [piano, dls])
+        #expect(preferences.newProject().settings == Settings())
+        try manager.removeItem(at: source)
+
+        let restored = Preferences(store: store, soundFontDirectory: library)
+        #expect(restored.soundFonts == [piano, dls])
+        let preview = restored.makePreview()
+        preview.settings.preset = 5
+        preview.settings.bankChoice = .file(piano)
+        #expect(preview.settings.instruments == .single && preview.settings.preset == 0)
+        preview.settings.preset = 3
+        let project = restored.newProject()
+        let saved = try project.encoded()
+
+        restored.removeSoundFont(piano)
+        #expect(Preferences(store: store, soundFontDirectory: library).soundFonts == [dls])
+        #expect(restored.newProject().settings == project.settings)
+        let reopened = try Project.read(saved)
+        #expect(reopened.settings.bankChoice == .file(piano))
+        #expect(reopened.settings.resolvedSoundFont == piano && reopened.settings.preset == 3)
+        #expect(manager.contentsEqual(atPath: PianoBank.jv1080.url.path, andPath: piano.path))
+        preview.settings.bankChoice = .builtIn(.system)
+        #expect(preview.settings.selectedBank == .system && preview.settings.preset == 0)
+        #expect(project.settings.bankChoice == .file(piano))
+    }
+
+    @Test func differentBanksWithTheSameNameNeverOverwriteAnExistingCopy() async throws {
+        defer { store.removePersistentDomain(forName: suite) }
+        let manager = FileManager.default
+        let folder = URL.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
+        let library = folder.appending(component: "Library", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appending(component: "Piano.sf2")
+        let preferences = Preferences(store: store, soundFontDirectory: library)
+        try manager.createSymbolicLink(at: source, withDestinationURL: PianoBank.jv1080.url)
+        let first = try await preferences.addSoundFont(source)
+        try manager.removeItem(at: source)
+        #expect(try first.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true)
+
+        var modified = try Data(contentsOf: PianoBank.jv1080.url)
+        let name = try #require(modified.range(of: Data("Nice Piano".utf8)))
+        modified.replaceSubrange(name, with: "Soft Piano".utf8)
+        try modified.write(to: source)
+        let second = try await preferences.addSoundFont(source)
+        #expect(second.lastPathComponent == "Piano 2.sf2")
+        #expect(manager.contentsEqual(atPath: first.path, andPath: PianoBank.jv1080.url.path))
+        #expect(manager.contentsEqual(atPath: second.path, andPath: source.path))
+        #expect(try await preferences.addSoundFont(source) == second)
+        #expect(preferences.soundFonts == [first, second])
+    }
+
+    @Test func invalidBanksAndCopyFailuresLeaveTheRegistryUnchanged() async throws {
+        defer { store.removePersistentDomain(forName: suite) }
+        let folder = URL.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let invalid = folder.appending(component: "Empty.sf2")
+        try Data("Invalid".utf8).write(to: invalid)
+        let remote = try #require(URL(string: "https://example.com/Piano.sf2"))
+        let preferences = Preferences(store: store, soundFontDirectory: folder)
+        for url in [invalid, remote, folder.appending(component: "Missing.dls"), folder.appending(component: "x.mid")] {
+            await #expect(throws: (any Error).self) { try await preferences.addSoundFont(url) }
+        }
+        let blocked = Preferences(store: store, soundFontDirectory: invalid)
+        await #expect(throws: (any Error).self) { try await blocked.addSoundFont(PianoBank.jv1080.url) }
+        #expect(Preferences(store: store, soundFontDirectory: folder).soundFonts.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Empty.sf2"])
+    }
+
     @Test func generalPreferencesPersistAndMissingFoldersFallBackToMacOS() throws {
         defer { store.removePersistentDomain(forName: suite) }
         let preferences = Preferences(store: store)

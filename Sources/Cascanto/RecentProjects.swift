@@ -16,14 +16,54 @@ struct RecentProject: Identifiable {
             return RecentProject(url: url, modified: values.contentModificationDate)
         }
     }
+
+    fileprivate func destination(for newName: String) throws -> URL {
+        if newName == name { return url }
+        var stem = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffix = "." + url.pathExtension
+        if stem.lowercased().hasSuffix(suffix.lowercased()) {
+            stem.removeLast(suffix.count)
+            stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !stem.isEmpty, !stem.hasPrefix("."),
+            stem.rangeOfCharacter(from: CharacterSet(charactersIn: "/:").union(.controlCharacters)) == nil
+        else { throw CocoaError(.fileWriteInvalidFileName) }
+        return url.deletingLastPathComponent().appending(component: stem + suffix, directoryHint: .notDirectory)
+    }
+}
+
+extension NSDocumentController {
+    func renameRecentProject(_ project: RecentProject, to name: String) throws -> URL {
+        let destination = try project.destination(for: name)
+        guard destination != project.url else { return project.url }
+        // Capture the order before AppKit's bookmarks follow the move.
+        let urls = recentDocumentURLs
+        try FileManager.default.moveItem(at: project.url, to: destination)
+        updateRecents(urls.map { $0.standardizedFileURL == project.url.standardizedFileURL ? destination : $0 })
+        return destination
+    }
+
+    func removeRecentProject(_ project: RecentProject) {
+        updateRecents(recentDocumentURLs.filter { $0.standardizedFileURL != project.url.standardizedFileURL })
+    }
+
+    private func updateRecents(_ urls: [URL]) {
+        guard urls != recentDocumentURLs else { return }
+        // AppKit only exposes Clear All. Read back the list so the clear finishes
+        // before restoring the remaining entries, most recent last.
+        clearRecentDocuments(nil)
+        _ = recentDocumentURLs
+        for url in urls.reversed() { noteNewRecentDocumentURL(url) }
+    }
 }
 
 struct RecentProjects: View {
-    let projects: [RecentProject]
+    @State var projects: [RecentProject]
     let documents: Documents
     @AppStorage("RecentProjectsAsList") private var asList = false
     @State private var previews = [URL: CGImage]()
     @State private var over = false
+    @State private var renaming: RecentProject?
 
     var initialSize: NSSize {
         // Keep the first row of cards and its titles visible when switching from a short list.
@@ -57,7 +97,13 @@ struct RecentProjects: View {
                         entry(project)
                     }
                 }.padding(.horizontal, 18)
-            }.padding(.bottom, 12)
+            }
+            .overlay {
+                if projects.isEmpty {
+                    ContentUnavailableView("No Recent Projects", systemImage: "music.note.list")
+                }
+            }
+            .padding(.bottom, 12)
 
             Divider()
             HStack(spacing: 10) {
@@ -85,11 +131,20 @@ struct RecentProjects: View {
         } isTargeted: {
             over = $0
         }
-        .task(priority: .utility) {
+        .sheet(item: $renaming) { project in
+            RenameProject(name: project.name) { name in
+                let url = try documents.renameRecentProject(project, to: name)
+                guard url != project.url else { return }
+                previews[url] = previews.removeValue(forKey: project.url)
+                projects = RecentProject.available(in: documents.recentDocumentURLs)
+            }
+        }
+        .task(id: projects.map(\.url), priority: .utility) {
             let renderer = ProjectPreviewRenderer()
-            for project in projects {
+            for project in projects where previews[project.url] == nil {
+                let image = try? await renderer.image(for: project.url)
                 guard !Task.isCancelled else { return }
-                previews[project.url] = try? await renderer.image(for: project.url)
+                previews[project.url] = image
             }
         }
     }
@@ -118,6 +173,19 @@ struct RecentProjects: View {
         .buttonStyle(ProjectButtonStyle())
         .accessibilityLabel(project.name)
         .accessibilityValue(project.modified.map { "Modified \($0.formatted(date: .long, time: .omitted))" } ?? "")
+        .contextMenu {
+            Button("Open", systemImage: "folder") { documents.open(project.url) }
+            Button("Rename…", systemImage: "pencil") { renaming = project }
+            Button("Show in Finder", systemImage: "magnifyingglass") {
+                NSWorkspace.shared.activateFileViewerSelecting([project.url])
+            }
+            Divider()
+            Button("Remove from List", systemImage: "minus.circle") {
+                documents.removeRecentProject(project)
+                previews[project.url] = nil
+                projects = RecentProject.available(in: documents.recentDocumentURLs)
+            }
+        }
     }
 
     private func thumbnail(_ image: CGImage?) -> some View {
@@ -134,6 +202,44 @@ struct RecentProjects: View {
             .clipShape(shape)
             .overlay { shape.strokeBorder(.primary.opacity(0.12)) }
             .accessibilityHidden(true)
+    }
+}
+
+private struct RenameProject: View {
+    @State var name: String
+    let rename: (String) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Rename Project").font(.headline)
+            TextField("Project name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: name) { errorMessage = nil }
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Rename") {
+                    do {
+                        try rename(name)
+                        dismiss()
+                    } catch CocoaError.fileWriteInvalidFileName {
+                        errorMessage = "Choose a name without slashes, colons, or a leading period."
+                    } catch CocoaError.fileWriteFileExists {
+                        errorMessage = "A file with that name already exists. Choose another name."
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20).frame(width: 360)
     }
 }
 

@@ -4,6 +4,14 @@ import UniformTypeIdentifiers
 /// Kept with the document so hiding the inspector or switching tabs leaves
 /// the render running. Export choices don't change the saved project.
 @MainActor @Observable final class ExportSession {
+    enum Format: String, CaseIterable {
+        case mp4 = "MP4"
+        case midi = "MIDI"
+
+        var contentType: UTType { self == .mp4 ? .mpeg4Movie : .midi }
+        var fileExtension: String { self == .mp4 ? "mp4" : "mid" }
+    }
+
     enum Resolution: Int, CaseIterable {
         case hd = 720
         case fullHD = 1080
@@ -15,6 +23,7 @@ import UniformTypeIdentifiers
         var title: String { self == .custom ? "Custom" : "\(width) × \(rawValue)" }
     }
 
+    var format = Format.mp4
     var resolution = Resolution.fullHD
     var customWidth = "1920"
     var customHeight = "1080"
@@ -32,13 +41,16 @@ import UniformTypeIdentifiers
             fps: fps, quality: quality, includeAudio: includeAudio)
     }
 
+    var valid: Bool { format == .midi || video.valid }
+
     func chooseDestination(for player: Player, settings: Settings) {
-        guard task == nil, let song = player.song, video.valid else { return }
-        let movie = MovieExport(song: song, settings: settings, video: video)
+        guard task == nil, let song = player.song, let source = player.current, valid else { return }
+        let format = format
+        let video = video
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.allowedContentTypes = [format.contentType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = (player.current?.name ?? "Performance") + ".mp4"
+        panel.nameFieldStringValue = source.name + "." + format.fileExtension
         panel.prompt = "Export"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         destination = url
@@ -46,11 +58,19 @@ import UniformTypeIdentifiers
         task = Task { [weak player] in
             defer { task = nil }
             do {
-                try await movie.write(to: url) { self.progress = $0 }
+                switch format {
+                case .mp4:
+                    let movie = MovieExport(song: song, settings: settings, video: video)
+                    try await movie.write(to: url) { self.progress = $0 }
+                case .midi:
+                    try await MIDIExport(song: song, source: source).write(to: url)
+                }
                 progress = 1
             } catch {
                 destination = nil
-                if !Task.isCancelled { player?.message = "Couldn’t export the movie. \(error.localizedDescription)" }
+                if !Task.isCancelled {
+                    player?.message = "Couldn’t export \(format.rawValue). \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -70,12 +90,16 @@ struct ExportInspector: View {
 
     var body: some View {
         if let url = session.destination, session.task != nil {
-            Section("Exporting MP4") {
+            Section("Exporting \(session.format.rawValue)") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                    ProgressView(value: session.progress)
+                    if session.format == .mp4 { ProgressView(value: session.progress) }
                     HStack {
-                        Text(session.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                        if session.format == .mp4 {
+                            Text(session.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
                         Spacer()
                         Button("Cancel", action: session.cancel)
                     }
@@ -83,23 +107,63 @@ struct ExportInspector: View {
             }
         } else {
             Section("Current song") {
+                Picker("Format", selection: $session.format) {
+                    ForEach(ExportSession.Format.allCases, id: \.self) { Text($0.rawValue) }
+                }.pickerStyle(.segmented)
                 if let song = player.song {
-                    let seconds = Int(ceil(song.duration / player.settings.rate))
+                    let rate = session.format == .mp4 ? player.settings.rate : 1
+                    let seconds = Int(ceil(song.duration / rate))
                     let duration = String(format: "%d:%02d", seconds / 60, seconds % 60)
                     HStack {
                         Text(player.current?.name ?? "Performance").fontWeight(.medium).lineLimit(1)
                         Spacer()
                         Text(duration).monospacedDigit().foregroundStyle(.secondary)
                     }
-                    Text("Full score and piano roll at \(player.settings.rate, format: .percent) speed.")
-                        .foregroundStyle(.secondary)
+                    if session.format == .mp4 {
+                        Text("Full score and piano roll at \(rate, format: .percent) speed.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Full song at its original tempo.").foregroundStyle(.secondary)
+                    }
                 } else {
-                    Text(player.loading ? "Reading song…" : "Open a song to export a movie.")
+                    Text(player.loading ? "Reading song…" : "Open a song to export.")
                         .foregroundStyle(.secondary)
                 }
             }
         }
 
+        if session.format == .mp4 { videoOptions }
+
+        if session.task == nil {
+            Section {
+                Button {
+                    session.chooseDestination(for: player, settings: appearance.apply(to: player.settings))
+                } label: {
+                    Label("Export \(session.format.rawValue)…", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.regular)
+                .disabled(player.song == nil || !session.valid)
+            } footer: {
+                if session.format == .mp4 {
+                    Text(session.includeAudio ? "H.264 video with stereo AAC audio" : "H.264 video without audio")
+                } else if let song = player.song {
+                    Text(
+                        song.written == nil
+                            ? "Exact copy of the original MIDI file." : "Standard MIDI with one track per staff.")
+                }
+            }
+            if let url = session.destination {
+                Section("Export complete") {
+                    Label(url.lastPathComponent, systemImage: "checkmark.circle.fill")
+                        .lineLimit(1).truncationMode(.middle)
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+        }
+    }
+
+    private var videoOptions: some View {
         Section("Video") {
             Picker("Resolution", selection: $session.resolution) {
                 ForEach(ExportSession.Resolution.allCases, id: \.self) { Text($0.title) }
@@ -128,26 +192,5 @@ struct ExportInspector: View {
                     .foregroundStyle(.secondary)
             }
         }.disabled(session.task != nil)
-
-        if session.task == nil {
-            Section {
-                Button {
-                    session.chooseDestination(for: player, settings: appearance.apply(to: player.settings))
-                } label: {
-                    Label("Export MP4…", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.regular)
-                .disabled(player.song == nil || !session.video.valid)
-            } footer: {
-                Text(session.includeAudio ? "H.264 video with stereo AAC audio" : "H.264 video without audio")
-            }
-            if let url = session.destination {
-                Section("Export complete") {
-                    Label(url.lastPathComponent, systemImage: "checkmark.circle.fill")
-                        .lineLimit(1).truncationMode(.middle)
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                }
-            }
-        }
     }
 }

@@ -12,6 +12,8 @@ Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for
 
 Open a project from Finder, or launch Cascanto to browse **Recent Projects**. Choose cards or a list in the upper right. Cascanto remembers your choice and previews the selected song in each project.
 
+Right-click a card or row to open the project, rename its file, or show it in Finder. **Remove from List** clears the entry from Recent Projects and **File → Open Recent**. The file stays on disk.
+
 Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically. The first empty project shows a short guide. Reopen it anytime from **Help → Getting Started**.
 
 Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid` and `.midi`, format 0 or 1 with PPQ timing), MusicXML (`.musicxml`, `.xml` and compressed `.mxl`) and MuseScore (`.mscz` and `.mscx`) directly. You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
@@ -19,11 +21,21 @@ Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid`
 - Drop files into the window or press **⌘P** to mix songs of any supported format in a playlist. **⌘S** embeds the original files in a `.cascanto` project with the playlist order, appearance and playback settings. The imported files stay untouched.
 - Use **←** and **→** to move by measure. **⌘−** and **⌘=** adjust the speed. **⌘L** toggles repeat.
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
-- Automatic playback uses piano or the macOS General MIDI synthesizer. **⌘D** selects an external SF2 or DLS bank. Projects store a reference to that bank, so keep it available when moving a project.
+- Automatic playback uses piano or the macOS General MIDI synthesizer. In the **Sound** inspector, choose **Single instrument** and pick a registered SoundFont under **Bank**. **⌘D** imports a bank and selects it for the current project.
 
-## Export a movie
+## Export a song
 
-Select a song and open **Export** in the right inspector, or press **⌘E**. Choose a resolution, frame rate and video quality. **Custom** accepts even pixel dimensions, including portrait layouts. Leave **Include audio** on to use the current instruments and volume. Click **Export MP4…** to choose a destination.
+Select a song and open **Export** in the right inspector. Choose **MP4** or **MIDI**. You can also open either format from the **File** menu.
+
+### MIDI
+
+Press **⇧⌘E**, then click **Export MIDI…** to save a Standard MIDI file (`.mid`). Imported MIDI files are copied exactly. For MusicXML and MuseScore, Cascanto writes the performed notes, including ornaments, with a conductor track for tempo and signatures and one track per staff. Instrument and pedal changes are included.
+
+MIDI keeps the song’s original tempo and dynamics. Practice speed, playback volume and sound banks do not affect the file.
+
+### MP4
+
+Press **⌘E** to open the movie options. Choose a resolution, frame rate and video quality. **Custom** accepts even pixel dimensions, including portrait layouts. Leave **Include audio** on to use the current instruments and volume. Click **Export MP4…** to choose a destination.
 
 The movie shows the score, piano roll and keyboard with the current colors, effects and divider position. It plays the selected song once from the beginning at the chosen speed. Repeat and playlist transitions are ignored. The default is 1080p at 60 fps with H.264 video and stereo AAC audio.
 
@@ -49,7 +61,10 @@ Open **Cascanto → Settings…** with **⌘,**. Changes are saved as you make t
 
 - **General** sets the starting folder for Open and the first save of a project. You can also open *Daybreak* when there are no recent projects and show the inspector in new projects.
 - **Projects** lets you try roll, score and sound settings on a separate, playable preview of *Daybreak*. New projects, songs imported into new windows, and examples inherit these defaults. Open and previously saved projects keep their own settings. **Reset All…** restores the original project defaults.
+- **SoundFonts** lets you add one or more SF2 or DLS files with **Add SoundFonts…** or by dropping them into the list. They appear in the **Bank** menu for every project and in **Projects** settings.
 - **About** shows the app version and build. Sparkle checks for updates automatically by default. You can turn off background checks or choose **Check for Updates…** at any time.
+
+Cascanto copies imported banks to `~/Library/Application Support/Cascanto/SoundFonts/`. You can delete the originals after import. Removing a bank from the list keeps its copy for projects that use it. **Show in Finder** opens the folder. Projects reference these copies, so import the bank again if you move a project to another Mac. For older projects that refer to an external file, use **⌘D** to import it and save the project before deleting the original.
 
 ## Build and test
 

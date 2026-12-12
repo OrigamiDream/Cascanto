@@ -68,6 +68,11 @@ enum PianoBank: String, Codable, CaseIterable, Sendable {
     }
 }
 
+enum BankChoice: Hashable {
+    case builtIn(PianoBank)
+    case file(URL)
+}
+
 enum InstrumentMode: String, Codable, CaseIterable, Sendable {
     case automatic, generalMIDI, single
 
@@ -120,6 +125,21 @@ struct Settings: Codable, Equatable, Sendable {
     var selectedBank: PianoBank? { soundFont == nil ? builtInBank ?? .system : nil }
     var resolvedSoundFont: URL { soundFont ?? (builtInBank ?? .system).url }
     var bankName: String { soundFont?.lastPathComponent ?? (builtInBank ?? .system).name }
+
+    var bankChoice: BankChoice {
+        get {
+            if let selectedBank { return .builtIn(selectedBank) }
+            return .file(resolvedSoundFont.standardizedFileURL)
+        }
+        set {
+            switch newValue {
+            case .builtIn(let bank): selectBank(bank)
+            case .file(let url):
+                soundFont = url
+                instruments = .single
+            }
+        }
+    }
 
     mutating func selectBank(_ bank: PianoBank) {
         soundFont = nil

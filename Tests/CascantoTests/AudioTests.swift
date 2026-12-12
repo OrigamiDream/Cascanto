@@ -433,6 +433,26 @@ struct AudioTests {
         #expect(!out.piano.engine.isRunning)
     }
 
+    @Test func projectPlaysFromTheLibraryAfterDeletingTheOriginalSoundFont() async throws {
+        let manager = FileManager.default
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: folder) }
+        let source = folder.appending(component: "My Piano.sf2")
+        try manager.copyItem(at: PianoBank.jv1080.url, to: source)
+        let library = SoundFontLibrary(
+            directory: folder.appending(component: "SoundFonts", directoryHint: .isDirectory))
+        var project = Project()
+        project.settings.bankChoice = .file(try await library.importFile(source))
+        let saved = try project.encoded()
+        try manager.removeItem(at: source)
+
+        let reopened = try Project.read(saved)
+        let output = try OfflinePiano()
+        let samples = try await output.render(song(), settings: reopened.settings)
+        #expect((samples.max() ?? 0) > 0.001)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] != nil))
     func customSoundFontSurvivesSeek() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"])

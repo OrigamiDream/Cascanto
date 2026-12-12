@@ -19,7 +19,9 @@
 		89D03E461B111F1A3B130FE4 /* Sparkle */ = { isa = XCSwiftPackageProductDependency; package = 4616844780E1BDD75E0D92D5 /* Sparkle */; productName = Sparkle; };
 		11863EEE65BC5EA1757555A4 /* Link Sparkle */ = { isa = PBXBuildFile; productRef = 89D03E461B111F1A3B130FE4 /* Sparkle */; };
 		AA2A0754496416FCEC1F1975 /* Build Preferences.swift */ = { isa = PBXBuildFile; fileRef = E9FF038654B06D7F2FCF4117 /* Preferences.swift */; };
+		0AF74235D9A749C8891E8936 /* Build SoundFonts.swift */ = { isa = PBXBuildFile; fileRef = 4692B1DB4DCB4BF5AFB7837D /* SoundFonts.swift */; };
 		E9FF038654B06D7F2FCF4117 /* Preferences.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Preferences.swift"; sourceTree = "<group>"; };
+		4692B1DB4DCB4BF5AFB7837D /* SoundFonts.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SoundFonts.swift"; sourceTree = "<group>"; };
 		5063ADBEA5DDE6272868CE8D /* Build App.swift */ = { isa = PBXBuildFile; fileRef = 4411227784337DBB3AE28994 /* App.swift */; };
 		1B8EF095123158EE977F2E8B /* Build Audio.swift */ = { isa = PBXBuildFile; fileRef = 737028A13441C1392BB7B182 /* Audio.swift */; };
 		1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */ = { isa = PBXBuildFile; fileRef = 4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */; };
@@ -27,6 +29,7 @@
 		E555F475EB175ACC5A60A337 /* Build Engraving.swift */ = { isa = PBXBuildFile; fileRef = 48261014689AB35F38AC1065 /* Engraving.swift */; };
 		046D5AA32530D6B17F42052E /* Build Frame.swift */ = { isa = PBXBuildFile; fileRef = 45172556D42494AD07B1C121 /* Frame.swift */; };
 		047512327A21343DBF59BFA9 /* Build MIDI.swift */ = { isa = PBXBuildFile; fileRef = BD4918B90872BA102A7FD36A /* MIDI.swift */; };
+		9E73F830EA90446C9EA4BA7C /* Build MIDIExport.swift */ = { isa = PBXBuildFile; fileRef = E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */; };
 		3571B79C6F75A239DE7C3756 /* Build Metal.swift */ = { isa = PBXBuildFile; fileRef = E97CEA297F386A76791C8927 /* Metal.swift */; };
 		1AE8AFA6E906110151DDD85D /* Build Music.swift */ = { isa = PBXBuildFile; fileRef = 5C7934DBD7A77ADE9A741A49 /* Music.swift */; };
 		C5541B81EF68EE04A0086FEA /* Build Notation.swift */ = { isa = PBXBuildFile; fileRef = 77415BF9410F36158181A9C4 /* Notation.swift */; };
@@ -50,6 +53,7 @@
 		48261014689AB35F38AC1065 /* Engraving.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Engraving.swift"; sourceTree = "<group>"; };
 		45172556D42494AD07B1C121 /* Frame.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Frame.swift"; sourceTree = "<group>"; };
 		BD4918B90872BA102A7FD36A /* MIDI.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MIDI.swift"; sourceTree = "<group>"; };
+		E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MIDIExport.swift"; sourceTree = "<group>"; };
 		E97CEA297F386A76791C8927 /* Metal.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Metal.swift"; sourceTree = "<group>"; };
 		5C7934DBD7A77ADE9A741A49 /* Music.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Music.swift"; sourceTree = "<group>"; };
 		77415BF9410F36158181A9C4 /* Notation.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notation.swift"; sourceTree = "<group>"; };
@@ -85,6 +89,7 @@
 				48261014689AB35F38AC1065 /* Engraving.swift */,
 				45172556D42494AD07B1C121 /* Frame.swift */,
 				BD4918B90872BA102A7FD36A /* MIDI.swift */,
+				E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */,
 				BB59997BE6F948D394C8FC1F /* MuseScore.swift */,
 				2A5BAAF5A6FA452281661CB9 /* MusicXML.swift */,
 				1CB8BD9876684551A84BCAAF /* WrittenScore.swift */,
@@ -96,6 +101,7 @@
 				5B294C224D77F84DA995610F /* PianoSamples.swift */,
 				D9971AA8CEDEB53072ACC646 /* Player.swift */,
 				E9FF038654B06D7F2FCF4117 /* Preferences.swift */,
+				4692B1DB4DCB4BF5AFB7837D /* SoundFonts.swift */,
 				C4D26EEB1999F8C68124B3A2 /* Project.swift */,
 				10A44EB28BC04D7F835DB34C /* ProjectFolder.swift */,
 				C4178B1532934497E55E01DC /* RecentProjects.swift */,
@@ -120,6 +126,7 @@
 				E555F475EB175ACC5A60A337 /* Build Engraving.swift */,
 				046D5AA32530D6B17F42052E /* Build Frame.swift */,
 				047512327A21343DBF59BFA9 /* Build MIDI.swift */,
+				9E73F830EA90446C9EA4BA7C /* Build MIDIExport.swift */,
 				857CD343CC7942869EA9CC81 /* Build MuseScore.swift */,
 				9E98E81A99ED4323ADE2660B /* Build MusicXML.swift */,
 				4AA59BEF78EA4CA0B8E42CF4 /* Build WrittenScore.swift */,
@@ -131,6 +138,7 @@
 				496087E6066B393DF5E4AA30 /* Build PianoSamples.swift */,
 				7F986AFA7108CC30F38CD9C1 /* Build Player.swift */,
 				AA2A0754496416FCEC1F1975 /* Build Preferences.swift */,
+				0AF74235D9A749C8891E8936 /* Build SoundFonts.swift */,
 				A1E6BD5BBCE12AAC56238DF8 /* Build Project.swift */,
 				F50CF5E888984EC0A777F090 /* Build ProjectFolder.swift */,
 				F53AA240E20B2E1FF028BD9D /* Build RecentProjects.swift */,
