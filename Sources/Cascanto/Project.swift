@@ -1,0 +1,238 @@
+import Foundation
+
+enum Assets {
+    #if SWIFT_PACKAGE
+        private static let bundle = Bundle.module
+    #else
+        private static let bundle = Bundle.main
+    #endif
+    static let root = bundle.resourceURL!.appendingPathComponent("Resources")
+}
+
+enum RollStyle: String, Codable, CaseIterable {
+    case crystal = "Amethyst"
+    case duet = "Duet"
+    case tracks = "Tracks"
+    case frost = "Glacier"
+}
+enum KeyRange: String, Codable, CaseIterable {
+    case automatic = "Automatic"
+    case piano = "88 keys"
+    case fit = "Fit song"
+    case full = "128 keys"
+}
+struct ScoreOptions: Codable, Hashable, Sendable {
+    var bars = 6
+    // The rightmost measure previews the start of the following system.
+    var pageStride: Int { max(1, bars - 1) }
+    var grid = 0
+    var skipLead = false
+    var splitPitch = 60
+    var annotate = true
+    var keySignatures: Bool?
+    var useKeySignatures: Bool {
+        get { keySignatures ?? false }
+        set { keySignatures = newValue }
+    }
+}
+enum PianoBank: String, Codable, CaseIterable, Sendable {
+    case jv1080
+    case system
+
+    var name: String {
+        switch self {
+        case .jv1080: "JV1080 Nice Piano"
+        case .system: "System Sound Bank"
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .jv1080: Assets.root.appendingPathComponent("SoundFonts/JV1080_Nice_Piano_m.sf2")
+        case .system:
+            URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
+        }
+    }
+
+    var programs: [String]? {
+        switch self {
+        case .jv1080: ["Nice Piano", "Right Piano", "Dark Piano", "Darker Piano", "Filtered Piano", "Chorus NP"]
+        case .system: nil
+        }
+    }
+}
+
+enum InstrumentMode: String, Codable, CaseIterable, Sendable {
+    case automatic, generalMIDI, single
+
+    var name: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .generalMIDI: "General MIDI"
+        case .single: "Single instrument"
+        }
+    }
+}
+
+struct Settings: Codable, Equatable, Sendable {
+    var score = ScoreOptions()
+    var divider = 0.52
+    var rate = 1.0
+    var fallTime = 1.65
+    var volume = 0.65
+    var velocity = 1.0
+    var style = RollStyle.crystal
+    var look = Appearance()
+    var highlight = Tint(0.97, 0.08, 0.12)
+    var cursor = Tint(0.09, 0.075, 0.16)
+    var keys = KeyRange.automatic
+    var glow = 0.8
+    var trails = true
+    var beats = false
+    var repeatSong = false
+    var showSummary = true
+    // Projects created before channel playback always used a single instrument.
+    private var instrumentMode: InstrumentMode? = .automatic
+    var instruments: InstrumentMode {
+        get { instrumentMode ?? .single }
+        set { instrumentMode = newValue }
+    }
+    func usesGeneralMIDI(for song: Song?) -> Bool {
+        instruments == .generalMIDI || (instruments == .automatic && song?.usesEnsemble == true)
+    }
+    // Synthesized Codable decodes the absent identifier in 1.0 projects as
+    // nil. Those documents keep the system bank or their existing file URL.
+    private var builtInBank: PianoBank? = .jv1080
+    var soundFont: URL? {
+        didSet {
+            builtInBank = nil
+            preset = 0
+        }
+    }
+    var preset = 0
+
+    var selectedBank: PianoBank? { soundFont == nil ? builtInBank ?? .system : nil }
+    var resolvedSoundFont: URL { soundFont ?? (builtInBank ?? .system).url }
+    var bankName: String { soundFont?.lastPathComponent ?? (builtInBank ?? .system).name }
+
+    mutating func selectBank(_ bank: PianoBank) {
+        soundFont = nil
+        builtInBank = bank
+    }
+
+    mutating func chooseStyle(_ style: RollStyle) {
+        self.style = style
+        look = .preset(style)
+        glow = style == .duet ? 0.1 : 0.8
+        beats = style == .duet
+        trails = style != .duet
+    }
+
+    func validate() throws {
+        guard (2...8).contains(score.bars), [0, 16, 32, 64, 128, 256].contains(score.grid),
+            (36...84).contains(score.splitPitch), (0.15...0.85).contains(divider),
+            (0.25...2).contains(rate), (0.35...8).contains(fallTime),
+            (0...1).contains(volume), (0.1...2).contains(velocity),
+            (0...1).contains(glow), (0...127).contains(preset),
+            selectedBank?.programs?.indices.contains(preset) != false,
+            (0.40...1).contains(look.barWidth), (0.35...1).contains(look.rounding),
+            look.palette.count == 8, look.palette.allSatisfy(\.valid),
+            [look.fill, look.edge, look.flare, look.background, highlight, cursor].allSatisfy(\.valid),
+            (0...4).contains(look.edgeWidth), (0.1...1.5).contains(look.trailLength),
+            (0.10...0.45).contains(look.keyHeight),
+            soundFont?.isFileURL != false
+        else { throw CocoaError(.fileReadCorruptFile) }
+    }
+}
+
+struct MIDIFile: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    let name: String
+    let data: Data
+
+    init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
+
+    init(url: URL) throws {
+        name = url.deletingPathExtension().lastPathComponent
+        data = try Data(contentsOf: url)
+        guard data.starts(with: "MThd".utf8) else { throw MIDIError.invalid }
+    }
+}
+
+/// Binary property lists keep MIDI bytes verbatim. A project never writes to its imported files.
+struct Project: Codable, Sendable {
+    var version = 1
+    var files: [MIDIFile] = []
+    var selected = 0
+    var settings = Settings()
+
+    func encoded() throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(self)
+    }
+    static func read(_ data: Data) throws -> Self {
+        let project = try PropertyListDecoder().decode(Self.self, from: data)
+        guard project.version == 1, Set(project.files.map(\.id)).count == project.files.count,
+            project.files.allSatisfy({ $0.data.starts(with: "MThd".utf8) }),
+            project.files.indices.contains(project.selected) || (project.files.isEmpty && project.selected == 0)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        try project.settings.validate()
+        return project
+    }
+}
+
+struct Tint: Codable, Equatable, Sendable {
+    var r: Float, g: Float, b: Float
+    init(_ r: Float, _ g: Float, _ b: Float) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+    var vector: SIMD4<Float> { SIMD4(r, g, b, 1) }
+    var valid: Bool { [r, g, b].allSatisfy { (0...1).contains($0) } }
+}
+struct Appearance: Codable, Equatable, Sendable {
+    var fill = Tint(0.65, 0.27, 0.96)
+    var edge = Tint(0.91, 0.61, 1)
+    var flare = Tint(0.8, 0.35, 1)
+    var background = Tint(0.018, 0.013, 0.036)
+    var edgeWidth = 1.0
+    var trailLength = 0.55
+    var keyHeight = 0.20
+    var facets = true
+    var coloredEdges = false
+    var barWidth = 0.82
+    var rounding = 0.88
+    var guides = true
+    var palette = [
+        Tint(0.50, 0.72, 1), Tint(0.99, 0.47, 0.69), Tint(0.33, 0.89, 0.84), Tint(0.96, 0.67, 0.28),
+        Tint(0.74, 0.49, 1), Tint(0.78, 0.93, 0.44), Tint(1, 0.42, 0.34), Tint(0.32, 0.73, 0.98),
+    ]
+
+    static func preset(_ style: RollStyle) -> Self {
+        var a = Self()
+        switch style {
+        case .crystal: break
+        case .frost:
+            a.fill = Tint(0.21, 0.72, 0.93)
+            a.edge = Tint(1, 1, 1)
+            a.flare = Tint(0.6, 0.94, 1)
+            a.background = Tint(0.01, 0.042, 0.09)
+        case .duet:
+            a.fill = Tint(0.49, 0.69, 0.98)
+            a.flare = Tint(0.69, 0.90, 0.42)
+            a.edge = Tint(0.1, 0.13, 0.18)
+            a.background = Tint(0.15, 0.16, 0.18)
+            a.facets = false
+            a.barWidth = 0.96
+        case .tracks:
+            a.background = Tint(0.025, 0.035, 0.065)
+            a.coloredEdges = true
+        }
+        return a
+    }
+}

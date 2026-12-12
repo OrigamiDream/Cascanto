@@ -1,0 +1,447 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Studio: View {
+    @Bindable var player: Player
+    @State private var over = false
+    var body: some View {
+        VStack(spacing: 0) {
+            if let song = player.song {
+                Performance(player: player, song: song)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Transport(player: player, song: song)
+            } else if player.loading {
+                ProgressView("Reading \(player.current?.name ?? "MIDI")…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Welcome(player: player)
+            }
+        }
+        .frame(minWidth: 490, minHeight: 460)
+        .inspector(isPresented: $player.inspector) {
+            Inspector(player: player)
+                .inspectorColumnWidth(min: 265, ideal: 310, max: 380)
+        }
+        .background(.background)
+        .overlay { if over { RoundedRectangle(cornerRadius: 9).stroke(.tint, lineWidth: 5).allowsHitTesting(false) } }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter { ["mid", "midi"].contains($0.pathExtension.lowercased()) }
+            guard !files.isEmpty else { return false }
+            player.add(files)
+            return true
+        } isTargeted: {
+            over = $0
+        }
+        .alert(
+            CascantoApp.name,
+            isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })
+        ) {
+            Button("OK") { player.message = nil }
+        } message: {
+            Text(player.message ?? "")
+        }
+    }
+}
+
+private struct Welcome: View {
+    let player: Player
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "pianokeys").font(.system(size: 54, weight: .light)).foregroundStyle(.tint)
+            Text("New MIDI Project").font(.largeTitle.weight(.semibold))
+            Text("Drop a MIDI file here or choose one to begin.").foregroundStyle(.secondary)
+            HStack {
+                Button("Choose MIDI…", action: player.chooseFiles).buttonStyle(.borderedProminent)
+                Menu("Examples") {
+                    ForEach(Example.allCases, id: \.self) { example in
+                        Button(example.rawValue) { player.add([example.file]) }
+                    }
+                }.fixedSize()
+            }.controlSize(.large)
+            if !player.project.files.isEmpty {
+                Button("Manage Playlist") { player.playlist = true }
+                    .popover(isPresented: Binding(get: { player.playlist }, set: { player.playlist = $0 })) {
+                        Playlist(player: player)
+                    }
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct Performance: View {
+    @Bindable var player: Player
+    let song: Song
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDimFlashingLights) private var dimFlashes
+
+    private var effectiveSettings: Settings {
+        var s = player.settings
+        if reduceMotion || dimFlashes { s.trails = false }
+        if dimFlashes { s.glow = 0 }
+        return s
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            Display(
+                player: player, song: song, clock: player.clock,
+                position: player.clock == nil ? player.position : 0, settings: effectiveSettings
+            )
+            .accessibilityLabel("Grand staff and piano roll")
+            Split(fraction: $player.settings.divider)
+            Capsule().fill(.regularMaterial)
+                .frame(width: 56, height: 12)
+                .overlay { Capsule().fill(.secondary).frame(width: 34, height: 4) }
+                .allowsHitTesting(false).accessibilityHidden(true)
+                .position(x: geo.size.width / 2, y: geo.size.height * player.settings.divider)
+        }.clipped()
+    }
+}
+
+private struct Transport: View {
+    @Bindable var player: Player
+    let song: Song
+    @State private var volume = false
+    @State private var speed = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Scrubber(player: player)
+            HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button("Playlist", systemImage: "music.note.list") { player.playlist.toggle() }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .help("Playlist (⌘J)")
+                        .popover(isPresented: $player.playlist, arrowEdge: .top) { Playlist(player: player) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(player.current?.name ?? "").font(.headline).lineLimit(1)
+                        if player.settings.showSummary { Summary(player: player, song: song) }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                PlaybackButtons(player: player)
+                HStack(spacing: 10) {
+                    Button(player.settings.rate.formatted(.percent.precision(.fractionLength(0)))) { speed.toggle() }
+                        .monospacedDigit().help("Playback speed").accessibilityLabel("Playback speed")
+                        .accessibilityValue(player.settings.rate.formatted(.percent))
+                        .popover(isPresented: $speed) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Playback Speed").font(.headline)
+                                RateSlider(player: player)
+                                Button("Reset to 100%") { player.settings.rate = 1 }
+                            }.padding().frame(width: 270)
+                        }
+                    Button(
+                        "Volume",
+                        systemImage: player.settings.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                    ) {
+                        volume.toggle()
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Volume")
+                        .popover(isPresented: $volume) {
+                            Slider(value: $player.settings.volume, in: 0...1) {
+                                Text("Volume")
+                            } minimumValueLabel: {
+                                Image(systemName: "speaker.fill")
+                            } maximumValueLabel: {
+                                Image(systemName: "speaker.wave.3.fill")
+                            }.labelsHidden().frame(width: 200).padding()
+                        }
+                }.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+            .background(.bar)
+    }
+}
+
+private struct PlaybackButtons: View {
+    @Bindable var player: Player
+    var body: some View {
+        HStack(spacing: 12) {
+            Button("Return to Start", systemImage: "backward.end.fill") { player.seek(0) }
+                .help("Return to start (⌘0)")
+            Button("Previous Measure", systemImage: "backward.fill") { player.jump(-1) }
+                .help("Previous measure (←)")
+            Button(
+                player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill",
+                action: player.toggle
+            )
+            .font(.title2).imageScale(.large)
+            .help("Play or pause (Space)")
+            Button("Next Measure", systemImage: "forward.fill") { player.jump(1) }
+                .help("Next measure (→)")
+            Toggle("Repeat Song", systemImage: "repeat", isOn: $player.settings.repeatSong)
+                .toggleStyle(.button).help("Repeat song (⌘L)")
+        }
+        .labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.large)
+        .font(.title3)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .transportMaterial()
+    }
+}
+
+extension View {
+    @ViewBuilder fileprivate func transportMaterial() -> some View {
+        if #available(macOS 26, *) { glassEffect() } else { self }
+    }
+}
+
+private struct Summary: View {
+    let player: Player, song: Song
+    var body: some View {
+        let tick = Int(song.map.tick(player.position))
+        let bpm = Int((song.map.at(tick).bpm * player.settings.rate).rounded())
+        let index = max(0, song.bar(tick) - song.firstBar(player.settings.score) + 1)
+        Text("Bar \(index)   ·   \(bpm) BPM   ·   \(song.notes.count.formatted()) notes")
+            .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+
+private struct Scrubber: View {
+    @Bindable var player: Player
+    func time(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(time(player.position))
+            Slider(
+                value: Binding(get: { player.position }, set: { player.seek($0) }), in: 0...max(0.001, player.duration),
+                onEditingChanged: player.scrub
+            )
+            .controlSize(.small).accessibilityLabel("Position").accessibilityValue(time(player.position))
+            Text(time(player.duration))
+        }.foregroundStyle(.secondary).font(.caption).monospacedDigit()
+    }
+}
+
+private struct Playlist: View {
+    let player: Player
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Playlist").font(.headline)
+                Spacer()
+                Button("Add MIDI…", action: player.chooseFiles)
+            }
+            Divider()
+            List(
+                selection: Binding<Int?>(
+                    get: { player.project.selected },
+                    set: { index in
+                        if let index, index != player.project.selected {
+                            player.select(index, autoplay: player.playing)
+                        }
+                    })
+            ) {
+                ForEach(Array(player.project.files.enumerated()), id: \.element.id) { index, file in
+                    HStack {
+                        Label(file.name, systemImage: index == player.project.selected ? "waveform" : "music.note")
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Remove from Playlist", systemImage: "minus.circle") { player.remove(index) }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove from playlist")
+                    }.tag(index)
+                }
+            }.listStyle(.inset).frame(height: min(320, CGFloat(player.project.files.count) * 37 + 14))
+            Menu("Add Example") {
+                ForEach(Example.allCases, id: \.self) { example in
+                    Button(example.rawValue) { player.add([example.file]) }
+                }
+            }
+        }.padding().frame(width: 320)
+    }
+}
+
+private struct RateSlider: View {
+    @Bindable var player: Player
+    var body: some View {
+        HStack {
+            Slider(value: $player.settings.rate, in: 0.25...2, step: 0.05, onEditingChanged: player.scrub)
+                .accessibilityLabel("Tempo multiplier")
+            Text(player.settings.rate, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(
+                width: 48, alignment: .trailing)
+        }
+    }
+}
+
+private struct Inspector: View {
+    @Bindable var player: Player
+    @State private var tab = 0
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Project").font(.headline)
+                Spacer()
+                Button("Close Inspector", systemImage: "xmark") { player.inspector = false }
+                    .buttonStyle(.borderless).labelStyle(.iconOnly).help("Close inspector")
+            }.padding(.horizontal, 16).padding(.top, 15)
+            Picker("Inspector", selection: $tab) {
+                Text("Roll").tag(0)
+                Text("Score").tag(1)
+                Text("Sound").tag(2)
+            }.pickerStyle(.segmented).labelsHidden().padding(14)
+            Divider()
+            Form {
+                switch tab {
+                case 0: roll
+                case 1: notation
+                default: sound
+                }
+            }.formStyle(.grouped).controlSize(.small)
+        }
+    }
+    func color(_ title: String, _ binding: Binding<Tint>) -> some View {
+        ColorPicker(
+            title,
+            selection: Binding(
+                get: {
+                    let c = binding.wrappedValue
+                    return Color(.sRGB, red: Double(c.r), green: Double(c.g), blue: Double(c.b))
+                },
+                set: { chosen in
+                    if let c = NSColor(chosen).usingColorSpace(.sRGB) {
+                        binding.wrappedValue = Tint(
+                            Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent))
+                    }
+                }), supportsOpacity: false)
+    }
+    func slider(_ label: String, _ binding: Binding<Double>, _ range: ClosedRange<Double>, _ format: String)
+        -> some View
+    {
+        VStack(spacing: 3) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(String(format: format, binding.wrappedValue)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Slider(value: binding, in: range).accessibilityLabel(label)
+        }
+    }
+    func percentage(_ label: String, _ binding: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        VStack(spacing: 3) {
+            LabeledContent(label, value: binding.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                .monospacedDigit()
+            Slider(value: binding, in: range).accessibilityLabel(label)
+        }
+    }
+    @ViewBuilder var roll: some View {
+        Section("Piano roll") {
+            Picker(
+                "Preset",
+                selection: Binding(
+                    get: { player.settings.style },
+                    set: { style in
+                        player.settings.chooseStyle(style)
+                    })
+            ) { ForEach(RollStyle.allCases, id: \.self) { Text($0.rawValue) } }
+            Picker("Keyboard", selection: $player.settings.keys) {
+                ForEach(KeyRange.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            slider("Fall time", $player.settings.fallTime, 0.35...8, "%.2f s")
+            percentage("Key height", $player.settings.look.keyHeight, 0.1...0.45)
+            Toggle("Octave guides", isOn: $player.settings.look.guides)
+            Toggle("Beat lines", isOn: $player.settings.beats)
+        }
+        Section("Bars") {
+            if player.settings.style != .tracks {
+                color(player.settings.style == .duet ? "Left hand" : "Fill", $player.settings.look.fill)
+            }
+            if player.settings.style == .duet { color("Right hand", $player.settings.look.flare) }
+            if player.settings.style == .tracks {
+                DisclosureGroup("Track palette") {
+                    ForEach(0..<8, id: \.self) { i in color("Color \(i+1)", $player.settings.look.palette[i]) }
+                }
+            }
+            Toggle("Glossy highlights", isOn: $player.settings.look.facets)
+            percentage("Bar width", $player.settings.look.barWidth, 0.40...1)
+            percentage("Corner radius", $player.settings.look.rounding, 0.35...1)
+            Toggle("Match edge to bar", isOn: $player.settings.look.coloredEdges)
+            if !player.settings.look.coloredEdges { color("Edge", $player.settings.look.edge) }
+            slider("Edge width", $player.settings.look.edgeWidth, 0...4, "%.1f")
+            color("Background", $player.settings.look.background)
+        }
+        Section("Light") {
+            if player.settings.style == .crystal || player.settings.style == .frost {
+                color("Strike", $player.settings.look.flare)
+            }
+            percentage("Glow", $player.settings.glow, 0...1)
+            Toggle("Rising trails", isOn: $player.settings.trails)
+            if player.settings.trails {
+                slider("Trail lifetime", $player.settings.look.trailLength, 0.10...1.50, "%.2f s")
+            }
+        }
+    }
+    @ViewBuilder var notation: some View {
+        Section("Grand staff") {
+            Stepper("Measures   \(player.settings.score.bars)", value: $player.settings.score.bars, in: 2...8)
+            Picker("Quantize", selection: $player.settings.score.grid) {
+                Text("Automatic").tag(0)
+                ForEach([16, 32, 64, 128, 256], id: \.self) { Text("1/\($0)").tag($0) }
+            }
+            Stepper(
+                "Split pitch   \(player.settings.score.splitPitch)", value: $player.settings.score.splitPitch,
+                in: 36...84)
+            Toggle("Skip silent lead-in on score", isOn: $player.settings.score.skipLead)
+            Toggle("Key signatures", isOn: $player.settings.score.useKeySignatures)
+            Toggle("Tempo, markers and pedal", isOn: $player.settings.score.annotate)
+            color("Active notes", $player.settings.highlight)
+            color("Playhead", $player.settings.cursor)
+        }
+        Section("Workspace") {
+            Toggle("Playback summary", isOn: $player.settings.showSummary)
+            percentage("Score height", $player.settings.divider, 0.16...0.84)
+            Button("Reset divider") { player.settings.divider = Settings().divider }
+            Button("Reset notation") {
+                var settings = player.settings
+                settings.score = ScoreOptions()
+                settings.highlight = Settings().highlight
+                settings.cursor = Settings().cursor
+                player.settings = settings
+            }
+        }
+    }
+    @ViewBuilder var sound: some View {
+        Section("Playback") {
+            RateSlider(player: player)
+            percentage("Volume", $player.settings.volume, 0...1)
+            VStack(alignment: .leading) {
+                Text("Velocity   \(player.settings.velocity,format:.percent.precision(.fractionLength(0)))")
+                Slider(value: $player.settings.velocity, in: 0.1...2, step: 0.05, onEditingChanged: player.scrub)
+                    .accessibilityLabel("Note velocity")
+            }
+            Toggle("Repeat song", isOn: $player.settings.repeatSong)
+        }
+        Section("Instruments") {
+            Picker("Playback", selection: $player.settings.instruments) {
+                ForEach(InstrumentMode.allCases, id: \.self) { Text($0.name).tag($0) }
+            }
+            if player.settings.usesGeneralMIDI(for: player.song) {
+                Text("General MIDI uses the file’s instruments, with percussion on channel 10.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                instrumentBank
+            }
+        }
+    }
+    @ViewBuilder var instrumentBank: some View {
+        Picker(
+            "Bank",
+            selection: Binding(
+                get: { player.settings.selectedBank },
+                set: { bank in
+                    if let bank { player.settings.selectBank(bank) }
+                })
+        ) {
+            ForEach(PianoBank.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
+            if let file = player.settings.soundFont {
+                Text(file.lastPathComponent).tag(PianoBank?.none)
+            }
+        }
+        if let programs = player.settings.selectedBank?.programs {
+            Picker("Program", selection: $player.settings.preset) {
+                ForEach(programs.indices, id: \.self) { i in Text("\(i)   \(programs[i])").tag(i) }
+            }
+            Text("© 2000 Xiaosu Du").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
+        }
+        Button("Choose SoundFont…", action: player.chooseBank)
+    }
+}

@@ -1,0 +1,284 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+enum CascantoApp {
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Cascanto"
+
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let documents = Documents()
+        let delegate = AppDelegate(documents)
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.mainMenu = delegate.makeMenu()
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+@objc(CascantoDocument)
+final class CascantoDocument: NSDocument {
+    static let typeName = "org.cascanto.project"
+    let player = Player()
+    var preview = false
+    private var reverting = false
+    override class var autosavesInPlace: Bool { true }
+    override func data(ofType typeName: String) throws -> Data { try player.project.encoded() }
+    override nonisolated func read(from data: Data, ofType typeName: String) throws {
+        let project = try Project.read(data)
+        let install = { @MainActor in
+            self.reverting = true
+            self.player.project = project
+            self.reverting = false
+            if !self.windowControllers.isEmpty { self.player.load() }
+        }
+        if Thread.isMainThread { MainActor.assumeIsolated(install) } else { DispatchQueue.main.sync(execute: install) }
+    }
+
+    override func makeWindowControllers() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1220, height: 808),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: Studio(player: player))
+        window.contentMinSize = NSSize(width: 830, height: 520)
+        let frameName = "Cascanto Workspace"
+        window.setFrameAutosaveName(frameName)
+        if !window.setFrameUsingName(frameName) { window.center() }
+        let controller = StudioWindow(window: window)
+        controller.installToolbar(player)
+        addWindowController(controller)
+        player.changed = { [weak self] old in self?.record(old) }
+        player.load(preview: preview)
+    }
+    private func record(_ old: Project) {
+        guard !reverting else { return }
+        undoManager?.registerUndo(withTarget: self) { doc in
+            let reload =
+                old.files.map(\.id) != doc.player.project.files.map(\.id) || old.selected != doc.player.project.selected
+            doc.player.project = old
+            if reload { doc.player.load() }
+        }
+        undoManager?.setActionName("Project Change")
+        if undoManager == nil { updateChangeCount(.changeDone) }
+    }
+    override func close() {
+        player.changed = nil
+        player.cleanup()
+        super.close()
+    }
+}
+
+final class Documents: NSDocumentController {
+    override var defaultType: String? { CascantoDocument.typeName }
+    override func documentClass(forType typeName: String) -> AnyClass? { CascantoDocument.self }
+    override func typeForContents(of url: URL) throws -> String {
+        if ["cascanto", "miditrail"].contains(url.pathExtension.lowercased()) { return CascantoDocument.typeName }
+        return try super.typeForContents(of: url)
+    }
+
+    @discardableResult func create(_ files: [MIDIFile] = [], preview: Bool = false) -> CascantoDocument {
+        let doc = CascantoDocument()
+        doc.fileType = CascantoDocument.typeName
+        doc.preview = preview
+        doc.player.project.files = files
+        if let name = files.first?.name { doc.displayName = name }
+        addDocument(doc)
+        doc.makeWindowControllers()
+        doc.showWindows()
+        if !files.isEmpty && !preview { doc.updateChangeCount(.changeDone) }
+        return doc
+    }
+    override func openDocument(
+        withContentsOf url: URL, display displayDocument: Bool,
+        completionHandler: @escaping (NSDocument?, Bool, (any Error)?) -> Void
+    ) {
+        if ["mid", "midi"].contains(url.pathExtension.lowercased()) {
+            do { completionHandler(create([try MIDIFile(url: url)]), false, nil) } catch {
+                completionHandler(nil, false, error)
+            }
+        } else {
+            super.openDocument(withContentsOf: url, display: displayDocument, completionHandler: completionHandler)
+        }
+    }
+}
+
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let documents: Documents
+    private var player: Player? { (documents.currentDocument as? CascantoDocument)?.player }
+    init(_ documents: Documents) { self.documents = documents }
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if documents.documents.isEmpty {
+            if let path = ProcessInfo.processInfo.environment["CASCANTO_OPEN"] {
+                open(URL(fileURLWithPath: path))
+            } else {
+                documents.create([Example.daybreak.file], preview: true)
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag && documents.documents.isEmpty { documents.create() }
+        return true
+    }
+    private func open(_ url: URL) {
+        documents.openDocument(withContentsOf: url, display: true) { _, _, error in
+            if let error { NSApp.presentError(error) }
+        }
+    }
+    @objc private func new(_ item: NSMenuItem) { documents.create() }
+    @objc private func choose(_ item: NSMenuItem) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.midi, UTType(exportedAs: CascantoDocument.typeName)]
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { panel.urls.forEach { open($0) } }
+    }
+    @objc private func sample(_ item: NSMenuItem) {
+        if let example = item.representedObject as? Example { documents.create([example.file], preview: true) }
+    }
+    @objc private func recent(_ item: NSMenuItem) {
+        if let url = item.representedObject as? URL { open(url) }
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for url in documents.recentDocumentURLs {
+            let item = menu.addItem(withTitle: url.lastPathComponent, action: #selector(recent), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+        }
+        if menu.items.isEmpty { menu.addItem(withTitle: "No Recent Projects", action: nil, keyEquivalent: "") }
+    }
+    @objc private func command(_ item: NSMenuItem) {
+        guard let p = player else { return }
+        switch item.tag {
+        case 1: p.toggle()
+        case 2: p.jump(-1)
+        case 3: p.jump(1)
+        case 4: p.seek(0)
+        case 5: p.settings.repeatSong.toggle()
+        case 6: p.inspector.toggle()
+        case 7: p.playlist.toggle()
+        case 8: p.settings.showSummary.toggle()
+        case 9: p.chooseBank()
+        case 10: p.chooseFiles()
+        case 11: p.settings.rate = min(2, p.settings.rate + 0.05)
+        case 12: p.settings.rate = max(0.25, p.settings.rate - 0.05)
+        case 13: p.seek(p.time() - 5)
+        case 14: p.seek(p.time() + 5)
+        default: break
+        }
+    }
+
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        func group(_ name: String, in root: NSMenu) -> NSMenu {
+            let sub = NSMenu(title: name)
+            root.addItem(withTitle: name, action: nil, keyEquivalent: "").submenu = sub
+            return sub
+        }
+        let name = CascantoApp.name
+        let app = group(name, in: menu)
+        app.addItem(
+            withTitle: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = group("File", in: menu)
+        file.addItem(withTitle: "New Project", action: #selector(new), keyEquivalent: "n").target = self
+        file.addItem(withTitle: "Open MIDI or Project…", action: #selector(choose), keyEquivalent: "o").target = self
+        group("Open Recent", in: file).delegate = self
+        let samples = group("Examples", in: file)
+        for example in Example.allCases {
+            let item = samples.addItem(withTitle: example.rawValue, action: #selector(sample), keyEquivalent: "")
+            item.target = self
+            item.representedObject = example
+        }
+        func action(_ m: NSMenu, _ title: String, _ tag: Int, _ key: String, _ mods: NSEvent.ModifierFlags = .command) {
+            let item = m.addItem(withTitle: title, action: #selector(command), keyEquivalent: key)
+            item.target = self
+            item.tag = tag
+            item.keyEquivalentModifierMask = mods
+        }
+        action(file, "Add MIDI to Playlist…", 10, "p")
+        action(file, "Choose SoundFont…", 9, "d")
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
+        file.addItem(withTitle: "Save As…", action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
+        let edit = group("Edit", in: menu)
+        for (name, key) in [
+            ("Undo", "z"), ("Redo", "Z"), ("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a"),
+        ] {
+            edit.addItem(
+                withTitle: name,
+                action: NSSelectorFromString(name == "Select All" ? "selectAll:" : name.lowercased() + ":"),
+                keyEquivalent: key)
+        }
+        let playback = group("Playback", in: menu)
+        action(playback, "Play / Pause", 1, " ", [])
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        action(playback, "Previous Measure", 2, left, [])
+        action(playback, "Next Measure", 3, right, [])
+        action(playback, "Back 5 Seconds", 13, left, .shift)
+        action(playback, "Forward 5 Seconds", 14, right, .shift)
+        action(playback, "Return to Start", 4, "0")
+        action(playback, "Repeat Song", 5, "l")
+        action(playback, "Faster", 11, "=")
+        action(playback, "Slower", 12, "-")
+        let view = group("View", in: menu)
+        action(view, "Project Inspector", 6, "i")
+        action(view, "Playlist", 7, "j")
+        action(view, "Toggle Summary", 8, "b")
+        view.addItem(
+            withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f"
+        ).keyEquivalentModifierMask = [.control, .command]
+        let window = group("Window", in: menu)
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = window
+        return menu
+    }
+}
+
+private final class StudioWindow: NSWindowController, NSToolbarDelegate {
+    private weak var player: Player?
+    private let add = NSToolbarItem.Identifier("AddMIDI")
+    private let inspect = NSToolbarItem.Identifier("ShowInspector")
+
+    func installToolbar(_ player: Player) {
+        self.player = player
+        let toolbar = NSToolbar(identifier: "StudioToolbar")
+        toolbar.displayMode = .iconOnly
+        toolbar.delegate = self
+        toolbar.allowsUserCustomization = true
+        toolbar.autosavesConfiguration = true
+        window?.toolbarStyle = .unified
+        window?.toolbar = toolbar
+    }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, add, inspect]
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [add, inspect, .flexibleSpace, .space]
+    }
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard id == add || id == inspect else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = id == add ? "Add MIDI" : "Inspector"
+        item.toolTip = id == add ? "Add MIDI to playlist (⌘P)" : "Show or hide project inspector (⌘I)"
+        item.image = NSImage(
+            systemSymbolName: id == add ? "plus" : "sidebar.right", accessibilityDescription: item.label)
+        item.target = self
+        item.action = id == add ? #selector(choose) : #selector(toggle)
+        return item
+    }
+    @objc private func choose() { player?.chooseFiles() }
+    @objc private func toggle() { player?.inspector.toggle() }
+}

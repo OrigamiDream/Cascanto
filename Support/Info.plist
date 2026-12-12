@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+<key>CFBundleDisplayName</key><string>$(PRODUCT_NAME)</string>
+<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Cascanto.icns</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHumanReadableCopyright</key><string>Cascanto · AGPL-3.0</string>
+<key>CFBundleDocumentTypes</key><array>
+<dict>
+<key>CFBundleTypeName</key><string>$(PRODUCT_NAME) Project</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Owner</string>
+<key>NSDocumentClass</key><string>CascantoDocument</string>
+<key>LSItemContentTypes</key><array><string>org.cascanto.project</string></array>
+<key>CFBundleTypeExtensions</key><array><string>cascanto</string><string>miditrail</string></array>
+</dict>
+<dict>
+<key>CFBundleTypeName</key><string>Standard MIDI</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>NSDocumentClass</key><string>CascantoDocument</string>
+<key>LSItemContentTypes</key><array><string>public.midi-audio</string></array>
+<key>CFBundleTypeExtensions</key><array><string>mid</string><string>midi</string></array>
+</dict>
+</array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>org.cascanto.project</string>
+<key>UTTypeDescription</key><string>$(PRODUCT_NAME) Project</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>cascanto</string><string>miditrail</string></array></dict>
+</dict></array>
+</dict>
+</plist>

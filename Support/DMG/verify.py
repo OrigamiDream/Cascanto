@@ -1,0 +1,45 @@
+"""Verify the Finder layout and bundled resources before releasing a disk image."""
+
+import hashlib
+import sys
+from pathlib import Path
+
+from ds_store import DSStore
+
+import settings
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+volume = Path(sys.argv[1])
+app = volume / "Cascanto.app"
+require((volume / "Applications").readlink() == Path("/Applications"), "Invalid Applications link")
+require((volume / ".background.tiff").is_file(), "Missing Retina background")
+with DSStore.open(str(volume / ".DS_Store"), "r") as store:
+    require(store["."]["icvp"]["backgroundType"] == 2, "Expected an image background")
+    for name, location in settings.icon_locations.items():
+        require(store[name]["Iloc"] == location, f"Unexpected icon position for {name}")
+
+resources = app / "Contents/Resources"
+expected = {
+    "Cascanto.icns",
+    "LICENSE",
+    "Resources/Bravura.otf",
+    "Resources/Bravura-LICENSE.txt",
+    "Resources/Cascanto.metal",
+    "Resources/SoundFonts/CREDITS.txt",
+    "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2",
+}
+actual = {str(path.relative_to(resources)) for path in resources.rglob("*") if path.is_file()}
+require(actual == expected, f"Check missing or unexpected resources: {sorted(actual ^ expected)}")
+bank = resources / "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2"
+digest = hashlib.sha256(bank.read_bytes()).hexdigest()
+require(f"SHA-256 {digest}" in bank.with_name("CREDITS.txt").read_text(), "Unrecognized SoundFont")
+
+for path in volume.rglob("*"):
+    if path.is_file() and not path.is_symlink():
+        data = path.read_bytes()
+        require(b"/Users/" not in data and b"/home/" not in data, f"Local path in {path.name}")

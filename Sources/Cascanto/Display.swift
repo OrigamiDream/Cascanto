@@ -1,0 +1,171 @@
+import MetalKit
+import SwiftUI
+import os
+
+struct Display: NSViewRepresentable {
+    let player: Player
+    let song: Song
+    let clock: Playhead?
+    let position: Double
+    let settings: Settings
+
+    func makeNSView(context: Context) -> Screen {
+        let view = Screen(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        view.configure(player)
+        return view
+    }
+    func updateNSView(_ view: Screen, context: Context) {
+        view.update(song: song, clock: clock, position: position, settings: settings)
+    }
+    static func dismantleNSView(_ view: Screen, coordinator: ()) { view.shutdown() }
+}
+
+/// MTKView is the single display link for both regions. SwiftUI observes the
+/// transport at a lower cadence and never builds views for individual notes.
+@MainActor final class Screen: MTKView, MTKViewDelegate {
+    private weak var player: Player?
+    private var stageGPU: MetalStage?
+    private var song: Song?
+    private var clock: Playhead?
+    private var position = 0.0
+    private var settings = Settings()
+    private var cached = [SystemKey: MetalStage.Page]()
+    private var pending = [SystemKey: Task<Void, Never>]()
+    private var requested: SystemKey?
+    private var previous: MetalStage.Page?
+    private let engraver: any ScoreRendering = Engraver()
+    private let stats = ProcessInfo.processInfo.environment["CASCANTO_FRAME_STATS"] == nil ? nil : PresentationStats()
+
+    func configure(_ player: Player) {
+        self.player = player
+        colorPixelFormat = .bgra8Unorm
+        isPaused = true
+        enableSetNeedsDisplay = false
+        autoResizeDrawable = true
+        delegate = self
+        do {
+            guard let device else { throw GPUError(message: "\(CascantoApp.name) requires Metal.") }
+            stageGPU = try MetalStage(device: device)
+        } catch { Task { player.message = error.localizedDescription } }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(refreshRate), name: NSWindow.didChangeScreenNotification, object: window)
+            refreshRate()
+        }
+    }
+    @objc private func refreshRate() {
+        let hz = window?.screen?.maximumFramesPerSecond ?? 60
+        preferredFramesPerSecond = hz > 0 ? hz : 60
+        if isPaused { draw() }
+    }
+    func shutdown() {
+        isPaused = true
+        delegate = nil
+        for task in pending.values { task.cancel() }
+        pending.removeAll()
+        cached.removeAll()
+        previous = nil
+    }
+    func update(song: Song, clock: Playhead?, position: Double, settings: Settings) {
+        self.song = song
+        self.clock = clock
+        self.position = position
+        self.settings = settings
+        isPaused = clock == nil
+        if isPaused { draw() }
+    }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        if isPaused { Task { [weak self] in self?.draw() } }
+    }
+    private func fetch(_ key: SystemKey, _ song: Song, priority: TaskPriority) {
+        guard key.first < song.measures.count, cached[key] == nil, pending[key] == nil else { return }
+        let task = Task.detached(priority: priority) { [engraver] in try engraver.render(song: song, key: key) }
+        pending[key] = Task { [weak self] in
+            do {
+                let page = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.cached[key] = try self.stageGPU?.upload(page)
+                self.pending[key] = nil
+                if self.isPaused && self.requested == key { self.draw() }
+            } catch {
+                if !Task.isCancelled {
+                    self?.pending[key] = nil
+                    self?.player?.message = error.localizedDescription
+                }
+            }
+        }
+    }
+    private func page(_ key: SystemKey, _ song: Song) -> MetalStage.Page? {
+        if requested != key {
+            requested = key
+            let next = key.next()
+            for (k, job) in pending where k != key && k != next {
+                job.cancel()
+                pending[k] = nil
+            }
+            cached = cached.filter { $0.key == key || $0.key == next }
+            fetch(key, song, priority: .userInitiated)
+            fetch(next, song, priority: .utility)
+        }
+        if let hit = cached[key] {
+            previous = hit
+            return hit
+        }
+        if previous?.image.key.id == key.id { return previous }
+        return nil
+    }
+    func draw(in view: MTKView) {
+        guard let song, let stageGPU, drawableSize.width >= 32, drawableSize.height >= 32, window != nil else { return }
+        let now = CACurrentMediaTime()
+        let time = min(song.duration, clock?.seconds(at: now) ?? position)
+        let stage = Stage(width: Int(drawableSize.width), height: Int(drawableSize.height), divider: settings.divider)
+        let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
+        let image = page(key, song)
+        guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else { return }
+        pass.colorAttachments[0].loadAction = .dontCare
+        if let stats, let clock {
+            let rate = preferredFramesPerSecond
+            drawable.addPresentedHandler { drawable in
+                stats.record(time: drawable.presentedTime, epoch: clock.hostTime, rate: rate)
+            }
+        }
+        stageGPU.draw(
+            stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable)
+    }
+}
+
+/// Opt-in instrumentation. Callbacks can arrive on a Metal worker queue.
+private final class PresentationStats: Sendable {
+    struct Period: Sendable {
+        var epoch = 0.0, start = 0.0, previous = 0.0, longest = 0.0, count = 0
+    }
+    private let period = OSAllocatedUnfairLock(initialState: Period())
+    func record(time: Double, epoch: Double, rate: Int) {
+        guard time > 0 else { return }
+        period.withLock { p in
+            guard time > p.previous else { return }
+            if p.epoch != epoch {
+                p = Period(epoch: epoch, start: time, previous: time)
+                return
+            }
+            p.count += 1
+            p.longest = max(p.longest, time - p.previous)
+            p.previous = time
+            if time - p.start >= 2 {
+                print(
+                    String(
+                        format: "Metal presented %.2f FPS, longest interval %.2f ms, target %d Hz",
+                        Double(p.count) / (time - p.start), p.longest * 1000, rate))
+                p = Period(epoch: epoch, start: time, previous: time)
+            }
+        }
+    }
+}
