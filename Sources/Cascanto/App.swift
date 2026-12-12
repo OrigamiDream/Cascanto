@@ -31,7 +31,6 @@ enum CascantoApp {
 final class CascantoDocument: NSDocument {
     static let typeName = "org.cascanto.project"
     let player = Player()
-    var preview = false
     private var reverting = false
     override class var autosavesInPlace: Bool { true }
     override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
@@ -68,7 +67,7 @@ final class CascantoDocument: NSDocument {
         controller.installToolbar(player)
         addWindowController(controller)
         player.changed = { [weak self] old in self?.record(old) }
-        player.load(preview: preview)
+        player.load()
     }
     private func record(_ old: Project) {
         guard !reverting else { return }
@@ -106,7 +105,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         let projects = RecentProject.available(in: recentDocumentURLs)
         guard !projects.isEmpty else {
             if Preferences.shared.showExample {
-                create([Example.daybreak.file], preview: true)
+                create([Example.daybreak.file], isExample: true)
             } else {
                 create()
             }
@@ -130,10 +129,9 @@ final class Documents: NSDocumentController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { browser = nil }
 
-    @discardableResult func create(_ files: [MIDIFile] = [], preview: Bool = false) -> CascantoDocument {
+    @discardableResult func create(_ files: [MIDIFile] = [], isExample: Bool = false) -> CascantoDocument {
         let doc = CascantoDocument()
         doc.fileType = CascantoDocument.typeName
-        doc.preview = preview
         doc.player.project = Preferences.shared.newProject(files)
         doc.player.inspector = Preferences.shared.showInspector
         if let name = files.first?.name { doc.displayName = name }
@@ -141,7 +139,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         doc.makeWindowControllers()
         doc.showWindows()
         browser?.close()
-        if !files.isEmpty && !preview { doc.updateChangeCount(.changeDone) }
+        if !files.isEmpty && !isExample { doc.updateChangeCount(.changeDone) }
         if files.isEmpty {
             // Wait until AppKit has finished launching and activated the new window.
             DispatchQueue.main.async { GettingStarted.showIfNeeded() }
@@ -208,7 +206,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     @objc private func new(_ item: NSMenuItem) { documents.create() }
     @objc private func gettingStarted(_ item: NSMenuItem) { GettingStarted.show() }
     @objc private func sample(_ item: NSMenuItem) {
-        if let example = item.representedObject as? Example { documents.create([example.file], preview: true) }
+        if let example = item.representedObject as? Example { documents.create([example.file], isExample: true) }
     }
     @objc private func recent(_ item: NSMenuItem) {
         if let url = item.representedObject as? URL { documents.open(url) }

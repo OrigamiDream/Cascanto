@@ -3,7 +3,7 @@ import Testing
 
 @testable import Cascanto
 
-private func smf(_ tracks: [[UInt8]], ppq: Int = 480) -> [UInt8] {
+func smf(_ tracks: [[UInt8]], ppq: Int = 480) -> [UInt8] {
     func bytes(_ value: Int, _ count: Int) -> [UInt8] {
         (0..<count).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
     }

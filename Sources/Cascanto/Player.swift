@@ -136,7 +136,7 @@ import UniformTypeIdentifiers
         task = nil
         pause()
     }
-    func load(autoplay: Bool = false, preview: Bool = false) {
+    func load(autoplay: Bool = false) {
         cleanup()
         song = nil
         position = 0
@@ -154,7 +154,6 @@ import UniformTypeIdentifiers
                 guard let self, !Task.isCancelled else { return }
                 self.song = song
                 self.loading = false
-                if preview { self.position = song.notes.first?.start ?? 0 }
                 if autoplay { self.play() }
             } catch {
                 if !Task.isCancelled {

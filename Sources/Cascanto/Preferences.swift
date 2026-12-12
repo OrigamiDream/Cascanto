@@ -185,7 +185,7 @@ private struct ProjectPreferences: View {
             Divider()
             Inspector(player: player, editingDefaults: true).frame(width: 325)
         }
-        .onAppear { if player.song == nil { player.load(preview: true) } }
+        .onAppear { if player.song == nil { player.load() } }
         .onDisappear { player.pause() }
         .playerAlerts(player)
     }

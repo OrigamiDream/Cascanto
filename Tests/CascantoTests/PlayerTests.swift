@@ -17,6 +17,28 @@ import Testing
 }
 
 @MainActor struct PlayerTests {
+    @Test(arguments: [false, true])
+    func playbackPreservesTheSilentOpening(autoplay: Bool) async throws {
+        // One empty 4/4 measure and one beat before the first note at 120 BPM.
+        let track: [UInt8] = [120, 0x90, 60, 80, 24, 0x80, 60, 0, 0, 0xff, 47, 0]
+        let file = MIDIFile(name: "Delayed entry", data: Data(smf([track], ppq: 24)))
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        player.project = Project(files: [file])
+        player.settings.score.skipLead = true
+        player.load(autoplay: autoplay)
+        for _ in 0..<500 where player.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let song = try #require(player.song)
+        #expect(song.notes.first?.start == 2.5)
+        #expect(player.position == 0)
+        if !autoplay { player.play() }
+        await player.preparing?.value
+        let clock = try #require(output.starts.first)
+        #expect(clock.position == 0)
+        #expect(player.time(clock.hostTime + 1) == 1)
+    }
+
     @Test func presentationClockWaitsForTheDeviceAndIgnoresSmallJitter() {
         var progress = DeviceProgress(origin: 10)
         #expect(progress.update(host: 9.9, presentationOrigin: 10, delivered: 0.1) == 0)
