@@ -10,6 +10,7 @@ struct SystemKey: Hashable, Sendable {
 struct InkHead: Sendable {
     let x: Double, y: Double, on: Int, off: Int, value: Int
     var alternation: Int?
+    var small = false
 }
 
 /// The three Bravura heads, rasterized once per page at the same scale and
@@ -21,14 +22,15 @@ struct NoteheadMasks: Sendable {
     private let cellWidth: Int, cellHeight: Int
     let width: Int, height: Int, pixels: Data
 
-    init?(font: CTFont, scale: Double) {
-        let codes: [UniChar] = [0xe0a2, 0xe0a3, 0xe0a4]
+    init?(font: CTFont, scale: Double, includeSmall: Bool = false) {
+        var codes: [UniChar] = [0xe0a2, 0xe0a3, 0xe0a4]
+        if includeSmall { codes += codes }
         var glyphs = [CGGlyph](repeating: 0, count: codes.count)
         guard CTFontGetGlyphsForCharacters(font, codes, &glyphs, codes.count) else { return nil }
         self.glyphs = glyphs
         let bounds = glyphs.compactMap { CTFontCreatePathForGlyph(font, $0, nil)?.boundingBoxOfPath }
         guard bounds.count == glyphs.count else { return nil }
-        centers = bounds.map { $0.midX * scale }
+        centers = bounds.enumerated().map { $0.element.midX * scale * ($0.offset >= 3 ? 0.7 : 1) }
         let box = bounds.reduce(CGRect.null) { $0.union($1) }
         cellWidth = Int(ceil(box.maxX * scale)) + 2 * Self.padding
         cellHeight = 2 * (Int(ceil(max(-box.minY, box.maxY) * scale)) + Self.padding)
@@ -59,14 +61,19 @@ struct NoteheadMasks: Sendable {
                 }
             }
         }
-        CTFontDrawGlyphs(font, symbols, locations, symbols.count, ctx)
+        let count = 3 * n * n
+        CTFontDrawGlyphs(font, symbols, locations, count, ctx)
+        if includeSmall {
+            let small = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * 0.7, nil, nil)
+            CTFontDrawGlyphs(small, Array(symbols.dropFirst(count)), Array(locations.dropFirst(count)), count, ctx)
+        }
         guard let bytes = ctx.data else { return nil }
         pixels = Data(bytes: bytes, count: width * height)
     }
 
     /// Quantize only the raster origin. Keep the exact attack coordinates for timing.
     func placement(_ head: InkHead, scale: Double) -> (glyph: CGGlyph, origin: CGPoint, rect: Vec, uv: Vec) {
-        let index = head.value == 1 ? 0 : head.value == 2 ? 1 : 2
+        let index = (head.value == 1 ? 0 : head.value == 2 ? 1 : 2) + (head.small ? 3 : 0)
         let n = Double(Self.phases)
         let x = head.x * scale - centers[index]
         let y = head.y * scale
@@ -159,6 +166,7 @@ struct Anchor: Sendable {
 /// Bar lines and printed signature changes occupy paper but no musical time.
 /// Cross each gap in one step, keeping the same slope between all boundaries.
 struct ScoreAxis: Sendable {
+    fileprivate static let boundaryGap = 5.25
     let anchors: [Anchor]
     let unitsPerTick: Double, gap: Double, leading: Double, trailingBar: Double, width: Double
 
@@ -167,7 +175,7 @@ struct ScoreAxis: Sendable {
         let last = measures.last!
         let ticks = last.end - last.start
         let span = last.end - first + (bars - measures.count) * ticks
-        let padding = 5.25
+        let padding = Self.boundaryGap
         let inset = padding * 0.56
         let gaps = bars + boundaries.count - measures.count
         let reserved = boundaries.reduce(0.0) { $0 + $1.width } + Double(gaps) * padding
@@ -224,10 +232,12 @@ struct SystemImage: Sendable {
     }
     func visitActive(at tick: Double, _ body: (InkHead) -> Void) {
         let at = Int(tick.rounded(.down))
-        index.visit(heads, from: at, through: at, start: { $0.on }, end: { $0.off }) { head in
-            if let step = head.alternation, !((at - head.on) / step).isMultiple(of: 2) { return }
-            body(head)
-        }
+        index.visit(
+            heads, from: at, through: at, start: { $0.on }, end: { $0.off },
+            { head in
+                if let step = head.alternation, !((at - head.on) / step).isMultiple(of: 2) { return }
+                body(head)
+            })
     }
     func cursor(_ tick: Double) -> Double { axis.x(tick) }
 }
@@ -276,11 +286,19 @@ private final class Paper {
                     return ScoreBoundary(
                         tick: measures[i].start, previous: previous?.fifths ?? 0,
                         fifths: line.fifths, meter: meter, headerKeys: first ? abs(line.fifths) : nil,
-                        inset: first ? 7 : previous?.clef != line.clef ? 4 : 0)
+                        inset: first ? 7 : previous?.clef(at: measures[i].start - 1) != line.clef ? 4 : 0)
                 }
             }
             signatures = result
-            boundaries = result.map { $0.max { $0.width < $1.width }! }
+            var changes = [ScoreBoundary]()
+            for (j, i) in measures.indices.enumerated() {
+                changes.append(result[j].max { $0.width < $1.width }!)
+                let ticks = Set(score.lines[i].flatMap { $0.changes.map(\.tick) })
+                for tick in ticks.sorted() where tick > measures[i].start && tick < measures[i].end {
+                    changes.append(ScoreBoundary(tick: tick, previous: 0, fifths: 0, meter: nil, inset: 2.6))
+                }
+            }
+            boundaries = changes
         } else {
             signatures = []
             boundaries = ScoreBoundary.system(measures, song: song, showKeys: key.options.useKeySignatures)
@@ -289,7 +307,10 @@ private final class Paper {
         // stems and the tempo annotation even for the full 0...127 MIDI range.
         let excess = max(0, 21 - extent.lowerBound, extent.upperBound - 108)
         let vertical = (song.written.map { 28.0 + ($0.staffOffsets.last ?? 0) } ?? 50.0) + Double(excess) * 0.80
-        let minimumWidth = max(Double(key.width) * vertical / Double(key.height), Double(bars) * 28.5 + 13)
+        // Keep enough room for a run of sixteenths even when clef changes
+        // occupy much of the system. All beats still use one linear scale.
+        let extra = isWritten ? boundaries.reduce(0.0) { $0 + $1.width + ScoreAxis.boundaryGap } : 13
+        let minimumWidth = max(Double(key.width) * vertical / Double(key.height), Double(bars) * 28.5 + extra)
         axis = ScoreAxis(measures: measures, bars: bars, boundaries: boundaries, minimumWidth: minimumWidth)
         let s = Double(key.width) / axis.width
         guard let provider = CGDataProvider(url: Assets.root.appendingPathComponent("Bravura.otf") as CFURL),
@@ -300,7 +321,13 @@ private final class Paper {
         h = Double(key.height) / s
         labelY = 1.9
         font = CTFontCreateWithGraphicsFont(face, 4, nil, nil)
-        guard let masks = NoteheadMasks(font: font, scale: s) else { return nil }
+        let hasSmallHeads =
+            song.written.map { score in
+                measures.indices.contains { i in
+                    score.lines[i].contains { line in line.chords.contains { $0.heads.contains(where: \.small) } }
+                }
+            } ?? false
+        guard let masks = NoteheadMasks(font: font, scale: s, includeSmall: hasSmallHeads) else { return nil }
         self.masks = masks
         guard
             let c = CGContext(
@@ -543,6 +570,11 @@ private final class Paper {
         for (index, chord) in staff.enumerated() where !chord.rest {
             voices[chord.voice, default: []].append(index)
         }
+        // A beamed run moved in from a neighbouring staff does not
+        // change the stem convention of the receiving voice.
+        let independentVoices = voices.values.filter { indices in
+            indices.contains { staff[$0].marks.crossBeam == nil }
+        }.count
         for voice in voices.keys.sorted() {
             let indices = voices[voice]!
             var i = 0
@@ -575,7 +607,7 @@ private final class Paper {
                     let boundary = axis.anchors[axis.anchors.boundary { $0.tick > first.tick }].tick
                     while j < indices.count {
                         let c = staff[indices[j]]
-                        guard c.tick < boundary, c.rhythm.beams > 0, c.marks.beam == nil,
+                        guard c.tick < boundary, c.rhythm.beams > 0, c.marks.beam == nil || c.marks.beam == .middle,
                             staff[indices[j - 1]].end == c.tick,
                             (c.tick - measure.start) / span == group,
                             first.rhythm.tuplet == c.rhythm.tuplet,
@@ -597,12 +629,13 @@ private final class Paper {
                     // voices point up on both clefs, including the bass staff.
                     if let explicit = group.compactMap({ staff[$0].marks.stemUp }).first {
                         up = explicit
-                    } else if voices.count > 1 {
+                    } else if independentVoices > 1 {
                         up = voice.isMultiple(of: 2)
                     } else {
                         let distance = group.reduce(0) { total, k in
                             let heads = staff[k].heads
-                            return total + heads.first!.pitch.step + heads.last!.pitch.step - 2 * clef.center
+                            let middle = staff[k].marks.clef?.center ?? clef.center
+                            return total + heads.first!.pitch.step + heads.last!.pitch.step - 2 * middle
                         }
                         up = distance < 0
                     }
@@ -639,16 +672,20 @@ private final class Paper {
     private var pendingTies = [TieTarget: TieStart]()
     private struct SlurAnchor {
         let tick: Int, top: Double, bottom: Double
+        let up: Bool
     }
     private var slurAnchors = [[SlurAnchor]]()
+    private var crossBeams = [ScoreMarks.CrossBeam: [Stem]]()
 
     private struct Stem {
-        let x: Double, low: Double, high: Double, up: Bool, chord: Chord
+        let x: Double, headX: Double, mid: Double, low: Double, high: Double, up: Bool, staff: Int, chord: Chord
         var sharedTip: Double?
         var tip: Double {
             if let sharedTip { return sharedTip }
             let length = 3.35 + Double(max(0, chord.rhythm.beams - 1)) * 0.68
-            return up ? high - length : low + length
+            let tip = up ? high - length : low + length
+            if chord.marks.clef != nil { return up ? min(tip, mid) : max(tip, mid) }
+            return tip
         }
     }
     private func drawStaff(
@@ -656,14 +693,27 @@ private final class Paper {
         staffIndex: Int = 0
     ) {
         var stems = [Int: Stem](minimumCapacity: staff.count)
-        let center = clef?.center ?? (upper ? 34 : 22)
         let multipleVoices = isWritten && Set(staff.map(\.voice)).count > 1
         var occupied = [Int: Int]()
         var tremolos = [Int: Int]()
+        var priorTick = -1
+        var priorX = 0.0
         for (index, chord) in staff.enumerated() {
+            let center = chord.marks.clef?.center ?? clef?.center ?? (upper ? 34 : 22)
             // Rhythm analysis chooses the printed duration and beaming.
             // Stems follow the first actual attack of the group.
             var u = point(isWritten ? chord.tick : chord.heads.lazy.map(\.on).min() ?? chord.tick)
+            if isWritten {
+                // Very short subdivisions (e.g. a final 32nd-note triplet)
+                // can use the unoccupied barline padding without moving time.
+                if priorTick != chord.tick {
+                    priorTick = chord.tick
+                    let next = axis.anchors.boundary { $0.tick > chord.tick }
+                    let edge = axis.barline(at: axis.anchors[next].tick) - 0.85
+                    priorX = min(edge, max(u, priorX + 1.32))
+                }
+                u = priorX
+            }
             let r = chord.rhythm
             if chord.rest {
                 // The geometric center can fall inside a mid-measure key change.
@@ -687,7 +737,7 @@ private final class Paper {
             }
             let low = mid - Double(chord.heads.first!.pitch.step - center) / 2
             let high = mid - Double(chord.heads.last!.pitch.step - center) / 2
-            let up = plan.up[index]
+            let up = chord.marks.crossBeam == nil ? plan.up[index] : chord.marks.stemUp ?? plan.up[index]
             let side = up ? 1.0 : -1.0
             if multipleVoices {
                 // Keep an open head visible when a second voice plays a
@@ -696,9 +746,10 @@ private final class Paper {
                 let shape = min(r.denominator, 4)
                 let conflict = chord.heads.contains { head in
                     let step = head.pitch.step
-                    return (occupied[step] ?? shape) != shape || occupied[step - 1] != nil || occupied[step + 1] != nil
+                    return (occupied[step] ?? shape) != shape || (head.small && occupied[step] != nil)
+                        || occupied[step - 1] != nil || occupied[step + 1] != nil
                 }
-                if conflict { u += side * 1.16 }
+                if conflict { u += chord.heads.allSatisfy(\.small) ? 1.04 : side * 1.16 }
                 for head in chord.heads { occupied[head.pitch.step] = shape }
             }
             var ledger = SIMD2<Int>(repeating: 0)
@@ -731,10 +782,15 @@ private final class Paper {
                 func drawHead(_ attack: Int, _ release: Int) {
                     let centerX = isWritten ? z : point(attack)
                     let ink = InkHead(
-                        x: centerX, y: y, on: attack, off: release, value: r.denominator, alternation: head.alternation)
+                        x: centerX, y: y, on: attack, off: release, value: head.headValue ?? r.denominator,
+                        alternation: head.alternation, small: head.small)
                     let stamp = masks.placement(ink, scale: scale)
-                    symbols.append(stamp.glyph)
-                    locations.append(CGPoint(x: stamp.origin.x / scale, y: h - stamp.origin.y / scale))
+                    if head.small {
+                        glyph(ink.value == 1 ? 0xe0a2 : ink.value == 2 ? 0xe0a3 : 0xe0a4, centerX, y, factor: 0.7)
+                    } else {
+                        symbols.append(stamp.glyph)
+                        locations.append(CGPoint(x: stamp.origin.x / scale, y: h - stamp.origin.y / scale))
+                    }
                     dots(r.dots, centerX + 0.84, y - (step % 2 == 0 ? 0.5 : 0))
                     if release > attack { heads.append(ink) }
                 }
@@ -768,11 +824,15 @@ private final class Paper {
                     line(z - 0.98 - (extended && !up ? 1.06 : 0), ly, z + 0.98 + (extended && up ? 1.06 : 0), ly, 0.135)
                 }
             }
-            let stem = Stem(x: u + side * 0.53, low: low, high: high, up: up, chord: chord)
-            if r.denominator > 1 { stems[index] = stem }
+            let offset = chord.heads.allSatisfy(\.small) ? 0.36 : 0.53
+            let stem = Stem(
+                x: u + side * offset, headX: u, mid: mid, low: low, high: high, up: up, staff: staffIndex, chord: chord)
+            if r.denominator > 1 || chord.marks.tremolo != nil { stems[index] = stem }
             if isWritten {
-                if r.denominator == 1 { recordAnchor(stem, tip: nil, staff: staffIndex) }
-                drawMarks(chord, x: u, stem: stem, mid: mid, center: center)
+                if r.denominator == 1 {
+                    recordAnchor(stem, tip: nil, staff: staffIndex)
+                    drawMarks(chord, x: u, stem: stem, mid: mid, center: center)
+                }
                 if let tremolo = chord.marks.tremolo {
                     switch tremolo.kind {
                     case .single: tremoloLines(stem, nil, strokes: tremolo.strokes)
@@ -791,7 +851,60 @@ private final class Paper {
                 }
             }
         }
-        for group in plan.beams { beam(group.map { stems[$0]! }, staff: staffIndex) }
+        for group in plan.beams {
+            var local = [Stem]()
+            for index in group {
+                guard let stem = stems[index] else { continue }
+                if let key = stem.chord.marks.crossBeam {
+                    crossBeams[key, default: []].append(stem)
+                } else {
+                    local.append(stem)
+                }
+            }
+            if !local.isEmpty { beam(local) }
+        }
+        if isWritten { drawTuplets(staff, stems: stems, plan: plan, mid: mid) }
+    }
+
+    private func drawTuplets(_ chords: [Chord], stems: [Int: Stem], plan: StaffPlan, mid: Double) {
+        var groups = [Int: [Int]]()
+        let beamed = Set(plan.beams.filter { $0.count > 1 })
+        func draw(_ group: [Int]) {
+            guard let first = group.first, let last = group.last, first != last else { return }
+            let members = group.compactMap { stems[$0] }
+            guard !members.isEmpty else { return }
+            let above = members.filter(\.up).count * 2 > members.count
+            let direction = above ? -1.0 : 1.0
+            let bracket = !beamed.contains(group)
+            let start = stems[first]?.headX ?? point(chords[first].tick)
+            let end = stems[last]?.headX ?? point(chords[last].tick)
+            let center = (start + end) / 2
+            var limit = mid + direction * 2.5
+            for stem in members {
+                limit = above ? min(limit, stem.high, stem.tip) : max(limit, stem.low, stem.tip)
+            }
+            let y = limit + direction * 1.15
+            let count = chords[first].rhythm.tuplet
+            text(String(count), center, y + 0.5, 1.52, italic: true, centered: true)
+            if bracket && end - start > 1.6 {
+                for (x, edge) in [(start, center - 0.7), (end, center + 0.7)] {
+                    line(x, y - direction * 0.65, x, y)
+                    line(x, y, edge, y)
+                }
+            }
+        }
+        for (i, chord) in chords.enumerated() {
+            let voice = chord.voice
+            if chord.marks.tupletStart || chord.rhythm.tuplet == 0 {
+                if let group = groups.removeValue(forKey: voice) { draw(group) }
+            }
+            guard chord.rhythm.tuplet > 0 else { continue }
+            groups[voice, default: []].append(i)
+            if chord.marks.tupletEnd || groups[voice]?.count == chord.rhythm.tuplet {
+                if let group = groups.removeValue(forKey: voice) { draw(group) }
+            }
+        }
+        for group in groups.values { draw(group) }
     }
     private func recordAnchor(_ stem: Stem, tip: Double?, staff: Int) {
         let marks = stem.chord.marks
@@ -799,24 +912,41 @@ private final class Paper {
         let below = marks.below ?? stem.up
         let top = min(stem.high, tip ?? stem.high) - (below ? 0 : extra)
         let bottom = max(stem.low, tip ?? stem.low) + (below ? extra : 0)
-        slurAnchors[staff].append(SlurAnchor(tick: stem.chord.tick, top: top, bottom: bottom))
+        slurAnchors[staff].append(
+            SlurAnchor(
+                tick: stem.chord.tick, top: top, bottom: bottom,
+                up: stem.up))
     }
-    private func beam(_ group: [Stem], staff: Int) {
+    private func beam(_ group: [Stem]) {
         let a = group.first!
         let b = group.last!
         let side = a.up ? 1.0 : -1.0
-        let slope = max(-0.18, min(0.18, (b.tip - a.tip) / max(1, b.x - a.x)))
+        let crossing = group.contains { $0.up != a.up }
+        let rise = crossing ? b.mid - a.mid : b.tip - a.tip
+        let slope = max(-0.18, min(0.18, rise / max(1, b.x - a.x)))
         var y = a.tip
-        for s in group {
-            let bound = s.tip - slope * (s.x - a.x)
-            y = a.up ? min(y, bound) : max(y, bound)
+        if crossing {
+            let top = group.filter { !$0.up }.map { $0.low - slope * ($0.x - a.x) }.max()!
+            let bottom = group.filter(\.up).map { $0.high - slope * ($0.x - a.x) }.min()!
+            y = (top + bottom) / 2
+        } else {
+            for s in group {
+                let bound = s.tip - slope * (s.x - a.x)
+                y = a.up ? min(y, bound) : max(y, bound)
+            }
         }
         func tip(_ x: Double) -> Double { y + slope * (x - a.x) }
         for i in group.indices {
             let s = group[i]
             let r = s.chord.rhythm
-            if isWritten { recordAnchor(s, tip: tip(s.x), staff: staff) }
-            line(s.x, (s.up ? s.low : s.high) - side * 0.14, s.x, tip(s.x), 0.125)
+            if isWritten {
+                var resolved = s
+                resolved.sharedTip = tip(s.x)
+                recordAnchor(s, tip: resolved.tip, staff: s.staff)
+                drawMarks(s.chord, x: s.headX, stem: resolved, mid: s.mid, center: s.chord.marks.clef?.center ?? 34)
+            }
+            let extensionY = crossing && s.up != a.up ? side * Double(max(0, r.beams - 1)) * 0.72 : 0
+            line(s.x, (s.up ? s.low : s.high) - (s.up ? 0.14 : -0.14), s.x, tip(s.x) + extensionY, 0.125)
             if r.beams > 0 && group.count == 1 {
                 glyph(0xe240 + (r.beams - 1) * 2 + (s.up ? 0 : 1), s.x - 0.06, s.tip, centered: false)
             } else if r.beams > 0 {
@@ -833,7 +963,7 @@ private final class Paper {
                     line(s.x, tip(s.x) + shift, to, tip(to) + shift, 0.43)
                 }
             }
-            if r.tuplet > 0 && i % r.tuplet == 0 && i + 1 < group.endIndex {
+            if !isWritten && r.tuplet > 0 && i % r.tuplet == 0 && i + 1 < group.endIndex {
                 let last = group[min(group.endIndex - 1, i + r.tuplet - 1)]
                 let x = (s.x + last.x) / 2
                 text(String(r.tuplet), x - 0.35, tip(x) - side * 0.94 + 0.45, 1.38, italic: true)
@@ -845,6 +975,16 @@ private final class Paper {
 // Written scores share the MIDI renderer’s paper, time axis, beam drawing,
 // ties and highlight masks. Their staff membership and symbols come from the file.
 extension Paper {
+    private func drawClef(_ clef: Clef, x: Double, mid: Double, scale: Double = 1) {
+        switch clef {
+        case .treble, .treble8va, .treble8vb:
+            glyph(clef == .treble8va ? 0xe053 : clef == .treble8vb ? 0xe052 : 0xe050, x, mid + 1, factor: scale)
+        case .bass: glyph(0xe062, x, mid - 1, factor: scale)
+        case .alto, .tenor: glyph(0xe05c, x, mid - (clef == .tenor ? 1 : 0), factor: scale)
+        case .percussion: glyph(0xe069, x, mid, factor: scale)
+        }
+    }
+
     private func drawWritten(_ song: Song, _ score: WrittenScore) throws {
         let first = key.first
         let last = min(first + key.options.bars, score.measures.count)
@@ -858,13 +998,18 @@ extension Paper {
         let top = centers[0] - 2
         let bottom = centers.last! + 2
         let annotate = key.options.annotate
+        var pedalY = centers.map { $0 + 6.8 }
         if annotate {
+            let titleY = max(3.45, top - 11)
             if first == 0, let title = score.title, !title.isEmpty {
-                text(String(title.prefix(42)), w / 2, 3.45, 2.45, centered: true)
+                text(String(title.prefix(42)), w / 2, titleY, 2.45, centered: true)
+            }
+            if first == 0, let subtitle = score.subtitle {
+                text(String(subtitle.prefix(48)), w / 2, titleY + 2.1, 1.65, centered: true)
             }
             if first == 0, let composer = score.composer {
                 for (i, row) in composer.split(separator: "\n").prefix(2).enumerated() {
-                    text(String(row.prefix(32)), w - 1, Double(i) * 1.65 + 2.1, 1.35, right: true)
+                    text(String(row.prefix(32)), w - 1, Double(i) * 1.65 + titleY - 1.35, 1.35, right: true)
                 }
             }
             if first > 0 { text(String(first + 1), left, top - 2.2, 1.45, italic: true) }
@@ -882,32 +1027,42 @@ extension Paper {
                 }
             }
         }
+        for (j, boundary) in boundaries.enumerated() where j > 0 && boundary.width > 0 {
+            let edge = axis.anchors[j].x - axis.leading
+            signatureSpaces.append((edge - boundary.width)..<edge)
+        }
         for i in first..<last {
             try Task.checkCancellation()
             let measure = score.measures[i]
-            let anchor = axis.anchors[i - first]
+            let index = axis.anchors.boundary { $0.tick >= measure.start }
+            let anchor = axis.anchors[index]
             let end = axis.barline(at: measure.end)
             let edge = anchor.x - axis.leading
-            let width = boundaries[i - first].width
-            if width > 0 && i > first { signatureSpaces.append((edge - width)..<edge) }
+            let width = boundaries[index].width
             for (staff, mid) in centers.enumerated() {
                 let source = score.lines[i][staff]
                 let clef = source.clef
-                if i == first || clef != score.lines[i - 1][staff].clef {
+                if i == first || clef != score.lines[i - 1][staff].clef(at: measure.start - 1) {
                     let x = i == first ? left + 2.1 : edge - width + 2
-                    switch clef {
-                    case .treble: glyph(0xe050, x, mid + 1)
-                    case .bass: glyph(0xe062, x, mid - 1)
-                    case .alto, .tenor: glyph(0xe05c, x, mid - (clef == .tenor ? 1 : 0))
-                    case .percussion: glyph(0xe069, x, mid)
-                    }
+                    drawClef(clef, x: x, mid: mid, scale: i == first ? 1 : 0.8)
+                }
+                for change in source.changes where change.tick < measure.end {
+                    drawClef(change.clef, x: point(change.tick) - axis.leading - 1.3, mid: mid, scale: 0.8)
                 }
                 let signature = signatures[i - first][staff]
                 for symbol in signature.symbols {
                     let offset = clef == .bass ? symbol.bass : symbol.treble
                     glyph(symbol.code, edge - signature.width + symbol.x, mid + offset)
                 }
-                let chords = source.chords.filter { !$0.marks.hidden }
+                let chords = source.chords.compactMap { input -> Chord? in
+                    guard !input.marks.hidden else { return nil }
+                    var chord = input
+                    if input.heads.contains(where: \.hidden) {
+                        chord.heads.removeAll(where: \.hidden)
+                        if chord.rest { return nil }
+                    }
+                    return chord
+                }
                 let plan = plan(chords, upper: clef != .bass, measure: measure, ppq: song.ppq, clef: clef)
                 drawStaff(
                     chords, plan: plan, upper: clef != .bass, mid: mid, measure: measure, clef: clef, staffIndex: staff)
@@ -920,39 +1075,62 @@ extension Paper {
                     for (j, chord) in chords.enumerated() where chord.tick == mark.tick {
                         guard let lowest = chord.heads.first else { continue }
                         let stem = plan.up[j] || chord.rhythm.denominator == 1 ? 0.0 : 3.8
-                        y = max(y, mid - Double(lowest.pitch.step - clef.center) / 2 + stem + 3.1)
+                        let center = chord.marks.clef?.center ?? clef.center
+                        y = max(y, mid - Double(lowest.pitch.step - center) / 2 + stem + 3.1)
                     }
                     if let code = codes[mark.name] {
                         glyph(code, point(mark.tick), y)
                     } else {
                         text(String(mark.name.prefix(8)), point(mark.tick), y, 1.5, italic: true)
                     }
+                    pedalY[staff] = max(pedalY[staff], y + 1.85)
                 }
             }
+            for group in crossBeams.values { beam(group.sorted { $0.chord.tick < $1.chord.tick }) }
+            crossBeams.removeAll(keepingCapacity: true)
             line(end, top, end, bottom, i == score.measures.count - 1 ? 0.36 : 0.105)
-            if i == score.measures.count - 1 { line(end - 0.54, top, end - 0.54, bottom) }
+            if i == score.measures.count - 1 || score.lines[i].contains(where: \.doubleBar) {
+                line(end - 0.54, top, end - 0.54, bottom)
+            }
         }
         let edge = axis.barline(at: to)
         for (target, origin) in pendingTies where target.tick == to {
             tie(origin.x, edge - 0.08, origin.y, origin.below, dense: origin.dense)
         }
+        // The same instrument can have separate right- and left-hand pedal
+        // passages. Keep each line on its own staff and clear of ledger notes.
+        for staff in centers.indices {
+            let lowest = slurAnchors[staff].map(\.bottom).max() ?? centers[staff]
+            let ceiling = staff + 1 < centers.count ? centers[staff] + 9.25 : h - 1.2
+            pedalY[staff] = min(ceiling, max(pedalY[staff], lowest + 3.25))
+        }
         for span in score.spans where span.start < to && (span.end > from || (span.kind == .slur && span.end == from)) {
+            if span.hidden && span.kind != .pedal { continue }
             let a = span.start < from ? point(from) - axis.leading : point(span.start)
             let b = span.end >= to ? edge : point(span.end)
             let mid = centers[span.staff]
             switch span.kind {
             case .slur:
-                let side = span.value == -1 ? 1.0 : -1.0
+                let finish = span.endStaff ?? span.staff
+                let anchors = slurAnchors[span.staff].filter { (span.start...span.end).contains($0.tick) }
+                let startsUp = anchors.first { $0.tick == span.start }?.up == true
+                let automaticBelow = !anchors.isEmpty && (anchors.allSatisfy(\.up) || (startsUp && anchors.count > 4))
+                let below = span.value == -1 || (span.value == 0 && finish == span.staff && automaticBelow)
+                let side = below ? 1.0 : -1.0
                 var firstHeight = 0.0
                 var lastHeight = 0.0
                 var peak = 0.0
                 // Use the finished beam slope and stem directions, including
                 // explicit overrides and voices that cross the middle line.
-                for anchor in slurAnchors[span.staff] where (span.start...span.end).contains(anchor.tick) {
+                for anchor in anchors {
                     let height = (side < 0 ? mid - anchor.top : anchor.bottom - mid) + 1.05
                     if anchor.tick == span.start { firstHeight = max(firstHeight, height) }
                     if anchor.tick == span.end { lastHeight = max(lastHeight, height) }
                     peak = max(peak, height)
+                }
+                if finish != span.staff, let end = slurAnchors[finish].first(where: { $0.tick == span.end }) {
+                    lastHeight = (below ? end.bottom - mid : mid - end.top) + 1.05
+                    peak = max(peak, lastHeight)
                 }
                 if span.start < from { firstHeight = peak }
                 if span.end >= to { lastHeight = peak }
@@ -979,9 +1157,18 @@ extension Paper {
                 ctx.setLineDash(phase: 0, lengths: [])
                 if span.end <= to { line(b, y, b, y - sign * 0.9) }
             case .pedal where annotate:
-                line(a, mid + 10.6, a, mid + 11.4)
-                line(a, mid + 11.4, b - 0.3, mid + 11.4)
-                line(b - 0.3, mid + 11.4, b - 0.3, mid + 10.6)
+                let y = pedalY[span.staff]
+                let begin = span.start >= from
+                let stop = span.end <= to
+                let gap = min(0.55, (b - a) / 5)
+                let x = begin ? a + gap : a
+                let z = stop ? b - gap : b
+                ctx.saveGState()
+                if span.hidden { ctx.setStrokeColor(gray: 0.46, alpha: 1) }
+                if begin { line(x, y - 1, x, y, 0.13) }
+                line(x, y, z, y, 0.13)
+                if stop { line(z, y, z, y - 1, 0.13) }
+                ctx.restoreGState()
             case .hairpin:
                 let open = span.value == 0 ? b - 1.5 : a
                 let point = span.value == 0 ? a : b - 1.5
@@ -995,6 +1182,9 @@ extension Paper {
             for tempo in song.map.values where (from..<to).contains(tempo.tick) && score.tempoMarks.contains(tempo.tick)
             {
                 let x = point(tempo.tick)
+                if let words = score.tempoWords[tempo.tick] {
+                    text(String(words.prefix(18)), x - 0.85, top - 6.55, 1.72, right: true)
+                }
                 glyph(0xeca5, x, top - 6.8, factor: 0.83)
                 text("= \(Int(tempo.bpm.rounded()))", x + 0.9, top - 6.55, 1.72)
             }
@@ -1020,8 +1210,9 @@ extension Paper {
     private func drawMarks(_ chord: Chord, x: Double, stem: Stem, mid: Double, center: Int) {
         let marks = chord.marks
         let up = stem.up
-        let high = min(mid - 2, up ? stem.tip : stem.high)
-        let low = max(mid + 2, up ? stem.low : stem.tip)
+        let whole = chord.rhythm.denominator == 1
+        let high = min(mid - 2, up && !whole ? stem.tip : stem.high)
+        let low = max(mid + 2, up || whole ? stem.low : stem.tip)
         var above = high - 1
         var below = low + 1
         func centered(_ code: Int, y: Double) {
@@ -1048,7 +1239,7 @@ extension Paper {
             centered(code, y: min(above - 0.5, mid - 4.3))
         }
         if let roll = marks.roll {
-            let u = x - 1.28 - Double(chord.columns) * 1.02
+            let u = min(x, point(chord.tick)) - 1.55 - Double(chord.columns) * 1.02
             let a = stem.high - 0.64
             let b = stem.low + 0.64
             let n = max(2, Int((b - a).rounded()))
@@ -1061,11 +1252,11 @@ extension Paper {
                     control1: CGPoint(x: u - 0.68, y: y + segment * 0.4),
                     control2: CGPoint(x: u + 0.68, y: y + segment * 0.6))
             }
-            ctx.setLineWidth(0.17)
+            ctx.setLineWidth(0.28)
             ctx.strokePath()
             if roll != .plain {
-                let y = roll == .down ? b + 0.4 : a - 0.4
-                for d in [-0.36, 0.36] { line(u, y, u + d, y + (roll == .down ? -0.65 : 0.65), 0.15) }
+                let y = roll == .down ? b + 0.58 : a - 0.58
+                for d in [-0.47, 0.47] { line(u, y, u + d, y + (roll == .down ? -0.75 : 0.75), 0.23) }
             }
         }
         if !marks.grace.isEmpty {
@@ -1091,6 +1282,18 @@ extension Paper {
     }
 
     private func tremoloLines(_ first: Stem, _ second: Stem?, strokes: Int) {
+        if first.chord.rhythm.denominator == 1 {
+            // Whole notes have no stems. Centre a short, sloped tremolo
+            // between the written heads instead of drawing a continuous beam.
+            let x = (first.headX + (second?.headX ?? first.headX)) / 2
+            let y = min(first.high, second?.high ?? first.high) - 2.2
+            let radius = second.map { min(3.6, abs($0.headX - first.headX) * 0.34) } ?? 0.8
+            for i in 0..<strokes {
+                let offset = (Double(i) - Double(strokes - 1) * 0.5) * 0.73
+                line(x - radius, y + offset + 0.36, x + radius, y + offset - 0.36, 0.46)
+            }
+            return
+        }
         let a = first.x + (second == nil ? -0.62 : 0.34)
         let b = second.map { $0.x - 0.34 } ?? (first.x + 0.62)
         func center(_ stem: Stem) -> Double { stem.tip + (stem.up ? 1.55 : -1.55) }

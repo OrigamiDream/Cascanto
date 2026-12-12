@@ -33,6 +33,8 @@ You can keep working while the movie renders. Return to **Export** to check prog
 
 MusicXML and MuseScore files supply the staves, voices, clefs, key signatures, rests and written rhythms. Cascanto displays ties, slurs, dynamics, grace notes, lyrics and common articulations. Trills, turns, mordents, arpeggios and single or alternating tremolos play as a sequence of notes while the score keeps the written symbols. MIDI files use the grand staff transcription and its quantize and split pitch controls.
 
+Enable **Tempo, markers and pedal** in the score inspector to follow sustain pedal changes. Grey brackets show pedals that the MuseScore file hides in print. Hiding the annotations in Cascanto leaves sustain playback unchanged.
+
 Choose **2–8 measures** in the score inspector. Cascanto keeps beats evenly spaced for the playhead and carries the last measure into the next system. It lays out the music again, so page breaks, beams, ties and spacing can differ from the printed score. Playback follows the written measure order without expanding repeats or jumps. Unsupported markings may be omitted. Cascanto uses its own audio engine and the selected sound bank. No MuseScore installation is required.
 
 ## Saving projects

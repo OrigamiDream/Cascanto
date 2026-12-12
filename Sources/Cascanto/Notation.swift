@@ -54,6 +54,10 @@ struct Head: Sendable {
     var extraGates: [Range<Int>] = []
     var sound: Int?
     var alternation: Int?
+    var tieVoiceOffset = 0
+    var small = false
+    var hidden = false
+    var headValue: Int?
     var accidental: Int?
     var column = 0
 }
