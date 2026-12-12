@@ -45,6 +45,83 @@ struct RenderingTests {
         #expect(abs(slower.rect.w * 2 - before.rect.w) < 0.01)
     }
 
+    @Test func pauseDrainsEffectsWithoutMovingMusicOrReplayingStrikes() throws {
+        let song = try TestSongs.score()
+        let frame = Frame()
+        let stage = Stage(width: 1200, height: 800, divider: 0.5)
+        var settings = Settings()
+        settings.look.trailLength = 0.5
+        let start = try #require(song.notes.first?.start)
+        let key = stage.key(song: song, tick: song.notes[0].tick, options: settings.score)
+        let page = try Engraver().render(song: song, key: key)
+        func render(_ position: Double, now: Double, clock: Playhead? = nil) {
+            _ = frame.make(
+                stage: stage, song: song, time: position, settings: settings, page: page,
+                sample: PlaybackSample(now: now, clock: clock))
+        }
+        func music() -> [Vec] {
+            frame.items.filter { $0.params.x < 9 }.flatMap { [$0.rect, $0.color, $0.edge, $0.params] }
+        }
+        let clock = Playhead(position: start, hostTime: 10, rate: 2)
+        let paused = start + 0.125
+        render(paused, now: 10.0625, clock: clock)
+        let still = music()
+        let trail = try #require(frame.items.first { $0.params.x == 10 })
+        let flare = try #require(frame.items.first { $0.params.x == 9 })
+        #expect(trail.params.z == 0.125)
+
+        render(paused, now: 10.1875)
+        let rising = try #require(frame.items.first { $0.params.x == 10 })
+        let fading = try #require(frame.items.first { $0.params.x == 9 })
+        #expect(frame.animating && music() == still)
+        #expect(rising.rect.y < trail.rect.y && rising.params.y < trail.params.y)
+        #expect(rising.params.z == 0.375 && fading.params.y < flare.params.y)
+        render(paused, now: 10.5)
+        #expect(!frame.animating && music() == still)
+        #expect(!frame.items.contains { $0.params.x >= 9 })
+
+        // Redrawing a paused view or resuming mid-note must not recreate the chord's trails.
+        render(paused, now: 11)
+        #expect(!frame.animating)
+        let resume = Playhead(position: paused, hostTime: 12, rate: 1)
+        render(paused, now: 12, clock: resume)
+        #expect(!frame.items.contains { $0.params.x == 10 })
+        render(start + 0.25, now: 12.125, clock: resume)
+        #expect(frame.items.filter { $0.params.x == 10 }.count == 1)
+    }
+
+    @Test func finalStrikeOutlivesTheSongAndClearsEvenIfTheClockIsRemoved() throws {
+        let note = Note(tick: 0, off: 125, pitch: 60, track: 0, channel: 0, velocity: 90)
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1, notes: [note], tempos: [0: 500_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let stage = Stage(width: 1200, height: 800, divider: 0.5)
+        let frame = Frame()
+        var settings = Settings()
+        settings.look.trailLength = 0.5
+        let clock = Playhead(position: 0, hostTime: 8, rate: 0.5)
+        func render(_ position: Double, now: Double, clock: Playhead? = nil) {
+            _ = frame.make(
+                stage: stage, song: song, time: position, settings: settings, page: nil,
+                sample: PlaybackSample(now: now, clock: clock))
+        }
+        render(0, now: 7)
+        #expect(!frame.animating)
+        render(0.0625, now: 8.125, clock: clock)
+        render(song.duration, now: 8.25, clock: clock)
+        let end = try #require(frame.items.first { $0.params.x == 10 })
+        #expect(end.params.z == 0.5)
+        #expect(frame.items.contains { $0.params.x == 9 })
+        render(song.duration, now: 8.375)
+        let tail = try #require(frame.items.first { $0.params.x == 10 })
+        #expect(frame.animating && tail.params.z == 0.75)
+        #expect(!frame.items.contains { $0.params.x == 9 })
+        render(song.duration, now: 8.5)
+        #expect(!frame.animating && !frame.items.contains { $0.params.x >= 9 })
+        render(0, now: 9)
+        #expect(!frame.animating)
+    }
+
     @MainActor @Test func wholeNoteHighlightFollowsPrintedInk() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let renderer = try MetalStage(device: device)

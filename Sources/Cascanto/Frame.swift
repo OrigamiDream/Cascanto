@@ -77,26 +77,114 @@ struct Stage {
     }
 }
 
+/// A live view samples both clocks. Offscreen stills use song time for both.
+struct PlaybackSample {
+    let now: Double
+    let clock: Playhead?
+}
+
+/// Only the playhead can trigger a strike. Once triggered, its lifetime is
+/// measured in host seconds, including time spent paused or past the last note.
+private struct StrikeEffects {
+    struct Trail {
+        let birth: Double, pitch: Int, color: Vec, force: Float, seed: Float
+    }
+    struct KeyLight {
+        var lastTrail = -Double.infinity, lastStrike = -Double.infinity
+        var color = Vec.zero
+        var strength: Float = 0
+    }
+    private(set) var trails = [Trail]()
+    private(set) var lights = [KeyLight](repeating: KeyLight(), count: 128)
+    private var lastPosition: Double?
+    private var epoch: Double?
+    private var lastPlaying = -Double.infinity
+    private(set) var now = 0.0
+    private var rate = 1.0
+    private var firstOnset: Double?
+    private var lifetime = 0.0
+
+    private func fade(since start: Double) -> Float {
+        max(0, 1 - Float(now - start) / 0.2)
+    }
+    var release: Float { fade(since: lastPlaying) }
+
+    /// Return the earliest time to query, including short notes that started
+    /// and ended between frames. Paused views only need the visible roll.
+    mutating func begin(time: Double, duration: Double, sample: PlaybackSample?, settings: Settings) -> Double {
+        let clock = sample?.clock
+        now = sample?.now ?? time
+        rate = clock?.rate ?? 1
+        lifetime = settings.trails && settings.glow > 0 ? settings.look.trailLength : 0
+        trails.removeAll { now - $0.birth >= lifetime }
+
+        if sample == nil {
+            firstOnset = 0
+        } else if let clock, now >= clock.hostTime {
+            // On resume, don't re-emit an onset exactly at the paused position.
+            if let lastPosition, epoch == clock.hostTime || lastPosition == clock.position {
+                firstOnset = lastPosition.nextUp
+            } else {
+                firstOnset = clock.position
+            }
+            lastPosition = time
+            epoch = clock.hostTime
+        } else {
+            firstOnset = nil
+        }
+        guard let firstOnset else { return time }
+        if time < duration {
+            lastPlaying = now
+            for k in lights.indices { lights[k].strength = 0 }
+        }
+        return min(time, max(firstOnset, time - lifetime * rate))
+    }
+
+    mutating func visit(_ note: Note, time: Double, light: Vec, force: Float) {
+        guard let firstOnset else { return }
+        let k = note.pitch
+        if note.start >= firstOnset {
+            let birth = now - (time - note.start) / rate
+            lights[k].lastStrike = birth
+            if now - birth < lifetime && birth - lights[k].lastTrail > lifetime / 7 {
+                lights[k].lastTrail = birth
+                let seed = Float((note.tick &* 31 &+ k &* 19) & 1023)
+                trails.append(Trail(birth: birth, pitch: k, color: light, force: force, seed: seed))
+            }
+        }
+        if time < note.end {
+            let attack = fade(since: lights[k].lastStrike)
+            let strength = (0.5 + force * 0.55) * (0.56 + 0.65 * attack)
+            if strength > lights[k].strength {
+                lights[k].color = light
+                lights[k].strength = strength
+            }
+        }
+    }
+}
+
 /// Retains instance storage across redraws. Both halves are submitted together.
 final class Frame {
     private(set) var items = [Instance]()
+    private(set) var animating = false
+    private var effects = StrikeEffects()
     private var keys = [Vec](repeating: .zero, count: 128)
-    private var energy = [Float](repeating: 0, count: 128)
-    private var mist = [Instance]()
     private var bars = [Instance]()
     private var layout: PianoLayout?
     private var lastWidth = 0, lastMode = KeyRange.piano, lastID: UUID?
-    private var lastTrail = [Double](repeating: -.infinity, count: 128)
     @inline(__always) private func add(
         _ kind: Float, _ rect: Vec, _ color: Vec, _ amp: Float = 1,
         _ a: Float = 0, _ b: Float = 0
     ) {
         items.append(Instance(rect: rect, color: color, edge: .zero, params: Vec(kind, amp, a, b)))
     }
-    func make(stage: Stage, song: Song, time: Double, settings s: Settings, page: SystemImage?) -> Uniforms {
+    func make(
+        stage: Stage, song: Song, time: Double, settings s: Settings, page: SystemImage?, sample: PlaybackSample? = nil
+    ) -> Uniforms {
         items.removeAll(keepingCapacity: true)
-        mist.removeAll(keepingCapacity: true)
         bars.removeAll(keepingCapacity: true)
+        if lastID != song.id || sample == nil { effects = StrikeEffects() }
+        let from = effects.begin(time: time, duration: song.duration, sample: sample, settings: s)
         let w = Float(stage.width)
         let h = Float(stage.height)
         let split = Float(stage.split)
@@ -136,8 +224,6 @@ final class Frame {
         add(3, Vec(0, split, w, horizon), look.background.vector)
         for k in piano.pitches {
             keys[k] = .zero
-            energy[k] = 0
-            lastTrail[k] = -.infinity
             if (look.guides && k % 12 == 0) || (s.beats && k % 12 == 5) {
                 add(
                     0, Vec(piano[k].x, split, max(1, w / 1760), horizon),
@@ -159,8 +245,7 @@ final class Frame {
         if glow > 0 {
             add(8, Vec(-w / 2, strike - unit * 1.65, 2 * w, unit * 3.3), look.flare.vector, glow * 0.17, 0.66, 0)
         }
-        let history = s.trails && glow > 0 ? look.trailLength : 0
-        song.visit(from: time - history, through: time + s.fallTime) { n in
+        song.visit(from: from, through: time + s.fallTime) { n in
             guard piano.pitches.contains(n.pitch) else { return }
             let key = piano[n.pitch]
             let color: Vec
@@ -172,24 +257,9 @@ final class Frame {
             let light = (s.style == .tracks || s.style == .duet) ? color : look.flare.vector
             let force = Float(min(1, Double(n.velocity) * s.velocity / 110))
             let age = time - n.start
-            let isActive = age >= 0 && time < n.end
-            if isActive {
-                keys[n.pitch] = color
-                energy[n.pitch] = max(
-                    energy[n.pitch], (0.5 + force * 0.55) * (0.56 + 0.65 * max(0, 1 - Float(age) * 5)))
-            }
-            if history > 0 && age >= 0 && age < history && n.start - lastTrail[n.pitch] > history / 7 {
-                lastTrail[n.pitch] = n.start
-                let t = Float(age / history)
-                let seed = Float((n.tick &* 31 &+ n.pitch &* 19) & 1023)
-                let drift = sin(seed) * t * unit * 1.96
-                let cx = key.middle + drift
-                let cy = strike - t * min(unit * 6, horizon * 0.74)
-                let size = unit * (1.3 + 1.6 * t)
-                mist.append(
-                    Instance(
-                        rect: Vec(cx - size * 0.5, cy - size * 0.82, size, size * 1.64),
-                        color: light, edge: .zero, params: Vec(10, glow * (1 - t) * force * 0.76, t, seed)))
+            if age >= 0 {
+                if time < n.end { keys[n.pitch] = color }
+                if glow > 0 { effects.visit(n, time: time, light: light, force: force) }
             }
             guard n.end > time else { return }
             let bottom = min(strike + unit * 0.6, strike + Float(age) * speed)
@@ -212,24 +282,37 @@ final class Frame {
             )
         }
         items.append(contentsOf: bars)
-        items.append(contentsOf: mist)
+        animating = false
+        for trail in effects.trails where piano.pitches.contains(trail.pitch) {
+            let t = Float((effects.now - trail.birth) / look.trailLength)
+            let drift = sin(trail.seed) * t * unit * 1.96
+            let cx = piano[trail.pitch].middle + drift
+            let cy = strike - t * min(unit * 6, horizon * 0.74)
+            let size = unit * (1.3 + 1.6 * t)
+            add(
+                10, Vec(cx - size * 0.5, cy - size * 0.82, size, size * 1.64),
+                trail.color, glow * (1 - t) * trail.force * 0.76, t, trail.seed)
+            animating = true
+        }
         add(0, Vec(0, strike, w, keyboard), Vec(0.035, 0.033, 0.05, 1))
         for black in [false, true] {
             for pitch in piano.pitches where piano[pitch].black == black {
                 let key = piano[pitch]
                 add(
                     black ? 7 : 6, Vec(key.x, strike, key.width, keyboard * (black ? 0.64 : 1)), keys[pitch],
-                    energy[pitch])
+                    keys[pitch].w)
             }
         }
         if glow > 0 {
             add(0, Vec(0, strike - max(1, w / 1200), w, max(1, w / 1100)), look.edge.vector * Vec(1, 1, 1, glow * 0.76))
-            for k in piano.pitches where energy[k] > 0 {
+            let release = effects.release
+            for k in piano.pitches where effects.lights[k].strength * release > 0 {
                 let size = unit * 5.3
-                let color = s.style == .tracks || s.style == .duet ? keys[k] : look.flare.vector
+                let flare = effects.lights[k]
                 add(
-                    9, Vec(piano[k].middle - size / 2, strike - size * 0.36, size, size * 0.72), color, glow * energy[k]
-                )
+                    9, Vec(piano[k].middle - size / 2, strike - size * 0.36, size, size * 0.72),
+                    flare.color, glow * flare.strength * release)
+                animating = true
             }
         }
         return Uniforms(width: w, height: h, strike: strike, split: split)

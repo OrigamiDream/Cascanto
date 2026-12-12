@@ -12,6 +12,7 @@ final class MetalStage {
     let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private let frame = Frame()
+    var animating: Bool { frame.animating }
     private var buffers = [MTLBuffer?](repeating: nil, count: 3)
     private var cursor = 0
     private let slots = DispatchSemaphore(value: 3)
@@ -86,10 +87,11 @@ final class MetalStage {
 
     @discardableResult func draw(
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
-        pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil
+        pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil
     ) -> MTLCommandBuffer? {
         guard slots.wait(timeout: .now()) == .success else { return nil }
-        var uniforms = frame.make(stage: stage, song: song, time: time, settings: settings, page: page?.image)
+        var uniforms = frame.make(
+            stage: stage, song: song, time: time, settings: settings, page: page?.image, sample: sample)
         let count = frame.items.count * MemoryLayout<Instance>.stride
         if (buffers[cursor]?.length ?? 0) < count {
             buffers[cursor] = device.makeBuffer(length: max(65536, count * 2), options: .storageModeShared)

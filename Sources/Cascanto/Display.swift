@@ -75,7 +75,7 @@ struct Display: NSViewRepresentable {
         self.clock = clock
         self.position = position
         self.settings = settings
-        isPaused = clock == nil
+        if clock != nil { isPaused = false }
         if isPaused { draw() }
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -137,8 +137,11 @@ struct Display: NSViewRepresentable {
                 stats.record(time: drawable.presentedTime, epoch: clock.hostTime, rate: rate)
             }
         }
-        stageGPU.draw(
-            stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable)
+        let command = stageGPU.draw(
+            stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable,
+            sample: PlaybackSample(now: now, clock: clock))
+        // Submit the first clear frame before putting the display link to sleep.
+        if command != nil && clock == nil { isPaused = !stageGPU.animating }
     }
 }
 
