@@ -21,9 +21,6 @@ mount="$(mktemp -d "$PWD/$work/mount.XXXXXX")"
 diskutil image attach --nobrowse --readOnly --mountPoint "$mount" "$work/$image"
 trap 'diskutil eject "$mount" >/dev/null' EXIT
 codesign --verify --deep --strict "$mount/Cascanto.app"
-for arch in arm64 x86_64; do
-    lipo -verify_arch "$arch" "$mount/Cascanto.app/Contents/MacOS/Cascanto"
-done
 "$work/venv/bin/python" -B Support/DMG/verify.py "$mount"
 diskutil eject "$mount" >/dev/null
 trap - EXIT

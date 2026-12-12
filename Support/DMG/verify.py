@@ -1,6 +1,7 @@
 """Verify the Finder layout and bundled resources before releasing a disk image."""
 
 import hashlib
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,6 +17,8 @@ def require(condition, message):
 
 volume = Path(sys.argv[1])
 app = volume / "Cascanto.app"
+architectures = subprocess.check_output(["lipo", "-archs", app / "Contents/MacOS/Cascanto"], text=True).split()
+require({"arm64", "x86_64"}.issubset(architectures), f"Expected a universal app, found {architectures}")
 require((volume / "Applications").readlink() == Path("/Applications"), "Invalid Applications link")
 require((volume / ".background.tiff").is_file(), "Missing Retina background")
 with DSStore.open(str(volume / ".DS_Store"), "r") as store:
