@@ -15,7 +15,13 @@ struct LiveAudioTests {
         defer { piano.stop() }
         var settings = Settings()
         settings.volume = 0
-        if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] {
+        if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_GM_SOUNDFONT"] {
+            settings.instruments = .generalMIDI
+            settings.bankChoice = .file(URL(fileURLWithPath: path))
+            for (channel, program) in [1: 40, 2: 73, 3: 56, 4: 48] {
+                settings.channelPrograms[channel] = .standard(channel: channel, program: UInt8(program))
+            }
+        } else if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] {
             settings.soundFont = URL(fileURLWithPath: path)
         }
         let rate = piano.engine.outputNode.outputFormat(forBus: 0).sampleRate

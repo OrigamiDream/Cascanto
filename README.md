@@ -21,7 +21,15 @@ Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid`
 - Drop files into the window or press **⌘P** to mix songs of any supported format in a playlist. **⌘S** embeds the original files in a `.cascanto` project with the playlist order, appearance and playback settings. The imported files stay untouched.
 - Use **←** and **→** to move by measure. **⌘−** and **⌘=** adjust the speed. **⌘L** toggles repeat.
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
-- Automatic playback uses piano or the macOS General MIDI synthesizer. In the **Sound** inspector, choose **Single instrument** and pick a registered SoundFont under **Bank**. **⌘D** imports a bank and selects it for the current project.
+- In the **Sound** inspector, choose a **Bank** for playback and MP4 export. **⌘D** imports a bank and selects it for the current project without changing the playback mode.
+
+### Play multiple instruments with a SoundFont
+
+Choose **General MIDI** and select a bank such as **MS Basic.sf3**. Cascanto follows the song’s instrument changes on each MIDI channel and plays drum kits on channel 10. If the bank lacks a requested instrument, the system bank plays that part. **Automatic** follows the same rules for songs with instrument changes or percussion and keeps the piano player for piano-only music.
+
+To assign sounds yourself, expand **Channel instruments** with an imported bank selected. Choose an instrument for each channel, or leave it on **Follow song** to honor the file’s program changes. Assignments apply across the project, including tracks that share the same channel. Changing banks clears the assignments.
+
+**Single instrument** plays one program for all parts. If an older project opens in this mode, switch to **General MIDI** to hear its orchestration.
 
 ## Export a song
 

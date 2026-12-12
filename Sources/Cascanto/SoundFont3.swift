@@ -37,7 +37,7 @@ struct SoundFont3 {
             let temporary = cache.appending(component: ".\(UUID()).sf2")
             defer { try? manager.removeItem(at: temporary) }
             try bank.write(to: temporary)
-            try SoundFontLibrary.validate(temporary)
+            _ = try SoundFontLibrary.programs(in: temporary)
             if manager.fileExists(atPath: result.path) {
                 _ = try manager.replaceItemAt(result, withItemAt: temporary)
             } else {

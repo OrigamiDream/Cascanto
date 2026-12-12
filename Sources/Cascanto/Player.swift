@@ -68,7 +68,9 @@ import Observation
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.preparing = nil
-                let bank = configuration.usesGeneralMIDI(for: song) ? "General MIDI" : configuration.bankName
+                let bank =
+                    configuration.usesGeneralMIDI(for: song) && configuration.soundFont == nil
+                    ? "General MIDI" : configuration.bankName
                 self.message = "Unable to play \(bank). \(error.localizedDescription)"
             }
         }
@@ -132,7 +134,7 @@ import Observation
         if playing
             && (old.rate != settings.rate || old.velocity != settings.velocity || old.preset != settings.preset
                 || old.selectedBank != settings.selectedBank || old.soundFont != settings.soundFont
-                || old.instruments != settings.instruments)
+                || old.instruments != settings.instruments || old.channelPrograms != settings.channelPrograms)
         {
             pause()
             play()

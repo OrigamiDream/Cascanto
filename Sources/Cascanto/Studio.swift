@@ -553,26 +553,36 @@ struct Inspector: View {
             Picker("Playback", selection: $player.settings.instruments) {
                 ForEach(InstrumentMode.allCases, id: \.self) { Text($0.name).tag($0) }
             }
-            let generalMIDI = player.settings.usesGeneralMIDI(for: player.song)
-            if generalMIDI {
-                Text("General MIDI uses the file’s instruments, with percussion on channel 10.")
+            instrumentBank
+            if player.settings.usesGeneralMIDI(for: player.song) {
+                Text("Follows the song’s program changes. Channel 10 plays percussion.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Choose Single instrument to use a SoundFont.")
+            } else if player.settings.instruments == .single {
+                Text("One program plays every part. Choose General MIDI to use multiple instruments.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else {
-                instrumentBank
+            }
+            if player.settings.instruments != .single, let file = player.settings.soundFont,
+                let song = player.song, !song.midiChannels.isEmpty
+            {
+                ChannelInstruments(file: file, channels: song.midiChannels, settings: $player.settings)
             }
             if player.importingBank {
                 ProgressView("Adding SoundFont…")
-            } else if !generalMIDI {
+            } else {
                 Button("Choose SoundFont…", action: player.chooseBank)
             }
         }
     }
     @ViewBuilder var instrumentBank: some View {
         let files = Preferences.shared.soundFonts
-        Picker("Bank", selection: $player.settings.bankChoice) {
-            ForEach(PianoBank.allCases, id: \.self) { Text($0.name).tag(BankChoice.builtIn($0)) }
+        let generalMIDI = player.settings.usesGeneralMIDI(for: player.song)
+        let bank = Binding(
+            get: { player.settings.playbackBank(for: player.song) },
+            set: { player.settings.bankChoice = $0 })
+        Picker("Bank", selection: bank) {
+            ForEach(generalMIDI ? [.system] : PianoBank.allCases, id: \.self) {
+                Text($0.name).tag(BankChoice.builtIn($0))
+            }
             if !files.isEmpty {
                 Divider()
                 ForEach(files, id: \.self) { file in
@@ -583,12 +593,12 @@ struct Inspector: View {
                 Text("\(current.lastPathComponent) (Project only)").tag(BankChoice.file(current))
             }
         }
-        if let programs = player.settings.selectedBank?.programs {
+        if !generalMIDI, let programs = player.settings.selectedBank?.programs {
             Picker("Program", selection: $player.settings.preset) {
                 ForEach(programs.indices, id: \.self) { i in Text("\(i)   \(programs[i])").tag(i) }
             }
             Text("© 2000 Xiaosu Du").font(.caption).foregroundStyle(.secondary)
-        } else {
+        } else if !generalMIDI {
             Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
         }
     }

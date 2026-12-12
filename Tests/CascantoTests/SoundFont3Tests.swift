@@ -6,6 +6,7 @@ import Testing
 struct SoundFont3Tests {
     // An original mixed bank with 800 silent PCM frames, then 200 ms of 400 Hz mono
     // Vorbis at 8 kHz. Program 0 loops frames 200..<1400 of the second sample on C4.
+    // Other presets transpose this loop by +12 (40), -12 (bank 8/40), and +24 (drums).
     private var fixture: URL { Bundle.module.url(forResource: "Loop", withExtension: "sf3")! }
     private let root = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
 

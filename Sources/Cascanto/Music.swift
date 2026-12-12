@@ -137,6 +137,7 @@ struct Song: Sendable {
     let extent: ClosedRange<Int>
     let audio: PianoPerformance
     let usesEnsemble: Bool
+    let midiChannels: [Int]
     private let index: IntervalIndex<Double>
 
     init(
@@ -152,7 +153,10 @@ struct Song: Sendable {
         self.markers = markers.sorted { $0.tick < $1.tick }
         self.controls = controls.sorted { $0.tick < $1.tick }
         usesEnsemble =
-            controls.contains { $0.status >> 4 == 12 && $0.a != 0 }
+            controls.contains {
+                ($0.status >> 4 == 12 && $0.a != 0)
+                    || ($0.status >> 4 == 11 && ($0.a == 0 || $0.a == 32) && $0.b != 0)
+            }
             || input.contains { $0.channel == 9 }
         let timeline = TempoMap(tempos, ppq: ppq)
         map = timeline
@@ -169,6 +173,7 @@ struct Song: Sendable {
             let ch = Int(sorted[i].channel)
             lastOff[ch] = max(lastOff[ch], sorted[i].off)
         }
+        midiChannels = lastOff.indices.filter { lastOff[$0] >= 0 }
         let lastRelease = max(0, lastOff.max() ?? 0)
         lastNoteEnd = timeline.seconds(lastRelease)
         // Preserve the audible tail of a held final chord. Empty track padding

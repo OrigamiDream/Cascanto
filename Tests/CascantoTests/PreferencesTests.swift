@@ -73,7 +73,7 @@ import Testing
         let preview = restored.makePreview()
         preview.settings.preset = 5
         preview.settings.bankChoice = .file(piano)
-        #expect(preview.settings.instruments == .single && preview.settings.preset == 0)
+        #expect(preview.settings.instruments == .automatic && preview.settings.preset == 0)
         preview.settings.preset = 3
         let project = restored.newProject()
         let saved = try project.encoded()

@@ -263,6 +263,9 @@ extension MIDITests {
         #expect(Settings().usesGeneralMIDI(for: try decodeSMF(smf([drums]))))
         let piano = try decodeSMF(smf([[0, 0xc1, 0, 0, 0x91, 60, 90, 48, 0x81, 60, 0, 0, 0xff, 47, 0]]))
         #expect(!Settings().usesGeneralMIDI(for: piano))
+        #expect(score.midiChannels == [1, 9])
+        #expect(Settings().playbackBank(for: score) == .builtIn(.system))
+        #expect(Settings().playbackBank(for: piano) == .builtIn(.jv1080))
         var project = Project()
         project.settings.instruments = .generalMIDI
         let copy = try Project.read(project.encoded())
@@ -275,5 +278,29 @@ extension MIDITests {
         let data = try PropertyListSerialization.data(fromPropertyList: legacy, format: .binary, options: 0)
         let restored = try Project.read(data)
         #expect(!restored.settings.usesGeneralMIDI(for: score))
+    }
+
+    @Test func bankSelectionPreservesModeAndChannelPatchesBelongToTheBank() throws {
+        let bank = URL(fileURLWithPath: "/tmp/Ensemble.sf3")
+        let melody = try decodeSMF(smf([[0, 0x93, 60, 90, 48, 0x83, 60, 0, 0, 0xff, 47, 0]]))
+        for mode in InstrumentMode.allCases {
+            var project = Project()
+            project.settings.instruments = mode
+            project.settings.bankChoice = .file(bank)
+            #expect(project.settings.instruments == mode)
+            #expect(project.settings.playbackBank(for: nil) == .file(bank))
+            project.settings.channelPrograms[3] = .init(msb: 121, lsb: 8, program: 40)
+            project.settings.channelPrograms[9] = .standard(channel: 9, program: 48)
+            project.settings.bankChoice = .file(bank)
+            #expect(project.settings.channelPrograms.count == 2)
+            let restored = try Project.read(project.encoded())
+            #expect(restored.settings == project.settings)
+            #expect(restored.settings.usesGeneralMIDI(for: melody) == (mode != .single))
+            project.settings.channelPrograms[9] = .standard(channel: 0)
+            let invalid = try project.encoded()
+            #expect(throws: CocoaError.self) { try Project.read(invalid) }
+            project.settings.bankChoice = .builtIn(.system)
+            #expect(project.settings.channelPrograms.isEmpty)
+        }
     }
 }
