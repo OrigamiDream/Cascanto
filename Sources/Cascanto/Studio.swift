@@ -88,18 +88,13 @@ struct Performance: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
+        ZStack {
             Display(
                 player: player, song: song, clock: player.clock,
                 position: player.clock == nil ? player.position : 0, settings: effectiveSettings
             )
             .accessibilityLabel("Grand staff and piano roll")
             Split(fraction: $player.settings.divider)
-            Capsule().fill(.regularMaterial)
-                .frame(width: 56, height: 12)
-                .overlay { Capsule().fill(.secondary).frame(width: 34, height: 4) }
-                .allowsHitTesting(false).accessibilityHidden(true)
-                .position(x: geo.size.width / 2, y: geo.size.height * player.settings.divider)
         }.clipped()
     }
 }
