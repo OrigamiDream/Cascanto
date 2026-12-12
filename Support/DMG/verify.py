@@ -46,6 +46,7 @@ expected = {
     "Resources/Bravura.otf",
     "Resources/Bravura-LICENSE.txt",
     "Resources/Sparkle-LICENSE.txt",
+    "Resources/ZIPFoundation-LICENSE.txt",
     "Resources/Cascanto.metal",
     "Resources/SoundFonts/CREDITS.txt",
     "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2",
