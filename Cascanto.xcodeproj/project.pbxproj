@@ -133,8 +133,16 @@
 				40609A412964FFB79DAE9C3A /* Project Debug */,
 				24B7DFA423B1C8A2130AE03E /* Project Release */,
 			); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
-		0EBCCE7E849217E0F38EE944 /* Target Debug */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
-		7991A9F77295B3B6F9BF6599 /* Target Release */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
+		0EBCCE7E849217E0F38EE944 /* Target Debug */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES;
+			/* Ad hoc signing ("-" becomes "_") has no Team ID for validating Sparkle. */
+			CASCANTO_ADHOC_ = YES;
+			RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = "$(CASCANTO_ADHOC$(CODE_SIGN_IDENTITY:identifier):default=NO)";
+			GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Debug; };
+		7991A9F77295B3B6F9BF6599 /* Target Release */ = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES;
+			/* Ad hoc signing ("-" becomes "_") has no Team ID for validating Sparkle. */
+			CASCANTO_ADHOC_ = YES;
+			RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = "$(CASCANTO_ADHOC$(CODE_SIGN_IDENTITY:identifier):default=NO)";
+			GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Support/Info.plist; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; PRODUCT_BUNDLE_IDENTIFIER = org.cascanto.app; MARKETING_VERSION = 1.2.0; CURRENT_PROJECT_VERSION = 3; PRODUCT_NAME = "$(TARGET_NAME)"; }; name = Release; };
 		C603B96F480F0506D98B8056 /* Target Settings */ = { isa = XCConfigurationList; buildConfigurations = (
 				0EBCCE7E849217E0F38EE944 /* Target Debug */,
 				7991A9F77295B3B6F9BF6599 /* Target Release */,

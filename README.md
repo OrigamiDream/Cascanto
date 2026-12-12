@@ -6,7 +6,7 @@ Cascanto is a native MIDI player for macOS. Follow the score on a grand staff, w
 
 Cascanto runs on Apple silicon and Intel Macs with macOS 15 or later and a Metal-capable GPU. When a release is available, download the DMG from the **Releases** section of this repository. Open it, drag **Cascanto** to **Applications**, then eject the disk image.
 
-Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for approval before the first launch.
+Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for approval before the first launch. Ad hoc releases keep the hardened runtime enabled with a library validation exception because they lack a Team ID for loading Sparkle. Certificate-signed builds omit that exception.
 
 ## Play
 

@@ -35,6 +35,8 @@ cleanup() {
 trap cleanup EXIT
 ditto --noextattr "$product" "$stage/Cascanto.app"
 codesign --verify --deep --strict "$stage/Cascanto.app"
+# Static signature checks can pass even when dyld rejects embedded frameworks.
+"$stage/Cascanto.app/Contents/MacOS/Cascanto" --version >/dev/null
 if [[ -d dist/Cascanto.app ]]; then
     mv dist/Cascanto.app "$stage/previous.app"
 fi

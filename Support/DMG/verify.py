@@ -1,6 +1,7 @@
 """Verify the Finder layout and bundled resources before releasing a disk image."""
 
 import hashlib
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,11 @@ def require(condition, message):
 
 volume = Path(sys.argv[1])
 app = volume / "Cascanto.app"
+with (app / "Contents/Info.plist").open("rb") as file:
+    info = plistlib.load(file)
+expected_version = f"Cascanto {info['CFBundleShortVersionString']} ({info['CFBundleVersion']})"
+version = subprocess.check_output([app / "Contents/MacOS/Cascanto", "--version"], text=True, timeout=15)
+require(version.strip() == expected_version, f"Unexpected launch output: {version!r}")
 sparkle = app / "Contents/Frameworks/Sparkle.framework/Versions/Current"
 for binary in (
     app / "Contents/MacOS/Cascanto",

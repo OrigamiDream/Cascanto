@@ -6,8 +6,17 @@ import UniformTypeIdentifiers
 @main
 enum CascantoApp {
     static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Cascanto"
+    static var version: String {
+        let release = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Dev"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
+        return "\(release) (\(build))"
+    }
 
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().first == "--version" {
+            print("\(name) \(version)")
+            return
+        }
         let app = NSApplication.shared
         let documents = Documents()
         let delegate = AppDelegate(documents)

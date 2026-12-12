@@ -192,9 +192,7 @@ private struct AboutPreferences: View {
             VStack(spacing: 4) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 108, height: 108)
                 Text(CascantoApp.name).font(.largeTitle.bold())
-                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Dev"
-                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
-                Text("Version \(version) (\(build))").foregroundStyle(.secondary).textSelection(.enabled)
+                Text("Version \(CascantoApp.version)").foregroundStyle(.secondary).textSelection(.enabled)
             }
             if let updater {
                 Button("Check for Updates…") { NSApp.stopModal(withCode: .OK) }
