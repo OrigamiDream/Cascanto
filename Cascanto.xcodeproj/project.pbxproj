@@ -27,6 +27,7 @@
 		E555F475EB175ACC5A60A337 /* Build Engraving.swift */ = { isa = PBXBuildFile; fileRef = 48261014689AB35F38AC1065 /* Engraving.swift */; };
 		046D5AA32530D6B17F42052E /* Build Frame.swift */ = { isa = PBXBuildFile; fileRef = 45172556D42494AD07B1C121 /* Frame.swift */; };
 		047512327A21343DBF59BFA9 /* Build MIDI.swift */ = { isa = PBXBuildFile; fileRef = BD4918B90872BA102A7FD36A /* MIDI.swift */; };
+		9E73F830EA90446C9EA4BA7C /* Build MIDIExport.swift */ = { isa = PBXBuildFile; fileRef = E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */; };
 		3571B79C6F75A239DE7C3756 /* Build Metal.swift */ = { isa = PBXBuildFile; fileRef = E97CEA297F386A76791C8927 /* Metal.swift */; };
 		1AE8AFA6E906110151DDD85D /* Build Music.swift */ = { isa = PBXBuildFile; fileRef = 5C7934DBD7A77ADE9A741A49 /* Music.swift */; };
 		C5541B81EF68EE04A0086FEA /* Build Notation.swift */ = { isa = PBXBuildFile; fileRef = 77415BF9410F36158181A9C4 /* Notation.swift */; };
@@ -50,6 +51,7 @@
 		48261014689AB35F38AC1065 /* Engraving.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Engraving.swift"; sourceTree = "<group>"; };
 		45172556D42494AD07B1C121 /* Frame.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Frame.swift"; sourceTree = "<group>"; };
 		BD4918B90872BA102A7FD36A /* MIDI.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MIDI.swift"; sourceTree = "<group>"; };
+		E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MIDIExport.swift"; sourceTree = "<group>"; };
 		E97CEA297F386A76791C8927 /* Metal.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Metal.swift"; sourceTree = "<group>"; };
 		5C7934DBD7A77ADE9A741A49 /* Music.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Music.swift"; sourceTree = "<group>"; };
 		77415BF9410F36158181A9C4 /* Notation.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notation.swift"; sourceTree = "<group>"; };
@@ -85,6 +87,7 @@
 				48261014689AB35F38AC1065 /* Engraving.swift */,
 				45172556D42494AD07B1C121 /* Frame.swift */,
 				BD4918B90872BA102A7FD36A /* MIDI.swift */,
+				E91394F17F774C8D8D7F1A3A /* MIDIExport.swift */,
 				BB59997BE6F948D394C8FC1F /* MuseScore.swift */,
 				2A5BAAF5A6FA452281661CB9 /* MusicXML.swift */,
 				1CB8BD9876684551A84BCAAF /* WrittenScore.swift */,
@@ -120,6 +123,7 @@
 				E555F475EB175ACC5A60A337 /* Build Engraving.swift */,
 				046D5AA32530D6B17F42052E /* Build Frame.swift */,
 				047512327A21343DBF59BFA9 /* Build MIDI.swift */,
+				9E73F830EA90446C9EA4BA7C /* Build MIDIExport.swift */,
 				857CD343CC7942869EA9CC81 /* Build MuseScore.swift */,
 				9E98E81A99ED4323ADE2660B /* Build MusicXML.swift */,
 				4AA59BEF78EA4CA0B8E42CF4 /* Build WrittenScore.swift */,

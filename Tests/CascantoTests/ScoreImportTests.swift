@@ -139,6 +139,27 @@ struct ScoreImportTests {
         }
     }
 
+    @Test func compressedScoresExportPerformedNotesOnSeparateMIDITracks() throws {
+        let files = [
+            SongFile(name: "MusicXML", data: try archive(xml, path: "score.xml", muse: false), format: .mxl),
+            SongFile(name: "MuseScore", data: try archive(mscx, path: "score.mscx", muse: true), format: .mscz),
+        ]
+        for source in files {
+            let song = try SongDecoder().decode(source)
+            let data = try MIDIExport(song: song, source: source).encoded()
+            let midi = try StandardMIDI().decode(SongFile(name: source.name, data: data))
+            #expect(midi.trackCount == 3 && midi.notes.count == 19)
+            for staff in 0..<2 {
+                let expected = song.notes.filter { $0.track == staff }
+                let actual = midi.notes.filter { $0.track == staff + 1 }
+                #expect(actual.map(\.pitch) == expected.map(\.pitch))
+                #expect(actual.map(\.velocity) == expected.map(\.velocity))
+                #expect(actual.map(\.start) == expected.map(\.start))
+                #expect(actual.map(\.end) == expected.map(\.end))
+            }
+        }
+    }
+
     @Test func alternatingTremoloHasTwoPrintedHeadsAndAlternatingHighlights() throws {
         let source = """
             <museScore><Score><Staff><Measure><voice>

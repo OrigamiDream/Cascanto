@@ -21,9 +21,19 @@ Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid`
 - Drag the divider to resize the score. Open the inspector with **⌘I** to adjust notation, note colors, and sound.
 - Automatic playback uses piano or the macOS General MIDI synthesizer. **⌘D** selects an external SF2 or DLS bank. Projects store a reference to that bank, so keep it available when moving a project.
 
-## Export a movie
+## Export a song
 
-Select a song and open **Export** in the right inspector, or press **⌘E**. Choose a resolution, frame rate and video quality. **Custom** accepts even pixel dimensions, including portrait layouts. Leave **Include audio** on to use the current instruments and volume. Click **Export MP4…** to choose a destination.
+Select a song and open **Export** in the right inspector. Choose **MP4** or **MIDI**. You can also open either format from the **File** menu.
+
+### MIDI
+
+Press **⇧⌘E**, then click **Export MIDI…** to save a Standard MIDI file (`.mid`). Imported MIDI files are copied exactly. For MusicXML and MuseScore, Cascanto writes the performed notes, including ornaments, with a conductor track for tempo and signatures and one track per staff. Instrument and pedal changes are included.
+
+MIDI keeps the song’s original tempo and dynamics. Practice speed, playback volume and sound banks do not affect the file.
+
+### MP4
+
+Press **⌘E** to open the movie options. Choose a resolution, frame rate and video quality. **Custom** accepts even pixel dimensions, including portrait layouts. Leave **Include audio** on to use the current instruments and volume. Click **Export MP4…** to choose a destination.
 
 The movie shows the score, piano roll and keyboard with the current colors, effects and divider position. It plays the selected song once from the beginning at the chosen speed. Repeat and playlist transitions are ignored. The default is 1080p at 60 fps with H.264 video and stereo AAC audio.
 

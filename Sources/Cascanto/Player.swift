@@ -41,7 +41,8 @@ import UniformTypeIdentifiers
         self.decoder = decoder
         self.output = output
     }
-    func showExport() {
+    func showExport(_ format: ExportSession.Format? = nil) {
+        if let format, export.task == nil { export.format = format }
         inspectorTab = .export
         inspector = true
     }
