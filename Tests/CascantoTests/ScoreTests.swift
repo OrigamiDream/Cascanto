@@ -171,7 +171,9 @@ struct ScoreTests {
         let after = try #require(active(image, 480).first)
         let change = image.cursor(400)
         #expect(before.x < change && change < after.x)
-        #expect(abs((change - before.x) / (after.x - before.x) - 400.0 / 480.0) < 0.000001)
+        let jump = try #require(image.anchors.first { $0.tick == 400 }).jump
+        #expect(jump > image.axis.gap)
+        #expect(abs((change - jump - before.x) / (after.x - jump - before.x) - 400.0 / 480.0) < 0.000001)
     }
 
     @Test func onlyPrintedKeyChangesAffectQuantizationAndAccidentalState() throws {

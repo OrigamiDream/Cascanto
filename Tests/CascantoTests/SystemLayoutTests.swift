@@ -70,6 +70,69 @@ struct SystemLayoutTests {
         #expect(pages == 32)
     }
 
+    @Test func keyCancellationAndNewSignsPrecedeBothDownbeats() throws {
+        // Five flats to two sharps, with notes on both sides of the change.
+        let notes = [1919, 1920, 3840].flatMap { tick in
+            [48, 72].map { Note(tick: tick, off: tick + 1, pitch: $0, track: 0, channel: 0, velocity: 100) }
+        }
+        let song = try Song(
+            id: UUID(), ppq: 480, tracks: 1, notes: notes, tempos: [0: 500000],
+            meters: [0: Meter()], keys: [0: -5, 1920: 2, 3840: 2], markers: [], controls: [])
+        for showKeys in [true, false] {
+            let key = SystemKey(
+                id: song.id, first: 0, width: 1920, height: 624,
+                options: ScoreOptions(bars: 4, keySignatures: showKeys))
+            let page = try Engraver().render(song: song, key: key)
+            let axis = page.axis
+            let barline = page.cursor(1919) + axis.unitsPerTick + axis.gap - axis.leading
+            let downbeat = page.heads.filter { $0.on == 1920 }
+            #expect(downbeat.count == 2)
+            #expect(downbeat.allSatisfy { $0.x == page.cursor(1920) })
+            let extra = page.cursor(1920) - barline - axis.leading
+            if showKeys {
+                #expect(extra > 7 * 0.98)
+            } else {
+                #expect(abs(extra) < 1e-9)
+            }
+            #expect(abs(page.cursor(3840) - page.cursor(3839) - axis.unitsPerTick - axis.gap) < 1e-9)
+            let right = page.cursor(5760) + axis.gap - axis.leading + axis.trailingBar
+            #expect(abs(right - (Double(key.width) / page.scale - 0.5)) < 1e-9)
+        }
+    }
+
+    @Test func signatureInkIsIndependentOfTiesAndWholeMeasureRests() throws {
+        func render(_ events: [(Int, Int, Int)]) throws -> SystemImage {
+            let notes = events.map {
+                Note(tick: $0.0, off: $0.1, pitch: $0.2, track: 0, channel: 0, velocity: 100)
+            }
+            let song = try Song(
+                id: UUID(), ppq: 480, tracks: 1, notes: notes, tempos: [0: 500000],
+                meters: [0: Meter(), 1920: Meter(count: 12, unit: 8)],
+                keys: [0: 5, 960: -5, 1920: 2], markers: [], controls: [])
+            let key = SystemKey(
+                id: song.id, first: 0, width: 1600, height: 624, options: ScoreOptions(bars: 2, keySignatures: true))
+            return try Engraver().render(song: song, key: key)
+        }
+        // The bass is silent during the mid-bar change. The treble crosses
+        // the combined key and meter change on a tie.
+        let page = try render([(1680, 2400, 76), (1920, 2880, 48)])
+        let reference = try render([(0, 480, 48), (2880, 3360, 76)])
+        #expect(page.anchors.map(\.tick) == [0, 960, 1920, 4800])
+        for tick in [960.0, 1920.0] {
+            let start = page.cursor(tick - 1) + page.axis.unitsPerTick + page.axis.gap - page.axis.leading
+            let end = page.cursor(tick) - page.axis.leading
+            #expect(end - start > 10)
+            let x0 = Int(ceil((start + 0.2) * page.scale))
+            let x1 = Int(floor(end * page.scale))
+            let clear = (0..<page.key.height).allSatisfy { row in
+                let offset = row * page.key.width
+                let columns = (4 * (offset + x0))..<(4 * (offset + x1))
+                return page.pixels[columns] == reference.pixels[columns]
+            }
+            #expect(clear, "Extra ink in signature at tick \(tick)")
+        }
+    }
+
     @Test func rhythmAndAccidentalsCannotBendTime() throws {
         // Triplets, a very late attack, a chromatic cluster, two meters,
         // a signature change and a long rest on the same sheet.
@@ -90,16 +153,21 @@ struct SystemLayoutTests {
             let page = try Engraver().render(song: song, key: key)
             let origin = page.cursor(0)
             let delta = page.cursor(8) - origin
+            let keyJump = page.cursor(476) - page.cursor(475) - delta / 8
+            let meterJump = page.cursor(1920) - page.cursor(1919) - delta / 8
+            #expect(keyJump > page.axis.gap + 4 * 0.98)
+            #expect(meterJump > page.axis.gap + 1.78)
             let positions = (0...419).map { page.cursor(song.map.tick(Double($0) / 120)) }
             for i in 1..<positions.count {
-                let jump = i == 240 ? page.axis.gap : 0
+                let jump = i == 60 ? keyJump : i == 240 ? meterJump : 0
                 #expect(abs(positions[i] - positions[i - 1] - delta - jump) < 1e-9)
             }
             let attacks = Set(page.heads.map(\.on))
             #expect(notes.allSatisfy { attacks.contains($0.tick) })
             #expect(
                 page.heads.allSatisfy {
-                    abs($0.x - origin - Double($0.on) / 8 * delta - ($0.on >= 1920 ? page.axis.gap : 0)) < 1e-9
+                    let jumps = ($0.on >= 476 ? keyJump : 0) + ($0.on >= 1920 ? meterJump : 0)
+                    return abs($0.x - origin - Double($0.on) / 8 * delta - jumps) < 1e-9
                 })
         }
     }

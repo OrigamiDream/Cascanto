@@ -82,43 +82,124 @@ struct NoteheadMasks: Sendable {
     }
 }
 
-struct Anchor: Sendable {
-    let tick: Int, x: Double
+/// One layout for both staves. A plain measure boundary has no symbols.
+/// The first boundary also includes the space for the brace and clefs.
+private struct ScoreBoundary {
+    typealias Symbol = (code: Int, x: Double, treble: Double, bass: Double)
+    let tick: Int, width: Double
+    let symbols: [Symbol]
+
+    init(tick: Int, previous: Int, fifths: Int, meter: Meter?, headerKeys: Int? = nil) {
+        self.tick = tick
+        var symbols = [Symbol]()
+        let signWidth = 0.98
+        var x = headerKeys != nil ? 6.8 : 0.0
+        func signs(_ k: Int, cancel: Bool) {
+            let offsets = k > 0 ? [4, 1, 5, 2, -1, 3, 0] : [0, 3, -1, 2, -2, 1, -3]
+            for i in 0..<abs(k) {
+                if cancel && fifths.signum() == k.signum() && i < abs(fifths) { continue }
+                let y = -Double(offsets[i]) / 2
+                symbols.append((cancel ? 0xe261 : k > 0 ? 0xe262 : 0xe260, x, y, y + 1))
+                x += signWidth
+            }
+        }
+        if previous != fifths {
+            if headerKeys == nil { x += 1 }
+            signs(previous, cancel: true)
+            signs(fifths, cancel: false)
+        }
+        if let meter {
+            let digitsWide = Double(max(String(meter.count).count, String(meter.unit).count))
+            x += 0.52 + digitsWide * 0.89
+            for (n, y) in [(meter.count, -1.0), (meter.unit, 1.0)] {
+                let digits = String(n).compactMap(\.wholeNumberValue)
+                for (j, d) in digits.enumerated() {
+                    let u = x + (Double(j) - Double(digits.count - 1) / 2) * 1.73
+                    symbols.append((0xe080 + d, u, y, y))
+                }
+            }
+            x += digitsWide * 0.89
+        }
+        // Keep the initial beat aligned across systems, even when the key changes.
+        if let headerKeys { x += 0.55 + Double(headerKeys - abs(fifths)) * signWidth }
+        width = x
+        self.symbols = symbols
+    }
+
+    static func system(_ measures: ArraySlice<Measure>, song: Song, showKeys: Bool) -> [Self] {
+        let maxKeys = showKeys ? song.keys.lazy.map { abs($0.fifths) }.max() ?? 0 : 0
+        var result = [Self]()
+        var previous = 0
+        var meter: Meter?
+        for bar in measures {
+            let fifths = showKeys ? song.key(bar.start) : 0
+            result.append(
+                Self(
+                    tick: bar.start, previous: previous, fifths: fifths, meter: meter == bar.meter ? nil : bar.meter,
+                    headerKeys: result.isEmpty ? maxKeys : nil))
+            meter = bar.meter
+            previous = fifths
+            guard showKeys else { continue }
+            let start = song.keys.boundary { $0.tick > bar.start }
+            for change in song.keys.dropFirst(start).prefix(while: { $0.tick < bar.end })
+            where change.fifths != previous {
+                result.append(Self(tick: change.tick, previous: previous, fifths: change.fifths, meter: nil))
+                previous = change.fifths
+            }
+        }
+        return result
+    }
 }
 
-/// The slope comes from the meter map and paper alone. A barline occupies
-/// paper but no musical time. Its gap is crossed in one step at the downbeat.
-/// Only measure boundaries are stored, regardless of the number of attacks.
+struct Anchor: Sendable {
+    let tick: Int, x: Double, jump: Double
+}
+
+/// Bar lines and printed signature changes occupy paper but no musical time.
+/// Cross each gap in one step, keeping the same slope between all boundaries.
 struct ScoreAxis: Sendable {
     let anchors: [Anchor]
-    let unitsPerTick: Double, gap: Double, leading: Double, trailingBar: Double
+    let unitsPerTick: Double, gap: Double, leading: Double, trailingBar: Double, width: Double
 
-    init(measures: ArraySlice<Measure>, bars: Int, left: Double, right: Double) {
+    fileprivate init(measures: ArraySlice<Measure>, bars: Int, boundaries: [ScoreBoundary], minimumWidth: Double) {
         let first = measures.first!.start
         let last = measures.last!
         let ticks = last.end - last.start
         let span = last.end - first + (bars - measures.count) * ticks
-        let padding = min(5.25, (right - left) * 0.2 / Double(bars))
+        let padding = 5.25
         let inset = padding * 0.56
-        let scale = (right - left - Double(bars) * padding) / Double(span)
+        let gaps = bars + boundaries.count - measures.count
+        let reserved = boundaries.reduce(0.0) { $0 + $1.width } + Double(gaps) * padding
+        // Even an unusually dense sequence of changes must leave room for time to advance.
+        width = max(minimumWidth, reserved + Double(bars) * 8 + 0.5)
+        let scale = (width - 0.5 - reserved) / Double(span)
         unitsPerTick = scale
         gap = padding
         leading = inset
         trailingBar = Double(ticks) * scale + padding
         var starts = [Anchor]()
-        for (index, bar) in measures.enumerated() {
-            let x = left + inset + Double(bar.start - first) * scale + Double(index) * padding
-            starts.append(Anchor(tick: bar.start, x: x))
+        var offset = inset + boundaries[0].width
+        starts.append(Anchor(tick: first, x: offset, jump: 0))
+        for boundary in boundaries.dropFirst() {
+            let jump = padding + boundary.width
+            offset += jump
+            let x = offset + Double(boundary.tick - first) * scale
+            starts.append(Anchor(tick: boundary.tick, x: x, jump: jump))
         }
-        starts.append(Anchor(tick: last.end, x: starts.last!.x + Double(ticks) * scale))
+        starts.append(Anchor(tick: last.end, x: offset + Double(last.end - first) * scale, jump: 0))
         anchors = starts
+    }
+
+    func barline(at tick: Int) -> Double {
+        let anchor = anchors[anchors.boundary { $0.tick >= tick }]
+        return anchor.x - anchor.jump + gap - leading
     }
 
     func x(_ tick: Double) -> Double {
         let end = anchors.boundary { Double($0.tick) > tick }
         if end == 0 { return anchors[0].x }
-        let bar = anchors[end - 1]
-        return end == anchors.count ? bar.x : bar.x + (tick - Double(bar.tick)) * unitsPerTick
+        let anchor = anchors[end - 1]
+        return end == anchors.count ? anchor.x : anchor.x + (tick - Double(anchor.tick)) * unitsPerTick
     }
 }
 
@@ -155,7 +236,7 @@ struct Engraver: ScoreRendering {
     func render(song: Song, key: SystemKey) throws -> SystemImage {
         try Task.checkCancellation()
         guard song.measures.indices.contains(key.first), key.height > 0, key.width > 0, key.options.bars > 0,
-            let canvas = Paper(key, extent: song.extent)
+            let canvas = Paper(key, song: song)
         else { throw CocoaError(.fileReadUnknown) }
         return try canvas.draw(song)
     }
@@ -167,22 +248,30 @@ private final class Paper {
     private let key: SystemKey, ctx: CGContext, font: CTFont
     private let masks: NoteheadMasks
     private let w: Double, h: Double, scale: Double, labelY: Double
+    private let boundaries: [ScoreBoundary], axis: ScoreAxis
+    private var signatureSpaces = [Range<Double>]()
     private var glyphs = [Int: CGPath]()
     private var heads = [InkHead]()
     private var symbols = [CGGlyph](), locations = [CGPoint]()
     private var codes = [Int: CGGlyph]()
-    init?(_ key: SystemKey, extent: ClosedRange<Int>) {
+    init?(_ key: SystemKey, song: Song) {
         self.key = key
+        let extent = song.extent
+        let bars = key.options.bars
+        let measures = song.measures[key.first..<min(key.first + bars, song.measures.count)]
+        boundaries = ScoreBoundary.system(measures, song: song, showKeys: key.options.useKeySignatures)
         // Hold the staff scale fixed across page turns. Leave space for ledger lines,
         // stems and the tempo annotation even for the full 0...127 MIDI range.
         let excess = max(0, 21 - extent.lowerBound, extent.upperBound - 108)
         let vertical = 50.0 + Double(excess) * 0.80
-        let s = min(Double(key.height) / vertical, Double(key.width) / (Double(key.options.bars) * 28.5 + 13))
+        let minimumWidth = max(Double(key.width) * vertical / Double(key.height), Double(bars) * 28.5 + 13)
+        axis = ScoreAxis(measures: measures, bars: bars, boundaries: boundaries, minimumWidth: minimumWidth)
+        let s = Double(key.width) / axis.width
         guard let provider = CGDataProvider(url: Assets.root.appendingPathComponent("Bravura.otf") as CFURL),
             let face = CGFont(provider)
         else { return nil }
         scale = s
-        w = Double(key.width) / s
+        w = axis.width
         h = Double(key.height) / s
         labelY = 1.9
         font = CTFontCreateWithGraphicsFont(face, 4, nil, nil)
@@ -253,6 +342,17 @@ private final class Paper {
         }
     }
     private func tie(_ a: Double, _ b: Double, _ y: Double, _ up: Bool, dense: Bool) {
+        // Ties stay connected across ordinary barlines, but resume on the
+        // far side of a printed signature, as they would at a system break.
+        var start = a
+        let first = signatureSpaces.boundary { $0.upperBound > a }
+        for space in signatureSpaces.dropFirst(first).prefix(while: { $0.lowerBound < b }) {
+            arc(start, space.lowerBound - 0.08, y, up, dense: dense)
+            start = space.upperBound + 0.25
+        }
+        arc(start, b, y, up, dense: dense)
+    }
+    private func arc(_ a: Double, _ b: Double, _ y: Double, _ up: Bool, dense: Bool) {
         guard b > a else { return }
         // Parallel ties in a chromatic stack keep a shallow profile so the
         // arcs cannot open a white channel through the middle of the chord.
@@ -268,34 +368,8 @@ private final class Paper {
         ctx.setLineWidth(max(0.85 / scale, 0.078))
         ctx.drawPath(using: .fillStroke)
     }
-    private func signature(
-        _ fifths: Int, _ previous: Int, _ meter: Meter?, _ start: Double, _ middle: Double, upper: Bool
-    ) -> Double {
-        var x = start
-        func signs(_ k: Int, cancel: Bool) {
-            let offsets = k > 0 ? [4, 1, 5, 2, -1, 3, 0] : [0, 3, -1, 2, -2, 1, -3]
-            for i in 0..<abs(k) {
-                if cancel && fifths.signum() == k.signum() && i < abs(fifths) { continue }
-                let y = middle - Double(offsets[i] - (upper ? 0 : 2)) / 2
-                glyph(cancel ? 0xe261 : k > 0 ? 0xe262 : 0xe260, x, y)
-                x += 0.98
-            }
-        }
-        if previous != fifths { signs(previous, cancel: true) }
-        signs(fifths, cancel: false)
-        if let meter {
-            let width = max(String(meter.count).count, String(meter.unit).count)
-            x += 0.52 + Double(width) * 0.89
-            for (n, y) in [(meter.count, middle - 1), (meter.unit, middle + 1)] {
-                let digits = String(n).compactMap(\.wholeNumberValue)
-                for (j, d) in digits.enumerated() {
-                    glyph(0xe080 + d, x + (Double(j) - Double(digits.count - 1) / 2) * 1.73, y)
-                }
-            }
-            x += Double(width) * 0.89
-        }
-        return x + 0.55
-    }
+
+    private func point(_ tick: Int) -> Double { axis.x(Double(tick)) }
 
     func draw(_ song: Song) throws -> SystemImage {
         let options = key.options
@@ -322,16 +396,16 @@ private final class Paper {
             for j in -2...2 { line(left, mid + Double(j), right, mid + Double(j)) }
             glyph(mid == upper ? 0xe050 : 0xe062, left + 2.1, mid + (mid == upper ? 1 : -1))
         }
-        var oldKey = 0
-        // Reserve the header once. Even enabling a key signature cannot
-        // push a beat to the right partway through the system.
-        let keyWidth = options.useKeySignatures ? Double(song.keys.map { abs($0.fifths) }.max() ?? 0) * 0.98 : 0
-        let header = 9.65 + keyWidth
-        let axis = ScoreAxis(measures: song.measures[first..<last], bars: options.bars, left: header, right: right)
-        func point(_ tick: Int) -> Double { axis.x(Double(tick)) }
-        var x = header
+        for (boundary, anchor) in zip(boundaries, axis.anchors) where !boundary.symbols.isEmpty {
+            let end = anchor.x - axis.leading
+            let start = end - boundary.width
+            if anchor.jump > 0 { signatureSpaces.append(start..<end) }
+            for symbol in boundary.symbols {
+                glyph(symbol.code, start + symbol.x, upper + symbol.treble)
+                glyph(symbol.code, start + symbol.x, lower + symbol.bass)
+            }
+        }
         if options.annotate { text("Piano 1", left, top - 2, 1.32) }
-        var previousMeter: Meter?
         var tempoX = -Double.infinity
         var lastBPM = 0
         var pedals: [(x: Double, down: Bool)] = []
@@ -348,37 +422,12 @@ private final class Paper {
         for i in first..<last {
             try Task.checkCancellation()
             let m = song.measures[i]
-            let fifths = options.useKeySignatures ? song.key(m.start) : 0
-            if i == first || fifths != oldKey || previousMeter != m.meter {
-                let drawKey = i == first || fifths != oldKey
-                let meter = previousMeter == m.meter ? nil : m.meter
-                for mid in [lower, upper] {
-                    let start = i == first ? left + 4.3 : x + 0.4
-                    _ = signature(drawKey ? fifths : 0, drawKey ? oldKey : 0, meter, start, mid, upper: mid == upper)
-                }
-            }
-            oldKey = fifths
-            previousMeter = m.meter
-            let end = point(m.end) - axis.leading + (i == last - 1 ? axis.gap : 0)
+            let end = axis.barline(at: m.end)
             let a = notation.staff(i, upper: true)
             let b = notation.staff(i, upper: false)
             try Task.checkCancellation()
             let topLine = plan(a, upper: true, measure: m, ppq: song.ppq)
             let bottomLine = plan(b, upper: false, measure: m, ppq: song.ppq)
-            if options.useKeySignatures {
-                let firstChange = song.keys.boundary { $0.tick > m.start }
-                for change in song.keys.dropFirst(firstChange).prefix(while: { $0.tick < m.end })
-                where change.fifths != oldKey {
-                    let count =
-                        change.fifths.signum() == oldKey.signum()
-                        ? max(abs(oldKey), abs(change.fifths)) : abs(oldKey) + abs(change.fifths)
-                    let start = point(change.tick) - Double(count) * 0.98 - 0.85
-                    for mid in [upper, lower] {
-                        _ = signature(change.fifths, oldKey, nil, start, mid, upper: mid == upper)
-                    }
-                    oldKey = change.fifths
-                }
-            }
             if options.annotate {
                 let ts = song.map.values
                 var t = ts.boundary { $0.tick > m.start }
@@ -414,13 +463,13 @@ private final class Paper {
                     pedals.append((u, pedalChannels != 0))
                 }
             }
-            drawStaff(a, plan: topLine, upper: true, mid: upper, measure: m, x: x, end: end, point: point)
-            drawStaff(b, plan: bottomLine, upper: false, mid: lower, measure: m, x: x, end: end, point: point)
+            drawStaff(a, plan: topLine, upper: true, mid: upper, measure: m)
+            drawStaff(b, plan: bottomLine, upper: false, mid: lower, measure: m)
             line(end, top, end, bottom, i == song.measures.count - 1 ? 0.36 : 0.105)
             if i == song.measures.count - 1 { line(end - 0.54, top, end - 0.54, bottom) }
-            x = end
         }
         let finalTick = song.measures[last - 1].end
+        var x = axis.barline(at: finalTick)
         // Only ties that actually leave the system end at its right edge.
         for (target, origin) in pendingTies where target.tick == finalTick {
             tie(origin.x, x - 0.08, origin.y, origin.below, dense: origin.dense)
@@ -486,9 +535,10 @@ private final class Paper {
                         }
                     let span = pair ? beat * 2 : beat
                     let group = (first.tick - measure.start) / span
+                    let boundary = axis.anchors[axis.anchors.boundary { $0.tick > first.tick }].tick
                     while j < indices.count {
                         let c = staff[indices[j]]
-                        guard c.rhythm.beams > 0, staff[indices[j - 1]].end == c.tick,
+                        guard c.tick < boundary, c.rhythm.beams > 0, staff[indices[j - 1]].end == c.tick,
                             (c.tick - measure.start) / span == group,
                             first.rhythm.tuplet == c.rhythm.tuplet,
                             first.rhythm.tuplet == 0 || j - i < first.rhythm.tuplet
@@ -543,10 +593,7 @@ private final class Paper {
             return up ? high - length : low + length
         }
     }
-    private func drawStaff(
-        _ staff: [Chord], plan: StaffPlan, upper: Bool, mid: Double, measure: Measure,
-        x: Double, end: Double, point: (Int) -> Double
-    ) {
+    private func drawStaff(_ staff: [Chord], plan: StaffPlan, upper: Bool, mid: Double, measure: Measure) {
         var stems = [Int: Stem](minimumCapacity: staff.count)
         let center = upper ? 34 : 22
         for (index, chord) in staff.enumerated() {
@@ -555,7 +602,9 @@ private final class Paper {
             let u = point(chord.heads.lazy.map(\.on).min() ?? chord.tick)
             let r = chord.rhythm
             if chord.rest {
-                let z = chord.wholeRest ? (x + end) / 2 : u
+                // The geometric center can fall inside a mid-measure key change.
+                let midpoint = Double(measure.start + measure.end) / 2
+                let z = chord.wholeRest ? axis.x(midpoint) + axis.gap / 2 - axis.leading : u
                 glyph(0xe4e3 + r.denominator.trailingZeroBitCount, z, mid - (r.denominator == 1 ? 1 : 0))
                 dots(r.dots, z + 0.82, mid - 0.5)
                 continue
@@ -565,9 +614,10 @@ private final class Paper {
             let up = plan.up[index]
             let side = up ? 1.0 : -1.0
             var ledger = SIMD2<Int>(repeating: 0)
-            // Taper both arms of a pyramid toward the same apex. At a
-            // page boundary compress only the signs, never the onset.
-            let available = max(0, u - 1.90) / Double(max(1, chord.columns - 1))
+            // Compress accidental columns at the edge of a signature or page, never the onset.
+            let limit = signatureSpaces.boundary { $0.upperBound > u }
+            let left = limit == 0 ? 0 : signatureSpaces[limit - 1].upperBound
+            let available = max(0, u - left - 1.90) / Double(max(1, chord.columns - 1))
             let columnStep = min(chord.accidentalFan ? 1.48 : 1.01, available)
             for i in chord.heads.indices {
                 let head = chord.heads[up ? i : chord.heads.count - i - 1]
@@ -602,7 +652,7 @@ private final class Paper {
                         if let origin = pendingTies.removeValue(forKey: target) {
                             tie(origin.x, z - edge, origin.y, origin.below, dense: origin.dense)
                         } else if chord.tick == measure.start {
-                            tie(x - 0.18, z - edge, offset, below, dense: dense)
+                            tie(point(measure.start) - axis.leading - 0.18, z - edge, offset, below, dense: dense)
                         }
                     }
                     if head.outgoing {

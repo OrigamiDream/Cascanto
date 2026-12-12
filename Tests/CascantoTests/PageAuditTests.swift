@@ -64,13 +64,13 @@ struct PageAuditTests {
             let first = Double(startTick)
             let last = Double(barEndTick)
             let origin = image.cursor(first)
-            let gap = image.axis.gap
-            barlineGapPixels = gap * image.scale
-            let boundaries = image.anchors.dropFirst().dropLast().map { Double($0.tick) }
-            let velocity = (image.cursor(last) - origin - gap * Double(boundaries.count)) / (last - first)
+            barlineGapPixels = image.axis.gap * image.scale
+            let boundaries = image.anchors.dropFirst().dropLast()
+            let gaps = boundaries.reduce(0.0) { $0 + $1.jump }
+            let velocity = (image.cursor(last) - origin - gaps) / (last - first)
             func expectedX(_ tick: Double) -> Double {
-                let crossed = boundaries.prefix(while: { $0 <= tick }).count
-                return origin + (tick - first) * velocity + Double(crossed) * gap
+                let crossed = boundaries.prefix(while: { Double($0.tick) <= tick }).reduce(0.0) { $0 + $1.jump }
+                return origin + (tick - first) * velocity + crossed
             }
             for tick in stride(from: first, through: last, by: 0.5) {
                 maxCursorErrorPixels = max(
