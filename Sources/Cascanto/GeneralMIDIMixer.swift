@@ -118,3 +118,75 @@ final class GeneralMIDIMixer: PCMRenderer {
         frame += count
     }
 }
+
+/// Resolve programs at the original attack time, including notes held through
+/// a seek. Cascanto mixes the voices so a busy channel cannot steal another's
+/// notes, and a program change never changes the sound of a held note.
+final class SoundFontEnsemble {
+    private typealias Patch = SoundFontProgram.ID
+    private let file: URL
+    private let format: AVAudioFormat
+    private let patches: Set<Patch>
+    private var changes = Array(repeating: [(time: Double, patch: Patch)](), count: 16)
+    private var samplers = [(patch: Patch, samples: PianoSamples)]()
+
+    init(file: URL, song: Song, format: AVAudioFormat, overrides: [Int: SoundFontProgram.ID]) throws {
+        self.format = format
+        self.file = try SoundFont3.playableFile(file)
+        patches = Set(try SoundFontLibrary.programs(in: self.file).map(\.id))
+        let available = patches
+        var systemPatches: Set<Patch>?
+        func resolve(_ id: Patch, channel: Int) throws -> Patch {
+            if id.percussion == (channel == 9), available.contains(id) { return id }
+            // SoundFonts expose variations as an LSB. GS files often send that
+            // same bank number in CC0, and channel 10 defaults to the drum bank.
+            let base = Patch.standard(channel: channel, program: id.program)
+            var variation = base
+            variation.lsb = id.lsb == 0 && id.msb < 120 ? id.msb : id.lsb
+            if available.contains(variation) { return variation }
+            if available.contains(base) { return base }
+            let system = try systemPatches ?? Set(SoundFontLibrary.programs(in: PianoBank.system.url).map(\.id))
+            systemPatches = system
+            if system.contains(variation) { return variation }
+            return system.contains(base) ? base : .standard(channel: channel)
+        }
+
+        var pending = (0..<16).map { Patch.standard(channel: $0) }
+        for ch in song.midiChannels {
+            changes[ch].append((0, try resolve(overrides[ch] ?? pending[ch], channel: ch)))
+        }
+        for event in song.controls {
+            let ch = Int(event.status & 15)
+            guard overrides[ch] == nil, !changes[ch].isEmpty else { continue }
+            // Bank Select takes effect only with the next Program Change.
+            switch (event.status >> 4, event.a) {
+            case (11, 0): pending[ch].msb = event.b
+            case (11, 32): pending[ch].lsb = event.b
+            case (12, _):
+                pending[ch].program = event.a
+                let patch = try resolve(pending[ch], channel: ch)
+                changes[ch].append((song.map.seconds(event.tick), patch))
+            default: break
+            }
+        }
+    }
+
+    func samples(for strike: PianoPerformance.Strike) throws -> PianoSamples {
+        let timeline = changes[strike.channel]
+        let index = timeline.boundary { $0.time > strike.start } - 1
+        let patch = timeline[index].patch
+        if let cached = samplers.firstIndex(where: { $0.patch == patch }) {
+            let entry = samplers.remove(at: cached)
+            samplers.append(entry)
+            return entry.samples
+        }
+        // Keep at most one full ensemble of samplers. Playing voices retain
+        // their own PCM even when a new instrument evicts an older one.
+        if samplers.count == 16 { samplers.removeFirst() }
+        let samples = try PianoSamples(format: format)
+        try samples.load(file: patches.contains(patch) ? file : PianoBank.system.url, patch: patch)
+        samplers.append((patch, samples))
+        for entry in samplers { entry.samples.shareCache(among: samplers.count) }
+        return samples
+    }
+}

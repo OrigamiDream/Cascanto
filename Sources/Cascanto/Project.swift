@@ -109,7 +109,15 @@ struct Settings: Codable, Equatable, Sendable {
         set { instrumentMode = newValue }
     }
     func usesGeneralMIDI(for song: Song?) -> Bool {
-        instruments == .generalMIDI || (instruments == .automatic && song?.usesEnsemble == true)
+        if instruments != .automatic { return instruments == .generalMIDI }
+        guard let song else { return false }
+        return song.usesEnsemble || song.midiChannels.contains { overrides?[$0] != nil }
+    }
+    // Missing in older projects. An empty selection follows the file's MIDI program changes.
+    private var overrides: [Int: SoundFontProgram.ID]?
+    var channelPrograms: [Int: SoundFontProgram.ID] {
+        get { overrides ?? [:] }
+        set { overrides = newValue.isEmpty ? nil : newValue }
     }
     // Synthesized Codable decodes the absent identifier in 1.0 projects as
     // nil. Those documents keep the system bank or their existing file URL.
@@ -118,6 +126,7 @@ struct Settings: Codable, Equatable, Sendable {
         didSet {
             builtInBank = nil
             preset = 0
+            overrides = nil
         }
     }
     var preset = 0
@@ -132,13 +141,17 @@ struct Settings: Codable, Equatable, Sendable {
             return .file(resolvedSoundFont.standardizedFileURL)
         }
         set {
+            guard newValue != bankChoice else { return }
             switch newValue {
             case .builtIn(let bank): selectBank(bank)
-            case .file(let url):
-                soundFont = url
-                instruments = .single
+            case .file(let url): soundFont = url
             }
         }
+    }
+
+    // Automatic keeps the bundled piano for solo pieces and uses the system bank for ensembles.
+    func playbackBank(for song: Song?) -> BankChoice {
+        usesGeneralMIDI(for: song) && soundFont == nil ? .builtIn(.system) : bankChoice
     }
 
     mutating func selectBank(_ bank: PianoBank) {
@@ -166,7 +179,11 @@ struct Settings: Codable, Equatable, Sendable {
             [look.fill, look.edge, look.flare, look.background, highlight, cursor].allSatisfy(\.valid),
             (0...4).contains(look.edgeWidth), (0.1...1.5).contains(look.trailLength),
             (0.10...0.45).contains(look.keyHeight),
-            soundFont?.isFileURL != false
+            soundFont?.isFileURL != false,
+            channelPrograms.allSatisfy({ channel, id in
+                soundFont != nil && (0..<16).contains(channel) && (channel == 9) == id.percussion
+                    && id.msb < 128 && id.lsb < 128 && id.program < 128
+            })
         else { throw CocoaError(.fileReadCorruptFile) }
     }
 }

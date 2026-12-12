@@ -132,21 +132,24 @@ final class PianoMixer {
         let start: Int, release: Int, stop: Int
         let gain: Float
         let tail: [Float]
-        let loop: Bool
+        let loop, damp: Bool
         var phase: Double
     }
-    private let bank: PianoSamples
+    private let samples: (PianoPerformance.Strike) throws -> PianoSamples
     private let performance: PianoPerformance
     private let position, rate, slope, velocity: Double
-    private let release, shortRelease: [Float]
+    private let release, shortRelease, drumRelease: [Float]
     private var voices = [Voice]()
     private var next: Int
     private var frame = 0
     private var states = [Int](repeating: 0, count: 16)
     private(set) var attacks = 0
 
-    init(bank: PianoSamples, performance: PianoPerformance, position: Double, rate: Double, settings: Settings) throws {
-        self.bank = bank
+    init(
+        performance: PianoPerformance, position: Double, rate: Double, settings: Settings,
+        samples: @escaping (PianoPerformance.Strike) throws -> PianoSamples
+    ) throws {
+        self.samples = samples
         self.performance = performance
         self.position = position
         self.rate = rate
@@ -162,6 +165,8 @@ final class PianoMixer {
         }
         release = envelope(0.58, decay: 10.45)
         shortRelease = envelope(0.135, decay: 36)
+        // Short MIDI gates should still let drum and cymbal samples ring out.
+        drumRelease = envelope(1.5, decay: 0)
         next = performance.strikes.boundary { $0.start >= position }
         for i in states.indices {
             states[i] = max(0, performance.channels[i].boundary { $0.time > position } - 1)
@@ -175,7 +180,9 @@ final class PianoMixer {
         let force = min(127, max(1, Int(Double(strike.velocity) * velocity)))
         let layer = strike.layered ? min(127, max(8, ((force + 8) / 16) * 16)) : force
         let gain = Float(force) / Float(layer)
-        let tail = force <= 32 && off - start < Int(rate * 0.1) ? shortRelease : release
+        let bank = try samples(strike)
+        let shortTap = force <= 32 && off - start < Int(rate * 0.1)
+        let tail = bank.isPercussion ? drumRelease : (shortTap ? shortRelease : release)
         let channel = performance.channels[strike.channel]
         let bent = performance.bends[strike.channel]
         let length = Double(off - start + tail.count) * (bent ? 1.14 : 1)
@@ -195,7 +202,7 @@ final class PianoMixer {
         voices.append(
             Voice(
                 sample: sample, channel: strike.channel, start: start, release: off, stop: off + tail.count,
-                gain: gain * gain, tail: tail, loop: span > count, phase: phase))
+                gain: gain * gain, tail: tail, loop: span > count, damp: bank.isPiano, phase: phase))
         attacks += 1
     }
 
@@ -316,8 +323,11 @@ final class PianoMixer {
                         let prior = old + (SIMD2(left[after], right[after]) - old) * f
                         value = prior + (value - prior) * (Float(offset) / Float(crossfade))
                     }
-                    value *= Float(damping)
-                    damping *= decay
+                    // Sustained winds and strings can hold a note for many bars.
+                    if voice.damp {
+                        value *= Float(damping)
+                        damping *= decay
+                    }
                 }
                 let amplitude: Float = tailOffset < 0 ? 1 : voice.tail[tailOffset + i]
                 l[i] += value.x * gl * amplitude

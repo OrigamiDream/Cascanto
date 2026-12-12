@@ -40,11 +40,15 @@ final class PianoSamples {
     private let sampler = AVAudioUnitSampler()
     private let output: AVAudioPCMBuffer
     private var file: URL?
-    private var program = -1
+    private var patch: SoundFontProgram.ID?
+    var isPercussion: Bool { patch?.percussion == true }
+    var isPiano: Bool { !isPercussion && (patch?.program ?? 0) < 8 }
     private var slots = [Slot](repeating: Slot(), count: 128 * 128)
     private var oldest = -1, newest = -1
     private var storedFrames = 0
     private static let frameBudget = 128 * 1024 * 1024 / (2 * MemoryLayout<Float>.stride)
+
+    private var frameLimit = PianoSamples.frameBudget
 
     init(format: AVAudioFormat) throws {
         guard format.channelCount == 2, format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
@@ -67,8 +71,12 @@ final class PianoSamples {
     deinit { Self.samplerLifecycle.withLock { _ in engine.stop() } }
 
     func load(file: URL, program: Int) throws {
-        guard file != self.file || program != self.program else { return }
         guard (0...127).contains(program) else { throw CocoaError(.fileReadCorruptFile) }
+        try load(file: file, patch: .standard(channel: 0, program: UInt8(program)))
+    }
+
+    func load(file: URL, patch: SoundFontProgram.ID) throws {
+        guard file != self.file || patch != self.patch else { return }
         guard FileManager.default.isReadableFile(atPath: file.path) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
         }
@@ -84,13 +92,12 @@ final class PianoSamples {
                 newest = -1
             }
             try sampler.loadSoundBankInstrument(
-                at: playable, program: UInt8(program),
-                bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
+                at: playable, program: patch.program, bankMSB: patch.msb, bankLSB: patch.lsb)
             engine.prepare()
             try engine.start()
         }
         self.file = file
-        self.program = program
+        self.patch = patch
     }
 
     func sample(pitch: Int, velocity: Int, frames: Int) throws -> KeySample {
@@ -116,13 +123,22 @@ final class PianoSamples {
         slots[index].sample = pcm
         append(index)
         storedFrames += pcm.left.count
-        while storedFrames > Self.frameBudget && oldest != -1 {
+        trim()
+        return pcm
+    }
+
+    func shareCache(among count: Int) {
+        frameLimit = Self.frameBudget / count
+        trim()
+    }
+
+    private func trim() {
+        while storedFrames > frameLimit && oldest != -1 {
             let victim = oldest
             unlink(victim)
             storedFrames -= slots[victim].sample!.left.count
             slots[victim].sample = nil
         }
-        return pcm
     }
 
     private func unlink(_ index: Int) {
@@ -146,6 +162,13 @@ final class PianoSamples {
             return result
         }
         if let result = try capture(key, as: key, frames: frames) { return result }
+
+        // Adjacent drum keys are different instruments. Never transpose one
+        // into an unmapped note of another.
+        if isPercussion {
+            let silence = [Float](repeating: 0, count: frames)
+            return KeySample(left: silence, right: silence)
+        }
 
         // Some banks omit the ends of the MIDI range or the softest layer.
         // Prefer the closest real key, trying a louder layer before moving on.

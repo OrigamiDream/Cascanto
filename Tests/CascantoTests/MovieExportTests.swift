@@ -179,7 +179,11 @@ struct MovieExportTests {
         let song = try phrase()
         let video = MovieSettings(width: 640, height: 360, fps: 30)
         var settings = Settings()
-        if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] {
+        if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_GM_SOUNDFONT"] {
+            settings.instruments = .generalMIDI
+            settings.bankChoice = .file(URL(fileURLWithPath: path))
+            settings.channelPrograms[0] = .standard(channel: 0, program: 40)
+        } else if let path = ProcessInfo.processInfo.environment["CASCANTO_TEST_SOUNDFONT"] {
             settings.bankChoice = .file(URL(fileURLWithPath: path))
         }
         let movie = MovieExport(song: song, settings: settings, video: video)

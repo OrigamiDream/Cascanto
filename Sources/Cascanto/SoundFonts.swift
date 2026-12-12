@@ -3,6 +3,21 @@ import AudioToolbox
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct SoundFontProgram: Identifiable, Sendable {
+    struct ID: Hashable, Codable, Sendable {
+        var msb, lsb, program: UInt8
+        var percussion: Bool { msb == kAUSampler_DefaultPercussionBankMSB }
+
+        static func standard(channel: Int, program: UInt8 = 0) -> Self {
+            let bank = channel == 9 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB
+            return Self(msb: UInt8(bank), lsb: 0, program: program)
+        }
+    }
+
+    let id: ID
+    let name: String
+}
+
 /// Serialize imports so two projects can never choose the same destination for different banks.
 actor SoundFontLibrary {
     static let defaultDirectory = URL.applicationSupportDirectory.appending(
@@ -24,11 +39,30 @@ actor SoundFontLibrary {
         url.isFileURL && extensions.contains(url.pathExtension.lowercased())
     }
 
-    static func validate(_ file: URL) throws {
+    static func programs(in file: URL) throws -> [SoundFontProgram] {
         var info: Unmanaged<CFArray>?
         let status = CopyInstrumentInfoFromSoundBank(file as CFURL, &info)
-        guard let instruments = info?.takeRetainedValue(), status == noErr, CFArrayGetCount(instruments) > 0 else {
+        guard let instruments = info?.takeRetainedValue() as? [[String: Any]], status == noErr else {
             throw CocoaError(.fileReadCorruptFile)
+        }
+        var seen = Set<SoundFontProgram.ID>()
+        let programs = instruments.compactMap { entry -> SoundFontProgram? in
+            guard let msb = entry[kInstrumentInfoKey_MSB] as? UInt8,
+                let lsb = entry[kInstrumentInfoKey_LSB] as? UInt8,
+                let program = entry[kInstrumentInfoKey_Program] as? UInt8,
+                msb < 128, lsb < 128, program < 128
+            else { return nil }
+            let id = SoundFontProgram.ID(msb: msb, lsb: lsb, program: program)
+            guard seen.insert(id).inserted else { return nil }
+            return SoundFontProgram(id: id, name: entry[kInstrumentInfoKey_Name] as? String ?? "Program \(program)")
+        }
+        guard !programs.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        return programs
+    }
+
+    func availablePrograms(_ url: URL) throws -> [SoundFontProgram] {
+        try Self.programs(in: SoundFont3.playableFile(url)).sorted {
+            ($0.id.msb, $0.id.lsb, $0.id.program) < ($1.id.msb, $1.id.lsb, $1.id.program)
         }
     }
 
@@ -39,7 +73,7 @@ actor SoundFontLibrary {
         guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        try Self.validate(SoundFont3.playableFile(source))
+        _ = try Self.programs(in: SoundFont3.playableFile(source))
 
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -155,6 +189,95 @@ struct SoundFontPreferences: View {
             }
             errors = failures
             adding = false
+        }
+    }
+}
+
+/// MIDI programs belong to channels, which can be shared by several tracks or staves.
+struct ChannelInstruments: View {
+    let file: URL
+    let channels: [Int]
+    @Binding var settings: Settings
+    @State private var expanded = false
+    @State private var programs: [SoundFontProgram]?
+    @State private var failure: String?
+
+    var body: some View {
+        DisclosureGroup("Channel instruments", isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let programs {
+                        ForEach(channels, id: \.self) { channel in
+                            channelMenu(channel, programs: programs)
+                        }
+                        if !settings.channelPrograms.isEmpty {
+                            Button("Follow song on all channels") { settings.channelPrograms = [:] }
+                        }
+                        Text("Selections apply across this project. Missing instruments use the system bank.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if let failure {
+                        Text(failure).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView("Reading instruments…")
+                    }
+                }
+                .task(id: file) {
+                    programs = nil
+                    failure = nil
+                    do {
+                        let choices = try await Preferences.shared.soundFontLibrary.availablePrograms(file)
+                        if !Task.isCancelled { programs = choices }
+                    } catch {
+                        if !Task.isCancelled { failure = "Unable to read \(file.lastPathComponent)." }
+                    }
+                }
+            }
+        }
+    }
+
+    private static let families = [
+        "Piano", "Chromatic percussion", "Organ", "Guitar", "Bass", "Strings", "Ensemble", "Brass",
+        "Reed", "Pipe", "Synth lead", "Synth pad", "Synth effects", "Ethnic", "Percussive", "Sound effects",
+    ]
+
+    @ViewBuilder private func channelMenu(_ channel: Int, programs: [SoundFontProgram]) -> some View {
+        let choices = programs.filter { $0.id.percussion == (channel == 9) }
+        let selection = settings.channelPrograms[channel]
+        let name = choices.first { $0.id == selection }?.name
+        LabeledContent(channel == 9 ? "10 · Drums" : "Channel \(channel + 1)") {
+            if choices.isEmpty {
+                Text("System bank").foregroundStyle(.secondary)
+            } else {
+                Menu(name ?? "Follow song") {
+                    Button("Follow song") { settings.channelPrograms[channel] = nil }
+                    Divider()
+                    if choices.count <= 24 || channel == 9 {
+                        options(choices, channel: channel)
+                    } else {
+                        let groups = Dictionary(grouping: choices) { Int($0.id.program) / 8 }
+                        ForEach(groups.keys.sorted(), id: \.self) { index in
+                            Menu(Self.families[index]) { options(groups[index] ?? [], channel: channel) }
+                        }
+                    }
+                }
+                .lineLimit(1)
+            }
+        }
+    }
+
+    private func options(_ choices: [SoundFontProgram], channel: Int) -> some View {
+        ForEach(choices) { program in
+            let id = program.id
+            let label = "\(id.program)  \(program.name)" + (id.lsb == 0 ? "" : " · Bank \(id.lsb)")
+            Button {
+                settings.channelPrograms[channel] = id
+            } label: {
+                if settings.channelPrograms[channel] == id {
+                    Label(label, systemImage: "checkmark")
+                } else {
+                    Text(label)
+                }
+            }
         }
     }
 }

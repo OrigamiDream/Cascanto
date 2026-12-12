@@ -128,15 +128,25 @@ final class PerformanceAudio {
     func stop() { mixer = nil }
 
     func prepare(_ song: Song, at position: Double, settings: Settings) throws {
-        if settings.usesGeneralMIDI(for: song) {
+        let ensemble = settings.usesGeneralMIDI(for: song)
+        if ensemble && settings.soundFont == nil {
             mixer = try GeneralMIDIMixer(song: song, position: position, format: current.format, settings: settings)
         } else {
-            let bank = try samples ?? PianoSamples(format: current.format)
-            samples = bank
-            try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
+            let source: (PianoPerformance.Strike) throws -> PianoSamples
+            if ensemble, let file = settings.soundFont {
+                samples = nil
+                let instruments = try SoundFontEnsemble(
+                    file: file, song: song, format: current.format, overrides: settings.channelPrograms)
+                source = instruments.samples(for:)
+            } else {
+                let bank = try samples ?? PianoSamples(format: current.format)
+                samples = bank
+                try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
+                source = { _ in bank }
+            }
             mixer = try PianoMixer(
-                bank: bank, performance: song.audio, position: position, rate: current.format.sampleRate,
-                settings: settings)
+                performance: song.audio, position: position, rate: current.format.sampleRate,
+                settings: settings, samples: source)
         }
         ceiling = try render(current)
         gain = ceiling

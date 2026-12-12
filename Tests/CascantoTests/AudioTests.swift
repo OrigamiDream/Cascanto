@@ -540,3 +540,131 @@ extension AudioTests {
         #expect(fixed.max()! > 0.001, "Program 7 must not become CC7 volume zero on piano playback")
     }
 }
+
+extension AudioTests {
+    /// The fixture's programs are tuned an octave apart. Playing the same MIDI note on
+    /// three channels must produce all three frequencies in the same rendered block.
+    @Test func ensembleBankFollowsProgramChangesDrumsAndChannelOverrides() async throws {
+        let bank = try #require(Bundle.module.url(forResource: "Loop", withExtension: "sf3"))
+        let out = try OfflinePiano()
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 3,
+            notes: [
+                Note(tick: 0, off: 600, pitch: 60, track: 0, channel: 0, velocity: 90),
+                Note(tick: 0, off: 600, pitch: 60, track: 1, channel: 1, velocity: 90),
+                Note(tick: 0, off: 600, pitch: 60, track: 2, channel: 9, velocity: 90),
+                Note(tick: 1400, off: 2000, pitch: 60, track: 0, channel: 0, velocity: 90),
+                Note(tick: 2800, off: 3600, pitch: 60, track: 0, channel: 0, velocity: 90),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [],
+            controls: [
+                Change(tick: 0, status: 0xc0, a: 40, b: 0),
+                Change(tick: 1250, status: 0xc0, a: 73, b: 0),  // missing flute
+                Change(tick: 2700, status: 0xb0, a: 32, b: 8),
+                Change(tick: 2700, status: 0xc0, a: 40, b: 0),
+                Change(tick: 3000, status: 0xc0, a: 0, b: 0),  // doesn't retune the held key
+            ])
+        func amplitude(_ hz: Double, _ samples: [Float]) -> Double {
+            var real = 0.0
+            var imaginary = 0.0
+            let step = 2 * Double.pi * hz / out.format.sampleRate
+            for (i, sample) in samples.enumerated() {
+                real += Double(sample) * cos(step * Double(i))
+                imaginary += Double(sample) * sin(step * Double(i))
+            }
+            return hypot(real, imaginary) / Double(samples.count)
+        }
+        var settings = Settings()
+        settings.bankChoice = .file(bank)
+        #expect(settings.usesGeneralMIDI(for: song))
+        let chord = try await out.render(song, settings: settings, signed: true)
+        for hz in [400.0, 800.0, 1600.0] {
+            #expect(amplitude(hz, chord) > 0.01, "Missing \(hz) Hz")
+        }
+        let flute = try await out.render(song, at: 1.4, settings: settings, signed: true)
+        var fallback = Settings()
+        fallback.selectBank(.system)
+        fallback.instruments = .single
+        fallback.preset = 73
+        let system = try await out.render(song, at: 1.4, settings: fallback, signed: true)
+        #expect(flute.map(abs).max()! > 0.01)
+        #expect(zip(flute, system).allSatisfy { abs($0 - $1) < 0.0001 })
+        let held = try await out.render(song, at: 3.2, settings: settings, signed: true)
+        #expect(amplitude(200, held) > 0.01)
+        settings.instruments = .generalMIDI
+        settings.channelPrograms[0] = .standard(channel: 0)
+        let overridden = try await out.render(song, at: 3.2, settings: settings, signed: true)
+        #expect(amplitude(400, overridden) > 0.01)
+        #expect(amplitude(200, overridden) < 0.001)
+        settings.instruments = .single
+        let single = try await out.render(song, settings: settings, signed: true)
+        #expect(amplitude(400, single) > 0.01)
+        #expect(amplitude(800, single) < 0.001)
+    }
+
+    @Test func bankSelectWaitsForProgramChangeAndPreservesLongSustains() async throws {
+        let bank = try #require(Bundle.module.url(forResource: "Loop", withExtension: "sf3"))
+        var settings = Settings()
+        settings.bankChoice = .file(bank)
+        let out = try OfflinePiano()
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [
+                Note(tick: 100, off: 600, pitch: 60, track: 0, channel: 0, velocity: 100),
+                Note(tick: 1000, off: 26000, pitch: 60, track: 0, channel: 0, velocity: 100),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [],
+            controls: [
+                Change(tick: 0, status: 0xc0, a: 40, b: 0),
+                Change(tick: 50, status: 0xb0, a: 0, b: 8),
+                Change(tick: 1000, status: 0xc0, a: 40, b: 0),
+            ])
+        for (time, hz) in [(0.1, 800), (1.0, 200), (24.0, 200)] {
+            let audio = try await out.render(song, at: time, settings: settings, seconds: 0.25, signed: true)
+            let cycles = zip(audio, audio.dropFirst()).filter { $0.0 <= 0 && $0.1 > 0 }.count
+            #expect(abs(cycles - hz / 4) <= 2)
+            #expect(audio.map(abs).max()! > 0.01)
+        }
+    }
+
+    @Test func unavailableEnsembleBankDoesNotSilentlyPlaySystemSounds() async throws {
+        var settings = Settings()
+        settings.instruments = .generalMIDI
+        settings.bankChoice = .file(URL.temporaryDirectory.appending(component: "\(UUID()).sf3"))
+        let out = try OfflinePiano()
+        await #expect(throws: (any Error).self) { try await out.render(song(), settings: settings) }
+        #expect(!out.piano.engine.isRunning)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_TEST_GM_SOUNDFONT"] != nil))
+    func customGeneralMIDIBankPlaysDistinctMelodiesAndDrums() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_GM_SOUNDFONT"])
+        let url = URL(fileURLWithPath: path)
+        let programs = try await Preferences.shared.soundFontLibrary.availablePrograms(url)
+        let kits = programs.filter(\.id.percussion).count
+        print("General MIDI bank \(url.lastPathComponent) has \(programs.count) presets including \(kits) kits")
+        let out = try OfflinePiano()
+        var custom = Settings()
+        custom.bankChoice = .file(url)
+        var prior = [[Float]]()
+        for (channel, program) in [(0, 0), (1, 40), (2, 73), (9, 0)] {
+            let patch = SoundFontProgram.ID.standard(channel: channel, program: UInt8(program))
+            try #require(programs.contains { $0.id == patch })
+            let ch = UInt8(channel)
+            let score = try Song(
+                id: UUID(), ppq: 500, tracks: 1,
+                notes: [Note(tick: 1000, off: 2000, pitch: 60, track: 0, channel: ch, velocity: 100)],
+                tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [],
+                controls: [Change(tick: 0, status: 0xc0 | ch, a: UInt8(program), b: 0)])
+            custom.instruments = channel == 0 ? .generalMIDI : .automatic
+            let audio = try await out.render(score, at: 0.95, settings: custom, signed: true)
+            var system = Settings()
+            system.instruments = .generalMIDI
+            let reference = try await out.render(score, at: 0.95, settings: system, signed: true)
+            #expect(audio.map(abs).max()! > 0.001)
+            for other in prior + [reference] {
+                let difference = zip(audio, other).reduce(Float(0)) { $0 + abs($1.0 - $1.1) }
+                #expect(difference / Float(audio.count) > 0.001)
+            }
+            prior.append(audio)
+        }
+    }
+}
