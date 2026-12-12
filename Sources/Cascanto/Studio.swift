@@ -331,6 +331,54 @@ private struct RateSlider: View {
     }
 }
 
+private struct RollPresets: View {
+    @Binding var settings: Settings
+    @State private var images = [RollStyle: CGImage]()
+    private static let previews = Task { try? await ProjectPreviewRenderer().rollPresets() }
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+            ForEach(RollStyle.allCases, id: \.self) { style in
+                let selected = settings.style == style
+                let shape = RoundedRectangle(cornerRadius: 8)
+                Button {
+                    if !selected { settings.chooseStyle(style) }
+                } label: {
+                    VStack(spacing: 0) {
+                        Rectangle().fill(.quaternary).aspectRatio(2, contentMode: .fit)
+                            .overlay {
+                                if let image = images[style] {
+                                    Image(decorative: image, scale: 2).resizable().interpolation(.high)
+                                } else {
+                                    Image(systemName: "pianokeys").foregroundStyle(.secondary)
+                                }
+                            }
+                        HStack(spacing: 4) {
+                            if selected { Image(systemName: "checkmark").foregroundStyle(.tint).bold() }
+                            Text(style.rawValue).fontWeight(selected ? .semibold : .regular)
+                        }
+                        .font(.subheadline).lineLimit(1)
+                        .frame(maxWidth: .infinity).padding(.vertical, 5)
+                    }
+                    .background(.tint.opacity(selected ? 0.1 : 0))
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            selected ? Color.accentColor : .primary.opacity(0.15), lineWidth: selected ? 2 : 1)
+                    }
+                    .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(style.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Piano roll preset")
+        .task { images = await Self.previews.value ?? [:] }
+    }
+}
+
 struct Inspector: View {
     @Bindable var player: Player
     var editingDefaults = false
@@ -405,14 +453,7 @@ struct Inspector: View {
     }
     @ViewBuilder var roll: some View {
         Section("Piano roll") {
-            Picker(
-                "Preset",
-                selection: Binding(
-                    get: { player.settings.style },
-                    set: { style in
-                        player.settings.chooseStyle(style)
-                    })
-            ) { ForEach(RollStyle.allCases, id: \.self) { Text($0.rawValue) } }
+            RollPresets(settings: $player.settings)
             Picker("Keyboard", selection: $player.settings.keys) {
                 ForEach(KeyRange.allCases, id: \.self) { Text($0.rawValue) }
             }

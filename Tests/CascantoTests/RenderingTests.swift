@@ -269,6 +269,23 @@ struct RenderingTests {
         }
     }
 
+    @Test func rollPresetCardsShowEachBackgroundAndKeyboardWithoutScorePaper() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let images = try await ProjectPreviewRenderer().rollPresets()
+        for style in RollStyle.allCases {
+            let image = try #require(images[style])
+            #expect(image.width == 2 * image.height)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let top = try #require(bitmap.colorAt(x: image.width / 3, y: 0))
+            let background = Appearance.preset(style).background
+            #expect(abs(top.redComponent - CGFloat(background.r)) < 0.02)
+            #expect(abs(top.greenComponent - CGFloat(background.g)) < 0.02)
+            #expect(abs(top.blueComponent - CGFloat(background.b)) < 0.02)
+            let key = try #require(bitmap.colorAt(x: image.width / 30, y: image.height * 19 / 20))
+            #expect(key.brightnessComponent > 0.8)
+        }
+    }
+
     @MainActor @Test func gpuFrameAndBenchmark() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let renderer = try MetalStage(device: device)

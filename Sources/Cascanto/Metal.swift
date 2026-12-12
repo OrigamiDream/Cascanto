@@ -117,10 +117,28 @@ final class MetalStage {
         command.commit()
         return command
     }
+
+    fileprivate func still(stage: Stage, song: Song, time: Double, settings: Settings, page: Page?) throws -> CGImage? {
+        let (texture, pass) = try renderTarget(for: stage)
+        guard let command = draw(stage: stage, song: song, time: time, settings: settings, page: page, pass: pass)
+        else { return nil }
+        command.waitUntilCompleted()
+        guard command.status == .completed,
+            let context = CGContext(
+                data: nil, width: stage.width, height: stage.height, bitsPerComponent: 8,
+                bytesPerRow: stage.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            let bytes = context.data
+        else { return nil }
+        texture.getBytes(
+            bytes, bytesPerRow: context.bytesPerRow, from: MTLRegionMake2D(0, 0, stage.width, stage.height),
+            mipmapLevel: 0)
+        return context.makeImage()
+    }
 }
 
-/// Render one still at a time off the main actor. The browser retains only
-/// the thumbnails once the loading task finishes.
+/// Render one still at a time off the main actor. Only the thumbnails need
+/// to outlive the loading task.
 actor ProjectPreviewRenderer {
     private lazy var renderer = MTLCreateSystemDefaultDevice().flatMap { try? MetalStage(device: $0) }
 
@@ -135,23 +153,34 @@ actor ProjectPreviewRenderer {
         let key = stage.key(song: song, tick: first?.tick ?? 0, options: settings.score)
         let page = try renderer.upload(Engraver().render(song: song, key: key))
         try Task.checkCancellation()
+        return try renderer.still(stage: stage, song: song, time: first?.start ?? 0, settings: settings, page: page)
+    }
 
-        let (texture, pass) = try renderer.renderTarget(for: stage)
-        guard
-            let command = renderer.draw(
-                stage: stage, song: song, time: first?.start ?? 0, settings: settings, page: page, pass: pass)
-        else { return nil }
-        command.waitUntilCompleted()
-        guard command.status == .completed,
-            let context = CGContext(
-                data: nil, width: stage.width, height: stage.height, bitsPerComponent: 8,
-                bytesPerRow: stage.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-            let bytes = context.data
-        else { return nil }
-        texture.getBytes(
-            bytes, bytesPerRow: context.bytesPerRow, from: MTLRegionMake2D(0, 0, stage.width, stage.height),
-            mipmapLevel: 0)
-        return context.makeImage()
+    func rollPresets() throws -> [RollStyle: CGImage] {
+        guard let renderer else { return [:] }
+        // The same two-handed phrase on four tracks shows both color schemes,
+        // even before a project has a song.
+        func note(_ pitch: Int, _ start: Int, _ end: Int, _ track: Int) -> Note {
+            Note(tick: start, off: end, pitch: pitch, track: track, channel: 0, velocity: 86)
+        }
+        let song = try Song(
+            id: UUID(), ppq: 100, tracks: 4,
+            notes: [
+                note(53, 0, 128, 0), note(64, 0, 92, 2), note(60, 66, 146, 1),
+                note(67, 109, 192, 3), note(57, 148, 230, 0), note(62, 186, 265, 2),
+                note(50, 216, 328, 0), note(69, 232, 308, 3), note(65, 282, 382, 1),
+            ],
+            tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let stage = Stage(width: 320, height: 161, divider: 0)
+        let roll = CGRect(x: 0, y: stage.split, width: stage.width, height: stage.height - stage.split)
+        var images = [RollStyle: CGImage]()
+        var settings = Settings()
+        settings.keys = .fit
+        for style in RollStyle.allCases {
+            settings.chooseStyle(style)
+            let image = try renderer.still(stage: stage, song: song, time: 0.12, settings: settings, page: nil)
+            images[style] = image?.cropping(to: roll)
+        }
+        return images
     }
 }
