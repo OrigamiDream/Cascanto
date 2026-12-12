@@ -12,6 +12,8 @@ Builds are ad hoc signed and have not been notarized by Apple. macOS may ask for
 
 Open a project from Finder, or launch Cascanto to browse **Recent Projects**. Choose cards or a list in the upper right. Cascanto remembers your choice and previews the selected song in each project.
 
+Right-click a card or row to open the project, rename its file, or show it in Finder. **Remove from List** clears the entry from Recent Projects and **File → Open Recent**. The file stays on disk.
+
 Choose **New Cascanto** to start with an empty project. If you have no recent projects, Cascanto starts there automatically. The first empty project shows a short guide. Reopen it anytime from **Help → Getting Started**.
 
 Press **⌘O** to open a project or a song. Cascanto reads Standard MIDI (`.mid` and `.midi`, format 0 or 1 with PPQ timing), MusicXML (`.musicxml`, `.xml` and compressed `.mxl`) and MuseScore (`.mscz` and `.mscx`) directly. You can also choose *Daybreak* or *Afterglow* from **File → Examples**. Press **Space** to play or pause.
