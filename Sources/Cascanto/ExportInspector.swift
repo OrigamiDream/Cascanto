@@ -30,6 +30,8 @@ import UniformTypeIdentifiers
     var fps = 60
     var quality = MovieSettings.Quality.standard
     var includeAudio = true
+    var leadingMargin = MovieSettings().leadingMargin
+    var trailingMargin = MovieSettings().trailingMargin
     private(set) var progress = 0.0
     private(set) var destination: URL?
     private(set) var task: Task<Void, Never>?
@@ -38,7 +40,8 @@ import UniformTypeIdentifiers
         MovieSettings(
             width: resolution == .custom ? Int(customWidth) ?? 0 : resolution.width,
             height: resolution == .custom ? Int(customHeight) ?? 0 : resolution.rawValue,
-            fps: fps, quality: quality, includeAudio: includeAudio)
+            fps: fps, quality: quality, includeAudio: includeAudio,
+            leadingMargin: leadingMargin, trailingMargin: trailingMargin)
     }
 
     var valid: Bool { format == .midi || video.valid }
@@ -132,7 +135,10 @@ struct ExportInspector: View {
             }
         }
 
-        if session.format == .mp4 { videoOptions }
+        if session.format == .mp4 {
+            videoOptions.disabled(session.task != nil)
+            timingOptions.disabled(session.task != nil)
+        }
 
         if session.task == nil {
             Section {
@@ -191,6 +197,38 @@ struct ExportInspector: View {
                 Label("Volume is muted in Sound.", systemImage: "speaker.slash")
                     .foregroundStyle(.secondary)
             }
-        }.disabled(session.task != nil)
+        }
+    }
+
+    private var timingOptions: some View {
+        Section {
+            margin("Leading margin", $session.leadingMargin)
+            margin("Trailing margin", $session.trailingMargin)
+            if let song = player.song, session.task == nil {
+                let movie = MovieExport(
+                    song: song, settings: appearance.apply(to: player.settings), video: session.video)
+                LabeledContent("Movie duration") {
+                    let pattern = Duration.TimeFormatStyle.Pattern.minuteSecond(
+                        padMinuteToLength: 1, fractionalSecondsLength: 1)
+                    Text(movie.duration, format: .time(pattern: pattern)).monospacedDigit()
+                }
+            }
+        } header: {
+            Text("Timing")
+        } footer: {
+            Text("The ending extends if strike effects need more time to fade.")
+        }
+    }
+
+    private func margin(_ title: String, _ seconds: Binding<Double>) -> some View {
+        Stepper(value: seconds, in: MovieSettings.marginRange, step: 0.5) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(seconds.wrappedValue, format: .number.precision(.fractionLength(1))) s")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel("\(title) in seconds")
     }
 }

@@ -17,16 +17,20 @@ struct MovieSettings: Sendable {
     }
 
     static let frameRates = [24, 25, 30, 50, 60]
+    static let marginRange = 0.0...5.0
     var width = 1920
     var height = 1080
     var fps = 60
     var quality = Quality.standard
     var includeAudio = true
+    var leadingMargin = 1.0
+    var trailingMargin = 2.0
 
     var valid: Bool {
         (320...3840).contains(width) && (240...3840).contains(height)
             && width.isMultiple(of: 2) && height.isMultiple(of: 2)
             && width * height <= 3840 * 2160 && Self.frameRates.contains(fps)
+            && Self.marginRange.contains(leadingMargin) && Self.marginRange.contains(trailingMargin)
     }
 
     var bitRate: Int { Int(Double(width * height * fps) * quality.bitsPerPixel) }
@@ -44,7 +48,24 @@ struct MovieExport: Sendable {
     let settings: Settings
     let video: MovieSettings
 
-    private var frameCount: Int { Int(ceil(song.duration / settings.rate * Double(video.fps))) }
+    // Use the audio timebase for both tracks, even when the leading margin
+    // ends between two video frames (e.g. 1.5 seconds at 25 fps).
+    fileprivate var songStart: CMTime {
+        CMTime(seconds: video.leadingMargin, preferredTimescale: CMTimeScale(MovieAudio.rate))
+    }
+
+    var frameCount: Int {
+        let fps = Double(video.fps)
+        let end = songStart.seconds + song.duration / settings.rate + video.trailingMargin
+        let requested = Int(ceil(end * fps))
+        let effects = Frame.effectsEnd(song: song, settings: settings)
+        guard effects > 0 else { return requested }
+        // Include the first clear frame, even with a zero trailing margin.
+        return max(requested, Int(ceil((songStart.seconds + effects) * fps)) + 1)
+    }
+
+    var duration: Duration { .seconds(time(frameCount).seconds) }
+
     private func time(_ frame: Int) -> CMTime {
         CMTime(value: Int64(frame), timescale: CMTimeScale(video.fps))
     }
@@ -52,7 +73,7 @@ struct MovieExport: Sendable {
     func write(to destination: URL, progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
         try settings.validate()
-        guard video.valid else { throw MovieError(reason: "Choose a supported resolution and frame rate.") }
+        guard video.valid else { throw MovieError(reason: "Choose a supported resolution, frame rate and margins.") }
 
         // Encode on the destination volume. Only publish a fully finalized file,
         // even when the user has confirmed replacement of an existing movie.
@@ -106,7 +127,9 @@ struct MovieExport: Sendable {
                 frame += 1
                 if frame == count { frames.input.markAsFinished() }
             } else if audioReady, let audio {
-                let length = min(PerformanceAudio.chunk, samples - sample)
+                // End the last silent block exactly at the first music sample.
+                let limit = sample < audio.startSample ? audio.startSample : samples
+                let length = min(PerformanceAudio.chunk, limit - sample)
                 try autoreleasepool {
                     guard try audio.append(at: sample, count: length, end: samples) else {
                         throw writer.error ?? MovieError(reason: "Couldn’t encode the audio.")
@@ -179,7 +202,7 @@ private final class MovieFrames {
     func append(at timestamp: CMTime) throws -> Bool {
         let song = movie.song
         let settings = movie.settings
-        let now = timestamp.seconds
+        let now = (timestamp - movie.songStart).seconds
         let time = now * settings.rate
         let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
         if page?.image.key != key {
@@ -213,11 +236,18 @@ private final class MovieFrames {
 private final class MovieAudio {
     static let rate = 48_000
     let input: AVAssetWriterInput
+    let startSample: Int
+    private let silence: AVAudioPCMBuffer
     private let renderer: PerformanceAudio
     private let volume: Float
 
     init(movie: MovieExport, writer: AVAssetWriter) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: Double(Self.rate), channels: 2)!
+        startSample = Int(movie.songStart.value)
+        silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))!
+        for channel in 0..<2 {
+            silence.floatChannelData![channel].update(repeating: 0, count: PerformanceAudio.chunk)
+        }
         renderer = PerformanceAudio(format: format)
         try renderer.prepare(movie.song, at: 0, settings: movie.settings)
         volume = Float(movie.settings.volume)
@@ -232,7 +262,7 @@ private final class MovieAudio {
     }
 
     func append(at sample: Int, count: Int, end: Int) throws -> Bool {
-        let block = try renderer.nextBlock()
+        let block = sample < startSample ? silence : try renderer.nextBlock()
         block.frameLength = AVAudioFrameCount(count)
         // Taper the last 5 ms so a held chord doesn't end with a click.
         let fade = Self.rate / 200

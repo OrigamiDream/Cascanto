@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 actor SoundFontLibrary {
     static let defaultDirectory = URL.applicationSupportDirectory.appending(
         path: "Cascanto/SoundFonts", directoryHint: .isDirectory)
-    private static let extensions = ["sf2", "dls"]
+    private static let extensions = ["sf2", "sf3", "dls"]
     let directory: URL
 
     init(directory: URL) { self.directory = directory }
@@ -24,6 +24,14 @@ actor SoundFontLibrary {
         url.isFileURL && extensions.contains(url.pathExtension.lowercased())
     }
 
+    static func validate(_ file: URL) throws {
+        var info: Unmanaged<CFArray>?
+        let status = CopyInstrumentInfoFromSoundBank(file as CFURL, &info)
+        guard let instruments = info?.takeRetainedValue(), status == noErr, CFArrayGetCount(instruments) > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     func importFile(_ source: URL) throws -> URL {
         guard Self.recognizes(source) else { throw CocoaError(.fileReadCorruptFile) }
         // Copy the actual bank even when the file dropped in Settings is a symlink.
@@ -31,11 +39,7 @@ actor SoundFontLibrary {
         guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        var info: Unmanaged<CFArray>?
-        let status = CopyInstrumentInfoFromSoundBank(file as CFURL, &info)
-        guard let instruments = info?.takeRetainedValue(), status == noErr, CFArrayGetCount(instruments) > 0 else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
+        try Self.validate(SoundFont3.playableFile(source))
 
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -99,7 +103,7 @@ struct SoundFontPreferences: View {
                 if preferences.soundFonts.isEmpty {
                     ContentUnavailableView(
                         "No SoundFonts Added", systemImage: "waveform",
-                        description: Text("Drop SF2 or DLS files here or click Add SoundFonts."))
+                        description: Text("Drop SF2, SF3 or DLS files here or click Add SoundFonts."))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 9))

@@ -125,13 +125,17 @@ private struct StrikeEffects {
     private var firstOnset: Double?
     private var lifetime = 0.0
 
+    static func trailLifetime(_ settings: Settings) -> Double {
+        settings.trails && settings.glow > 0 ? settings.look.trailLength : 0
+    }
+
     /// Return the earliest time to query, including short notes that started
     /// and ended between frames. Paused views only need the visible roll.
     mutating func begin(time: Double, sample: PlaybackSample?, settings: Settings) -> Double {
         let clock = sample?.clock
         now = sample?.now ?? time
         rate = clock?.rate ?? 1
-        lifetime = settings.trails && settings.glow > 0 ? settings.look.trailLength : 0
+        lifetime = Self.trailLifetime(settings)
         trails.removeAll { now - $0.birth >= lifetime }
 
         if sample == nil {
@@ -180,6 +184,15 @@ private struct StrikeEffects {
 
 /// Retains instance storage across redraws. Both halves are submitted together.
 final class Frame {
+    /// Real seconds from playback start. Trails start on attack, but the
+    /// last key to release may belong to an earlier, longer note.
+    static func effectsEnd(song: Song, settings: Settings) -> Double {
+        guard settings.glow > 0, let last = song.notes.last else { return 0 }
+        return max(
+            last.start / settings.rate + StrikeEffects.trailLifetime(settings),
+            song.lastNoteEnd / settings.rate + StrikeEffects.KeyLight.fadeTime)
+    }
+
     private(set) var items = [Instance]()
     private(set) var animating = false
     private var effects = StrikeEffects()
@@ -207,7 +220,10 @@ final class Frame {
         let keyboard = max(1, min((h - split) * Float(look.keyHeight), w * 0.112))
         let strike = h - keyboard
         let horizon = strike - split
-        let tick = song.map.tick(time)
+        // A movie's clock keeps advancing after the final release. Leave
+        // the score and beat lines in place while the effects finish.
+        let position = min(time, song.duration)
+        let tick = song.map.tick(position)
         if let page {
             let dx = w / Float(page.key.width)
             let dy = split / Float(page.key.height)
@@ -248,9 +264,9 @@ final class Frame {
         let speed = horizon / Float(s.fallTime)
         if s.beats {
             for bar in song.measures.dropFirst(song.bar(Int(tick))) {
-                if song.map.seconds(bar.start) > time + s.fallTime { break }
+                if song.map.seconds(bar.start) > position + s.fallTime { break }
                 for b in stride(from: bar.start, to: bar.end, by: bar.meter.beat(song.ppq)) {
-                    let y = strike - Float(song.map.seconds(b) - time) * speed
+                    let y = strike - Float(song.map.seconds(b) - position) * speed
                     if y >= split && y <= strike {
                         add(0, Vec(0, y, w, max(1, w / 1700)), Vec(1, 1, 1, b == bar.start ? 0.18 : 0.064))
                     }

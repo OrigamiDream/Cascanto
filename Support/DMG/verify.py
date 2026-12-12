@@ -26,6 +26,8 @@ require(version.strip() == expected_version, f"Unexpected launch output: {versio
 sparkle = app / "Contents/Frameworks/Sparkle.framework/Versions/Current"
 for binary in (
     app / "Contents/MacOS/Cascanto",
+    app / "Contents/Frameworks/ogg.framework/ogg",
+    app / "Contents/Frameworks/vorbis.framework/vorbis",
     sparkle / "Sparkle",
     sparkle / "Autoupdate",
     sparkle / "Updater.app/Contents/MacOS/Updater",
@@ -46,6 +48,7 @@ expected = {
     "Resources/Bravura.otf",
     "Resources/Bravura-LICENSE.txt",
     "Resources/Sparkle-LICENSE.txt",
+    "Resources/Xiph-LICENSE.txt",
     "Resources/ZIPFoundation-LICENSE.txt",
     "Resources/Cascanto.metal",
     "Resources/SoundFonts/CREDITS.txt",
