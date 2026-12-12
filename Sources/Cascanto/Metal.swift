@@ -5,7 +5,7 @@ struct GPUError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-// Each stage belongs to a single screen or preview renderer. Never share its
+// Each screen, preview or movie owns its own stage. Never share its
 // mutable frame and buffer ring between actors.
 final class MetalStage {
     let device: MTLDevice
@@ -63,11 +63,15 @@ final class MetalStage {
         guard let texture = device.makeTexture(descriptor: descriptor) else {
             throw GPUError(message: "Unable to allocate a render target.")
         }
+        return (texture, renderPass(for: texture))
+    }
+
+    func renderPass(for texture: MTLTexture) -> MTLRenderPassDescriptor {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        return (texture, pass)
+        return pass
     }
 
     private func upload(_ pixels: Data, width: Int, height: Int, format: MTLPixelFormat) throws -> MTLTexture {

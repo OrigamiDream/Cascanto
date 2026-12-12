@@ -33,7 +33,7 @@ struct DeviceProgress {
 /// writes a complete chunk before publishing its index. The source node
 /// never waits for the sampler, allocates, locks, or dispatches work.
 private final class PCMStream: @unchecked Sendable {
-    static let chunk = 512
+    static let chunk = PerformanceAudio.chunk
     static let capacity = 262144
     let rate: Double
     private let samples = UnsafeMutablePointer<Float>.allocate(capacity: capacity * 2)
@@ -59,18 +59,13 @@ private final class PCMStream: @unchecked Sendable {
         renderOrigin.store(0, ordering: .relaxed)
         firstHostTime.store(0, ordering: .releasing)
     }
-    func push(_ buffer: AVAudioPCMBuffer, from initial: Float, to final: Float) {
+    func push(_ buffer: AVAudioPCMBuffer) {
         let start = written.load(ordering: .relaxed)
         let offset = start % Self.capacity
-        let step = (final - initial) / Float(Self.chunk)
         for ch in 0..<2 {
             let src = buffer.floatChannelData![ch]
             let dst = samples.advanced(by: ch * Self.capacity + offset)
-            if initial == 1 && final == 1 {
-                dst.update(from: src, count: Self.chunk)
-            } else {
-                for i in 0..<Self.chunk { dst[i] = src[i] * (initial + Float(i) * step) }
-            }
+            dst.update(from: src, count: Self.chunk)
         }
         written.store(start + Self.chunk, ordering: .releasing)
     }
@@ -115,15 +110,74 @@ private final class PCMStream: @unchecked Sendable {
     }
 }
 
+/// Each playback or movie gets its own mixer, sample cache and stereo limiter.
+/// The returned block stays valid until the next call. Volume is applied by
+/// the consumer so live changes also affect audio already in the ring.
+final class PerformanceAudio {
+    static let chunk = 512
+    private var samples: PianoSamples?
+    private var mixer: (any PCMRenderer)?
+    private var current: AVAudioPCMBuffer, next: AVAudioPCMBuffer
+    private var gain: Float = 1, ceiling: Float = 1
+
+    init(format: AVAudioFormat) {
+        current = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Self.chunk))!
+        next = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Self.chunk))!
+    }
+
+    func stop() { mixer = nil }
+
+    func prepare(_ song: Song, at position: Double, settings: Settings) throws {
+        if settings.usesGeneralMIDI(for: song) {
+            mixer = try GeneralMIDIMixer(song: song, position: position, format: current.format, settings: settings)
+        } else {
+            let bank = try samples ?? PianoSamples(format: current.format)
+            samples = bank
+            try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
+            mixer = try PianoMixer(
+                bank: bank, performance: song.audio, position: position, rate: current.format.sampleRate,
+                settings: settings)
+        }
+        ceiling = try render(current)
+        gain = ceiling
+    }
+
+    private func render(_ buffer: AVAudioPCMBuffer) throws -> Float {
+        guard let mixer else { throw CancellationError() }
+        try mixer.render(buffer)
+        var peak: Float = 0
+        for ch in 0..<2 {
+            let src = buffer.floatChannelData![ch]
+            for i in 0..<Self.chunk { peak = max(peak, abs(src[i])) }
+        }
+        return peak > 0.96 ? 0.96 / peak : 1
+    }
+
+    func nextBlock() throws -> AVAudioPCMBuffer {
+        let upcoming = try render(next)
+        // A linked stereo envelope anticipates peaks one chunk ahead.
+        // Identical gain at each block boundary avoids discontinuities.
+        let final = min(ceiling, upcoming, gain + Float(Self.chunk) / (Float(current.format.sampleRate) * 0.18))
+        if gain != 1 || final != 1 {
+            let step = (final - gain) / Float(Self.chunk)
+            for ch in 0..<2 {
+                let samples = current.floatChannelData![ch]
+                for i in 0..<Self.chunk { samples[i] *= gain + Float(i) * step }
+            }
+        }
+        gain = final
+        ceiling = upcoming
+        swap(&current, &next)
+        return next
+    }
+}
+
 /// Only the producer queue touches the sample cache and mixer. The queue
 /// keeps a reserve for expensive cold chords, including a look-ahead limiter.
 private final class Producer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.cascanto.pcm", qos: .userInitiated)
-    private var samples: PianoSamples?
-    private var mixer: (any PCMRenderer)?
+    private let audio: PerformanceAudio
     private let stream: PCMStream
-    private var current: AVAudioPCMBuffer, next: AVAudioPCMBuffer
-    private var gain: Float = 1, ceiling: Float = 1
     private let generation = Atomic<Int>(0)
     private let failure = Mutex<Error?>(nil)
     var playbackError: Error? { failure.withLockIfAvailable { $0 } ?? nil }
@@ -132,13 +186,12 @@ private final class Producer: @unchecked Sendable {
     init(stream: PCMStream, format: AVAudioFormat) {
         self.stream = stream
         target = min(PCMStream.capacity - PCMStream.chunk, Int(stream.rate * 1.5))
-        current = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PCMStream.chunk))!
-        next = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PCMStream.chunk))!
+        audio = PerformanceAudio(format: format)
     }
 
     func cancel() {
         generation.wrappingAdd(1, ordering: .releasing)
-        queue.async { self.mixer = nil }
+        queue.async { self.audio.stop() }
     }
 
     @MainActor func start(_ song: Song, at position: Double, settings: Settings) async throws {
@@ -154,44 +207,16 @@ private final class Producer: @unchecked Sendable {
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
         stream.reset()
         failure.withLock { $0 = nil }
-        if settings.usesGeneralMIDI(for: song) {
-            mixer = try GeneralMIDIMixer(song: song, position: position, format: current.format, settings: settings)
-        } else {
-            let bank = try samples ?? PianoSamples(format: current.format)
-            samples = bank
-            try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
-            mixer = try PianoMixer(
-                bank: bank, performance: song.audio, position: position, rate: stream.rate, settings: settings)
-        }
+        try audio.prepare(song, at: position, settings: settings)
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-        ceiling = try render(current)
-        gain = ceiling
         try fill(to: min(target, Int(stream.rate * 0.65)), id: id)
         refill(id)
-    }
-
-    private func render(_ buffer: AVAudioPCMBuffer) throws -> Float {
-        guard let mixer else { throw CancellationError() }
-        try mixer.render(buffer)
-        var peak: Float = 0
-        for ch in 0..<2 {
-            let src = buffer.floatChannelData![ch]
-            for i in 0..<PCMStream.chunk { peak = max(peak, abs(src[i])) }
-        }
-        return peak > 0.96 ? 0.96 / peak : 1
     }
 
     private func fill(to count: Int, id: Int) throws {
         while stream.available < count {
             guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-            let upcoming = try render(next)
-            // A linked stereo envelope anticipates peaks one chunk ahead.
-            // Identical gain at each block boundary avoids discontinuities.
-            let final = min(ceiling, upcoming, gain + Float(PCMStream.chunk) / (Float(stream.rate) * 0.18))
-            stream.push(current, from: gain, to: final)
-            gain = final
-            ceiling = upcoming
-            swap(&current, &next)
+            stream.push(try audio.nextBlock())
         }
     }
 

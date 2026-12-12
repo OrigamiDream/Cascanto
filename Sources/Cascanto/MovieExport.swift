@@ -1,0 +1,258 @@
+import AVFoundation
+import Metal
+
+struct MovieSettings: Sendable {
+    enum Quality: String, CaseIterable, Sendable {
+        case compact = "Compact"
+        case standard = "Standard"
+        case high = "High"
+
+        var bitsPerPixel: Double {
+            switch self {
+            case .compact: 0.06
+            case .standard: 0.12
+            case .high: 0.2
+            }
+        }
+    }
+
+    static let frameRates = [24, 25, 30, 50, 60]
+    var width = 1920
+    var height = 1080
+    var fps = 60
+    var quality = Quality.standard
+    var includeAudio = true
+
+    var valid: Bool {
+        (320...3840).contains(width) && (240...3840).contains(height)
+            && width.isMultiple(of: 2) && height.isMultiple(of: 2)
+            && width * height <= 3840 * 2160 && Self.frameRates.contains(fps)
+    }
+
+    var bitRate: Int { Int(Double(width * height * fps) * quality.bitsPerPixel) }
+}
+
+private struct MovieError: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+/// Immutable at the time of export. Both tracks start at zero and advance by
+/// integer frame counts, independently of the window, playback and wall time.
+struct MovieExport: Sendable {
+    let song: Song
+    let settings: Settings
+    let video: MovieSettings
+
+    private var frameCount: Int { Int(ceil(song.duration / settings.rate * Double(video.fps))) }
+    private func time(_ frame: Int) -> CMTime {
+        CMTime(value: Int64(frame), timescale: CMTimeScale(video.fps))
+    }
+
+    func write(to destination: URL, progress: @MainActor @Sendable (Double) -> Void = { _ in }) async throws {
+        try Task.checkCancellation()
+        try settings.validate()
+        guard video.valid else { throw MovieError(reason: "Choose a supported resolution and frame rate.") }
+
+        // Encode on the destination volume. Only publish a fully finalized file,
+        // even when the user has confirmed replacement of an existing movie.
+        let files = FileManager.default
+        let directory = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
+        defer { try? files.removeItem(at: directory) }
+        let temporary = directory.appendingPathComponent("Movie.mp4")
+        let writer = try AVAssetWriter(outputURL: temporary, fileType: .mp4)
+        do {
+            try await encode(writer, progress: progress)
+            try Task.checkCancellation()
+            if files.fileExists(atPath: destination.path) {
+                _ = try files.replaceItemAt(destination, withItemAt: temporary)
+            } else {
+                try files.moveItem(at: temporary, to: destination)
+            }
+        } catch {
+            if writer.status == .writing { writer.cancelWriting() }
+            throw error
+        }
+    }
+
+    private func encode(_ writer: AVAssetWriter, progress: @MainActor @Sendable (Double) -> Void) async throws {
+        let frames = try MovieFrames(movie: self, writer: writer)
+        let audio = video.includeAudio ? try MovieAudio(movie: self, writer: writer) : nil
+        guard writer.startWriting() else { throw writer.error ?? MovieError(reason: "Couldn’t start the MP4 encoder.") }
+        writer.startSession(atSourceTime: .zero)
+
+        let count = frameCount
+        let samplesPerFrame = MovieAudio.rate / video.fps
+        let samples = audio == nil ? 0 : count * samplesPerFrame
+        var frame = 0
+        var sample = 0
+        var lastUpdate = ContinuousClock.now
+        while frame < count || sample < samples {
+            try Task.checkCancellation()
+            guard writer.status == .writing else {
+                throw writer.error ?? MovieError(reason: "The MP4 encoder stopped unexpectedly.")
+            }
+            // Prefer the earlier timestamp, but keep feeding either input when
+            // the other is backpressured. Never skip a frame to catch up.
+            let videoReady = frame < count && frames.input.isReadyForMoreMediaData
+            let audioReady = sample < samples && audio?.input.isReadyForMoreMediaData == true
+            if videoReady && (!audioReady || frame * samplesPerFrame <= sample) {
+                try autoreleasepool {
+                    guard try frames.append(at: time(frame)) else {
+                        throw writer.error ?? MovieError(reason: "Couldn’t encode a video frame.")
+                    }
+                }
+                frame += 1
+                if frame == count { frames.input.markAsFinished() }
+            } else if audioReady, let audio {
+                let length = min(PerformanceAudio.chunk, samples - sample)
+                try autoreleasepool {
+                    guard try audio.append(at: sample, count: length, end: samples) else {
+                        throw writer.error ?? MovieError(reason: "Couldn’t encode the audio.")
+                    }
+                }
+                sample += length
+                if sample == samples { audio.input.markAsFinished() }
+            } else {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            if ContinuousClock.now - lastUpdate >= .milliseconds(100) {
+                lastUpdate = .now
+                let done = audio == nil ? frame : min(frame, sample / samplesPerFrame)
+                await progress(Double(done) / Double(count))
+            }
+        }
+        try Task.checkCancellation()
+        writer.endSession(atSourceTime: time(count))
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? MovieError(reason: "Couldn’t finish writing the movie.")
+        }
+    }
+}
+
+private final class MovieFrames {
+    let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let cache: CVMetalTextureCache
+    private let renderer: MetalStage
+    private let stage: Stage
+    private let movie: MovieExport
+    private var page: MetalStage.Page?
+
+    init(movie: MovieExport, writer: AVAssetWriter) throws {
+        self.movie = movie
+        let video = movie.video
+        stage = Stage(width: video.width, height: video.height, divider: movie.settings.divider)
+        guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError(message: "Export requires Metal.") }
+        renderer = try MetalStage(device: device)
+        var cache: CVMetalTextureCache?
+        guard CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == kCVReturnSuccess, let cache else {
+            throw GPUError(message: "Couldn’t create a Metal texture cache.")
+        }
+        self.cache = cache
+        let options: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: video.width, AVVideoHeightKey: video.height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: video.bitRate,
+                AVVideoExpectedSourceFrameRateKey: video.fps,
+            ],
+        ]
+        guard writer.canApply(outputSettings: options, forMediaType: .video) else {
+            throw MovieError(reason: "This Mac can’t encode the selected video settings.")
+        }
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: options)
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: video.width, kCVPixelBufferHeightKey as String: video.height,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            ])
+        guard writer.canAdd(input) else { throw MovieError(reason: "Couldn’t create the video track.") }
+        writer.add(input)
+    }
+
+    func append(at timestamp: CMTime) throws -> Bool {
+        let song = movie.song
+        let settings = movie.settings
+        let now = timestamp.seconds
+        let time = now * settings.rate
+        let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
+        if page?.image.key != key {
+            page = try renderer.upload(Engraver().render(song: song, key: key))
+        }
+
+        // Draw straight into the encoder's buffer, with no window capture or CPU copy.
+        var pixels: CVPixelBuffer?
+        var surface: CVMetalTexture?
+        guard let pool = adaptor.pixelBufferPool,
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixels) == kCVReturnSuccess, let pixels,
+            CVMetalTextureCacheCreateTextureFromImage(
+                nil, cache, pixels, nil, .bgra8Unorm, stage.width, stage.height, 0, &surface) == kCVReturnSuccess,
+            let surface, let texture = CVMetalTextureGetTexture(surface)
+        else { throw GPUError(message: "Couldn’t allocate a movie frame.") }
+
+        let clock = Playhead(position: 0, hostTime: 0, rate: settings.rate)
+        guard
+            let command = renderer.draw(
+                stage: stage, song: song, time: time, settings: settings, page: page,
+                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock))
+        else { throw GPUError(message: "Couldn’t draw a movie frame.") }
+        withExtendedLifetime(surface) { command.waitUntilCompleted() }
+        guard command.status == .completed else {
+            throw command.error ?? GPUError(message: "Metal didn’t finish drawing the movie frame.")
+        }
+        return adaptor.append(pixels, withPresentationTime: timestamp)
+    }
+}
+
+private final class MovieAudio {
+    static let rate = 48_000
+    let input: AVAssetWriterInput
+    private let renderer: PerformanceAudio
+    private let volume: Float
+
+    init(movie: MovieExport, writer: AVAssetWriter) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: Double(Self.rate), channels: 2)!
+        renderer = PerformanceAudio(format: format)
+        try renderer.prepare(movie.song, at: 0, settings: movie.settings)
+        volume = Float(movie.settings.volume)
+        input = AVAssetWriterInput(
+            mediaType: .audio,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Self.rate,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000,
+            ])
+        guard writer.canAdd(input) else { throw MovieError(reason: "Couldn’t create the audio track.") }
+        writer.add(input)
+    }
+
+    func append(at sample: Int, count: Int, end: Int) throws -> Bool {
+        let block = try renderer.nextBlock()
+        block.frameLength = AVAudioFrameCount(count)
+        // Taper the last 5 ms so a held chord doesn't end with a click.
+        let fade = Self.rate / 200
+        if volume != 1 || sample + count > end - fade {
+            for channel in 0..<2 {
+                let samples = block.floatChannelData![channel]
+                for i in 0..<count {
+                    let remaining = end - sample - i - 1
+                    samples[i] *= volume * min(1, Float(remaining) / Float(fade))
+                }
+            }
+        }
+        let timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(Self.rate)),
+            presentationTimeStamp: CMTime(value: Int64(sample), timescale: CMTimeScale(Self.rate)),
+            decodeTimeStamp: .invalid)
+        let buffer = try CMSampleBuffer(
+            dataBuffer: nil, formatDescription: block.format.formatDescription, numSamples: count,
+            sampleTimings: [timing], sampleSizes: [])
+        try buffer.setDataBuffer(fromAudioBufferList: block.audioBufferList)
+        return input.append(buffer)
+    }
+}

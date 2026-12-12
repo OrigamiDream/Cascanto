@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
     var loading = false
     var message: String?
     var inspector = false
+    var inspectorTab = InspectorTab.roll
+    let export = ExportSession()
     var playlist = false
     var project = Project() {
         didSet {
@@ -38,6 +40,10 @@ import UniformTypeIdentifiers
     init(decoder: any SongDecoding = SongDecoder(), output: (any PlaybackOutput)? = nil) {
         self.decoder = decoder
         self.output = output
+    }
+    func showExport() {
+        inspectorTab = .export
+        inspector = true
     }
     func time(_ host: Double = CACurrentMediaTime()) -> Double {
         min(duration, clock?.seconds(at: host) ?? position)

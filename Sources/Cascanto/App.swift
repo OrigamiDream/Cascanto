@@ -82,6 +82,7 @@ final class CascantoDocument: NSDocument {
     }
     override func close() {
         player.changed = nil
+        player.export.cancel()
         player.cleanup()
         super.close()
     }
@@ -237,6 +238,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         case 12: p.settings.rate = max(0.25, p.settings.rate - 0.05)
         case 13: p.seek(p.time() - 5)
         case 14: p.seek(p.time() + 5)
+        case 15: p.showExport()
         default: break
         }
     }
@@ -287,6 +289,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")
         file.addItem(withTitle: "Save As…", action: #selector(NSDocument.saveAs(_:)), keyEquivalent: "S")
+        action(file, "Export Movie…", 15, "e")
         let edit = group("Edit", in: menu)
         for (name, key) in [
             ("Undo", "z"), ("Redo", "Z"), ("Cut", "x"), ("Copy", "c"), ("Paste", "v"), ("Select All", "a"),
@@ -329,6 +332,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
 private final class StudioWindow: NSWindowController, NSToolbarDelegate {
     private weak var player: Player?
     private let add = NSToolbarItem.Identifier("AddMIDI")
+    private let export = NSToolbarItem.Identifier("ExportMovie")
     private let inspect = NSToolbarItem.Identifier("ShowInspector")
 
     func installToolbar(_ player: Player) {
@@ -342,25 +346,40 @@ private final class StudioWindow: NSWindowController, NSToolbarDelegate {
         window?.toolbar = toolbar
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, add, inspect]
+        [.flexibleSpace, add, export, inspect]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [add, inspect, .flexibleSpace, .space]
+        [add, export, inspect, .flexibleSpace, .space]
     }
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
-        guard id == add || id == inspect else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
-        item.label = id == add ? "Add Songs" : "Inspector"
-        item.toolTip = id == add ? "Add Songs to playlist (⌘P)" : "Show or hide project inspector (⌘I)"
-        item.image = NSImage(
-            systemSymbolName: id == add ? "plus" : "sidebar.right", accessibilityDescription: item.label)
+        let symbol: String
+        switch id {
+        case add:
+            item.label = "Add Songs"
+            item.toolTip = "Add Songs to playlist (⌘P)"
+            symbol = "plus"
+            item.action = #selector(choose)
+        case export:
+            item.label = "Export"
+            item.toolTip = "Export movie (⌘E)"
+            symbol = "square.and.arrow.up"
+            item.action = #selector(showExport)
+        case inspect:
+            item.label = "Inspector"
+            item.toolTip = "Show or hide project inspector (⌘I)"
+            symbol = "sidebar.right"
+            item.action = #selector(toggle)
+        default: return nil
+        }
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.label)
         item.target = self
-        item.action = id == add ? #selector(choose) : #selector(toggle)
         return item
     }
     @objc private func choose() { player?.chooseFiles() }
+    @objc private func showExport() { player?.showExport() }
     @objc private func toggle() { player?.inspector.toggle() }
 }

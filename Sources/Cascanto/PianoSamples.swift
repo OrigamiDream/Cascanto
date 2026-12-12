@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import Foundation
+import Synchronization
 
 /// Immutable, unlooped stereo PCM of a held key. A playing voice can retain
 /// these arrays even after the cache drops its reference.
@@ -14,8 +15,12 @@ final class KeySample: Sendable {
     }
 }
 
-/// Confined to the producer queue. Only the mixer applies pedal and release.
+/// Confined to one audio renderer. Only the mixer applies pedal and release.
 final class PianoSamples {
+    // Core Audio can abort when a sampler loads, starts or stops while a
+    // different one changes state. Rendering never takes this lock.
+    private static let samplerLifecycle = Mutex(())
+
     private struct Key: Equatable {
         let pitch: Int
         let velocity: Int
@@ -59,7 +64,7 @@ final class PianoSamples {
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: output.frameCapacity)
     }
 
-    deinit { engine.stop() }
+    deinit { Self.samplerLifecycle.withLock { _ in engine.stop() } }
 
     func load(file: URL, program: Int) throws {
         guard file != self.file || program != self.program else { return }
@@ -67,20 +72,22 @@ final class PianoSamples {
         guard FileManager.default.isReadableFile(atPath: file.path) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
         }
-        if self.file != nil {
-            engine.stop()
-            sampler.reset()
-            self.file = nil
-            slots = [Slot](repeating: Slot(), count: slots.count)
-            storedFrames = 0
-            oldest = -1
-            newest = -1
+        try Self.samplerLifecycle.withLock { _ in
+            if self.file != nil {
+                engine.stop()
+                sampler.reset()
+                self.file = nil
+                slots = [Slot](repeating: Slot(), count: slots.count)
+                storedFrames = 0
+                oldest = -1
+                newest = -1
+            }
+            try sampler.loadSoundBankInstrument(
+                at: file, program: UInt8(program),
+                bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
+            engine.prepare()
+            try engine.start()
         }
-        try sampler.loadSoundBankInstrument(
-            at: file, program: UInt8(program),
-            bankMSB: UInt8(kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(kAUSampler_DefaultBankLSB))
-        engine.prepare()
-        try engine.start()
         self.file = file
         self.program = program
     }

@@ -39,6 +39,8 @@
 		8D2582F71D7D7B69946AAE40 /* Build Split.swift */ = { isa = PBXBuildFile; fileRef = CC09F57B5F14DD09C786F5E9 /* Split.swift */; };
 		1823630521FACC4F4C194346 /* Build Studio.swift */ = { isa = PBXBuildFile; fileRef = A4DA2F77F377620BB0BC5E4C /* Studio.swift */; };
 		535A7B08B9073AF4C8F5A1A1 /* Build Resources */ = { isa = PBXBuildFile; fileRef = 87DF60DE337FB58864343E39 /* Resources */; };
+		98B7319A5CED466990D85034 /* Build MovieExport.swift */ = { isa = PBXBuildFile; fileRef = D1C1C949EB354552ABC80D82 /* MovieExport.swift */; };
+		21B18ECBA6784979A8D7D03F /* Build ExportInspector.swift */ = { isa = PBXBuildFile; fileRef = B5C8F0BD0B4D459FBC380082 /* ExportInspector.swift */; };
 		948C8CB97B308E6AA66C17D5 /* Build Examples.swift */ = { isa = PBXBuildFile; fileRef = A3EC31AD5106C4566A647301 /* Examples.swift */; };
 		18658E2EBDF2B5B7160A28F1 /* Build LICENSE */ = { isa = PBXBuildFile; fileRef = 0398CCD0F49298B10A3D76A4 /* LICENSE */; };
 		4411227784337DBB3AE28994 /* App.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App.swift"; sourceTree = "<group>"; };
@@ -60,6 +62,8 @@
 		CC09F57B5F14DD09C786F5E9 /* Split.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Split.swift"; sourceTree = "<group>"; };
 		A4DA2F77F377620BB0BC5E4C /* Studio.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Studio.swift"; sourceTree = "<group>"; };
 		87DF60DE337FB58864343E39 /* Resources */ = { isa = PBXFileReference; lastKnownFileType = folder; path = "Resources"; sourceTree = "<group>"; };
+		D1C1C949EB354552ABC80D82 /* MovieExport.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MovieExport.swift"; sourceTree = "<group>"; };
+		B5C8F0BD0B4D459FBC380082 /* ExportInspector.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExportInspector.swift"; sourceTree = "<group>"; };
 		A3EC31AD5106C4566A647301 /* Examples.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Examples.swift"; sourceTree = "<group>"; };
 		0398CCD0F49298B10A3D76A4 /* LICENSE */ = { isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE"; sourceTree = "<group>"; };
 		7B594B6DB375E1BF3F23CDD6 /* Info.plist */ = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
@@ -75,6 +79,8 @@
 				737028A13441C1392BB7B182 /* Audio.swift */,
 				4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */,
 				335C2A500A4D9A3A0C59B86C /* Display.swift */,
+				D1C1C949EB354552ABC80D82 /* MovieExport.swift */,
+				B5C8F0BD0B4D459FBC380082 /* ExportInspector.swift */,
 				A3EC31AD5106C4566A647301 /* Examples.swift */,
 				48261014689AB35F38AC1065 /* Engraving.swift */,
 				45172556D42494AD07B1C121 /* Frame.swift */,
@@ -108,6 +114,8 @@
 				1B8EF095123158EE977F2E8B /* Build Audio.swift */,
 				1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */,
 				75410C9310C9187B638DB546 /* Build Display.swift */,
+				98B7319A5CED466990D85034 /* Build MovieExport.swift */,
+				21B18ECBA6784979A8D7D03F /* Build ExportInspector.swift */,
 				948C8CB97B308E6AA66C17D5 /* Build Examples.swift */,
 				E555F475EB175ACC5A60A337 /* Build Engraving.swift */,
 				046D5AA32530D6B17F42052E /* Build Frame.swift */,

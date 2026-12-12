@@ -140,24 +140,28 @@ private struct Welcome: View {
     }
 }
 
-struct Performance: View {
-    @Bindable var player: Player
-    let song: Song
+struct PerformanceAppearance: DynamicProperty {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDimFlashingLights) private var dimFlashes
 
-    private var effectiveSettings: Settings {
-        var s = player.settings
+    func apply(to settings: Settings) -> Settings {
+        var s = settings
         if reduceMotion || dimFlashes { s.trails = false }
         if dimFlashes { s.glow = 0 }
         return s
     }
+}
+
+struct Performance: View {
+    @Bindable var player: Player
+    let song: Song
+    private var appearance = PerformanceAppearance()
 
     var body: some View {
         ZStack {
             Display(
                 player: player, song: song, clock: player.clock,
-                position: player.clock == nil ? player.position : 0, settings: effectiveSettings
+                position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings)
             )
             .accessibilityLabel("Grand staff and piano roll")
             Split(fraction: $player.settings.divider)
@@ -379,10 +383,13 @@ private struct RollPresets: View {
     }
 }
 
+enum InspectorTab {
+    case roll, score, sound, export
+}
+
 struct Inspector: View {
     @Bindable var player: Player
     var editingDefaults = false
-    @State private var tab = 0
     @State private var confirmReset = false
     var body: some View {
         VStack(spacing: 0) {
@@ -402,17 +409,19 @@ struct Inspector: View {
                         .buttonStyle(.borderless).labelStyle(.iconOnly).help("Close inspector")
                 }
             }.padding(.horizontal, 16).padding(.top, 15)
-            Picker("Inspector", selection: $tab) {
-                Text("Roll").tag(0)
-                Text("Score").tag(1)
-                Text("Sound").tag(2)
+            Picker("Inspector", selection: $player.inspectorTab) {
+                Text("Roll").tag(InspectorTab.roll)
+                Text("Score").tag(InspectorTab.score)
+                Text("Sound").tag(InspectorTab.sound)
+                if !editingDefaults { Text("Export").tag(InspectorTab.export) }
             }.pickerStyle(.segmented).labelsHidden().padding(14)
             Divider()
             Form {
-                switch tab {
-                case 0: roll
-                case 1: notation
-                default: sound
+                switch player.inspectorTab {
+                case .roll: roll
+                case .score: notation
+                case .sound: sound
+                case .export: ExportInspector(player: player, session: player.export)
                 }
             }.formStyle(.grouped).controlSize(.small)
         }
