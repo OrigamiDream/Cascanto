@@ -204,8 +204,9 @@ private final class MovieFrames {
         let settings = movie.settings
         let now = (timestamp - movie.songStart).seconds
         let time = now * settings.rate
-        let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
-        if page?.image.key != key {
+        if let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score),
+            page?.image.key != key
+        {
             page = try renderer.upload(Engraver().render(song: song, key: key))
         }
 

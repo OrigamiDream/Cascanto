@@ -169,6 +169,28 @@ struct RecentProjectsTests {
         await #expect(throws: (any Error).self) { try await renderer.image(for: url) }
     }
 
+    @Test(arguments: [0.0, 1.0])
+    func savedSinglePaneFillsThePreview(divider: Double) async throws {
+        var project = Project(files: [Example.daybreak.file])
+        project.settings.divider = divider
+        let saved = try project.encoded()
+        #expect(try Project.read(saved).settings.divider == divider)
+
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let url = URL.temporaryDirectory.appending(component: UUID().uuidString + ".cascanto")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try saved.write(to: url)
+        let image = try #require(await ProjectPreviewRenderer().image(for: url))
+        let data = try #require(image.dataProvider?.data)
+        let bytes = try #require(CFDataGetBytePtr(data))
+        // At the left edge the roll starts dark and the keys end in a dark border.
+        // Both pixels should be paper in a score-only preview.
+        for row in [0, image.height - 1] {
+            let blue = bytes[image.bytesPerRow * row]
+            #expect(divider == 0 ? blue < 100 : blue > 225)
+        }
+    }
+
     @Test func previewUsesSelectedSongAndSavedAppearanceWithoutEditingProject() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = URL.temporaryDirectory.appending(component: UUID().uuidString + ".cascanto")

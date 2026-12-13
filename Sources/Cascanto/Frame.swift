@@ -68,9 +68,10 @@ struct Stage {
     init(width: Int, height: Int, divider: Double) {
         self.width = width
         self.height = height
-        split = max(1, Int((Double(height) * divider).rounded()))
+        split = Int((Double(height) * divider).rounded())
     }
-    func key(song: Song, tick: Int, options: ScoreOptions) -> SystemKey {
+    func key(song: Song, tick: Int, options: ScoreOptions) -> SystemKey? {
+        guard split > 0 else { return nil }
         let lead = song.firstBar(options)
         let first = lead + max(0, song.bar(tick) - lead) / options.pageStride * options.pageStride
         return SystemKey(id: song.id, first: first, width: width, height: split, options: options)
@@ -187,7 +188,7 @@ final class Frame {
     /// Real seconds from playback start. Trails start on attack, but the
     /// last key to release may belong to an earlier, longer note.
     static func effectsEnd(song: Song, settings: Settings) -> Double {
-        guard settings.glow > 0, let last = song.notes.last else { return 0 }
+        guard settings.divider < 1, settings.glow > 0, let last = song.notes.last else { return 0 }
         return max(
             last.start / settings.rate + StrikeEffects.trailLifetime(settings),
             song.lastNoteEnd / settings.rate + StrikeEffects.KeyLight.fadeTime)
@@ -211,20 +212,15 @@ final class Frame {
     ) -> Uniforms {
         items.removeAll(keepingCapacity: true)
         bars.removeAll(keepingCapacity: true)
-        if lastID != song.id || sample == nil { effects = StrikeEffects() }
-        let from = effects.begin(time: time, sample: sample, settings: s)
+        animating = false
         let w = Float(stage.width)
         let h = Float(stage.height)
         let split = Float(stage.split)
-        let look = s.look
-        let keyboard = max(1, min((h - split) * Float(look.keyHeight), w * 0.112))
-        let strike = h - keyboard
-        let horizon = strike - split
         // A movie's clock keeps advancing after the final release. Leave
         // the score and beat lines in place while the effects finish.
         let position = min(time, song.duration)
         let tick = song.map.tick(position)
-        if let page {
+        if split > 0, let page {
             let dx = w / Float(page.key.width)
             let dy = split / Float(page.key.height)
             let sx = Float(page.scale) * dx
@@ -239,10 +235,17 @@ final class Frame {
             }
             let x = Float(page.cursor(tick)) * sx
             add(0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split), s.cursor.vector * Vec(1, 1, 1, 0.72))
-        } else {
+        } else if split > 0 {
             add(0, Vec(0, 0, w, split), Vec(0.994, 0.991, 0.979, 1))
         }
 
+        guard split < h else { return Uniforms(width: w, height: h, strike: h, split: split) }
+        if lastID != song.id || sample == nil { effects = StrikeEffects() }
+        let from = effects.begin(time: time, sample: sample, settings: s)
+        let look = s.look
+        let keyboard = max(1, min((h - split) * Float(look.keyHeight), w * 0.112))
+        let strike = h - keyboard
+        let horizon = strike - split
         if lastWidth != stage.width || lastMode != s.keys || lastID != song.id {
             layout = PianoLayout(range: s.keys, extent: song.extent, width: w)
             lastWidth = stage.width
@@ -320,7 +323,6 @@ final class Frame {
             )
         }
         items.append(contentsOf: bars)
-        animating = false
         for trail in effects.trails where piano.pitches.contains(trail.pitch) {
             let t = Float((effects.now - trail.birth) / look.trailLength)
             drawTrail(trail, age: t, piano: piano, strike: strike, horizon: horizon, glow: glow)

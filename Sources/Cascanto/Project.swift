@@ -88,6 +88,13 @@ enum InstrumentMode: String, Codable, CaseIterable, Sendable {
 struct Settings: Codable, Equatable, Sendable {
     var score = ScoreOptions()
     var divider = 0.52
+    var performanceLabel: String {
+        switch divider {
+        case 0: "Piano roll"
+        case 1: "Score"
+        default: "Score and piano roll"
+        }
+    }
     var rate = 1.0
     var fallTime = 1.65
     var volume = 0.65
@@ -169,7 +176,7 @@ struct Settings: Codable, Equatable, Sendable {
 
     func validate() throws {
         guard (2...8).contains(score.bars), [0, 16, 32, 64, 128, 256].contains(score.grid),
-            (36...84).contains(score.splitPitch), (0.15...0.85).contains(divider),
+            (36...84).contains(score.splitPitch), (0...1).contains(divider),
             (0.25...2).contains(rate), (0.35...8).contains(fallTime),
             (0...1).contains(volume), (0.1...2).contains(velocity),
             (0...1).contains(glow), (0...127).contains(preset),

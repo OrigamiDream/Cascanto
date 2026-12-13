@@ -4,6 +4,49 @@ import Testing
 @testable import Cascanto
 
 @MainActor struct SplitTests {
+    @Test(arguments: [0.0, 1.0])
+    func edgeRemainsDraggableAfterCollapseResizeAndRestore(end: Double) throws {
+        _ = NSApplication.shared
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        let split = StaffSplit(frame: host.bounds)
+        host.addSubview(split)
+        split.position(0.5)
+        let guide = try #require(split.subviews.first { !split.arrangedSubviews.contains($0) })
+        var writes = [Double]()
+        split.write = { writes.append($0) }
+
+        func checkEdge() {
+            split.layoutSubtreeIfNeeded()
+            let area = guide.frame
+            #expect(split.bounds.contains(area))
+            #expect(guide.visibleRect == guide.bounds)
+            #expect(split.arrangedSubviews[1].frame.maxY == split.bounds.height)
+            #expect(area.width == split.bounds.width && area.height >= 18)
+            #expect(end == 0 ? area.minY == 0 : area.maxY == split.bounds.height)
+            for x in [20, area.midX, area.maxX - 20] {
+                let point = split.convert(NSPoint(x: x, y: area.midY), to: host)
+                #expect(host.hitTest(point) === split)
+            }
+            #expect(writes == [end])
+        }
+
+        split.setPosition(end == 0 ? 6 : 594, ofDividerAt: 0)
+        checkEdge()
+        split.setFrameSize(NSSize(width: 720, height: 481.5))
+        checkEdge()
+        split.position(Settings().divider)
+        // The inspector can approach an endpoint in sub-point increments.
+        let inset = (split.dividerThickness / 2 + 0.5) / split.bounds.height
+        split.position(end == 0 ? inset : 1 - inset)
+        split.position(end)
+        checkEdge()
+
+        split.setPosition(200, ofDividerAt: 0)
+        #expect(writes.count == 2)
+        #expect(abs(try #require(writes.last) * split.bounds.height - 200) <= 1)
+        #expect(abs(guide.frame.midY - 200) <= 1)
+    }
+
     @Test func guideFollowsTheEntireDraggableBoundary() throws {
         _ = NSApplication.shared
         let split = StaffSplit()

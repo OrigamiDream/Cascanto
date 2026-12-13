@@ -65,9 +65,13 @@ struct Display: NSViewRepresentable {
     func shutdown() {
         isPaused = true
         delegate = nil
+        clearPages()
+    }
+    private func clearPages() {
         for task in pending.values { task.cancel() }
         pending.removeAll()
         cached.removeAll()
+        requested = nil
         previous = nil
     }
     func update(song: Song, clock: Playhead?, position: Double, settings: Settings) {
@@ -103,7 +107,11 @@ struct Display: NSViewRepresentable {
             }
         }
     }
-    private func page(_ key: SystemKey, _ song: Song) -> MetalStage.Page? {
+    private func page(_ key: SystemKey?, _ song: Song) -> MetalStage.Page? {
+        guard let key else {
+            if requested != nil { clearPages() }
+            return nil
+        }
         if requested != key {
             requested = key
             let next = key.next()

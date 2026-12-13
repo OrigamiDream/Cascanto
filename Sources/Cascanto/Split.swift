@@ -16,7 +16,8 @@ struct Split: NSViewRepresentable {
 final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     var write: ((Double) -> Void)?
     private let guide = DividerGuide(rootView: DividerFeedback())
-    private var fraction = 0.52
+    private let edgeHeight: CGFloat = 24
+    private var fraction = Settings().divider
     private var adjusting = false
 
     override init(frame: NSRect) {
@@ -31,6 +32,9 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
             addArrangedSubview(pane)
         }
         guide.sizingOptions = []
+        // The tracking area follows visibleRect, which can extend beyond an
+        // unclipped hosting view to cover the whole performance.
+        guide.clipsToBounds = true
         guide.addTrackingArea(
             NSTrackingArea(
                 rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -40,14 +44,30 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private func edge(of divider: NSRect) -> VerticalEdge? {
+        if divider.minY <= 0 { return .top }
+        if divider.maxY >= bounds.height { return .bottom }
+        return nil
+    }
     private func hitArea(for divider: NSRect) -> NSRect {
-        divider.insetBy(dx: 0, dy: -9)
+        guard let edge = edge(of: divider) else { return divider.insetBy(dx: 0, dy: -9) }
+        // Keep the entire grab area inside the performance, clear of the transport.
+        let height = min(edgeHeight, bounds.height)
+        return NSRect(x: 0, y: edge == .top ? 0 : bounds.height - height, width: bounds.width, height: height)
+    }
+    override func drawDivider(in rect: NSRect) {
+        if edge(of: rect) == nil { super.drawDivider(in: rect) }
+    }
+    private var dividerY: CGFloat {
+        max(0, min(bounds.height - dividerThickness, fraction * bounds.height - dividerThickness / 2))
     }
     func position(_ newValue: Double) {
         fraction = newValue
         guard bounds.height > 1, arrangedSubviews.count == 2 else { return }
-        let y = newValue * bounds.height - dividerThickness / 2
-        if abs(arrangedSubviews[0].frame.height - y) > 0.6 {
+        let y = dividerY
+        // Ignore rounding during live resizing, but always reach the exact edge.
+        let tolerance: CGFloat = newValue == 0 || newValue == 1 ? 0 : 0.6
+        if abs(arrangedSubviews[0].frame.height - y) > tolerance {
             adjusting = true
             setPosition(y, ofDividerAt: 0)
             adjusting = false
@@ -55,21 +75,24 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     }
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
         guard arrangedSubviews.count == 2 else { return }
-        let top = max(0, (fraction * bounds.height - dividerThickness / 2).rounded())
-        let bottom = top + dividerThickness
+        let top = dividerY
+        let bottom = min(bounds.height, top + dividerThickness)
         adjusting = true
         arrangedSubviews[0].frame = NSRect(x: 0, y: 0, width: bounds.width, height: top)
-        arrangedSubviews[1].frame = NSRect(x: 0, y: bottom, width: bounds.width, height: max(0, bounds.height - bottom))
+        arrangedSubviews[1].frame = NSRect(x: 0, y: bottom, width: bounds.width, height: bounds.height - bottom)
         adjusting = false
     }
     func splitView(
-        _ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
+        _ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat,
         ofSubviewAt dividerIndex: Int
-    ) -> CGFloat { bounds.height * 0.16 }
-    func splitView(
-        _ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
-        ofSubviewAt dividerIndex: Int
-    ) -> CGFloat { bounds.height * 0.84 }
+    ) -> CGFloat {
+        // Snap the last few points of a drag, even when grabbed off center.
+        guard !adjusting else { return proposedPosition }
+        let end = bounds.height - dividerThickness
+        if proposedPosition <= edgeHeight / 2 { return 0 }
+        if proposedPosition >= end - edgeHeight / 2 { return end }
+        return proposedPosition
+    }
     func splitView(
         _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
         forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int
@@ -79,12 +102,21 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     func splitViewDidResizeSubviews(_ notification: Notification) {
         guard arrangedSubviews.count == 2 else { return }
         let divider = NSRect(x: 0, y: arrangedSubviews[0].frame.maxY, width: bounds.width, height: dividerThickness)
+        let edge = edge(of: divider)
+        if guide.rootView.edge != edge { guide.rootView.edge = edge }
         guide.frame = hitArea(for: divider)
         guard !adjusting, bounds.height > 1 else { return }
-        let value = divider.midY / bounds.height
-        guard abs(value - fraction) * bounds.height > 0.65 else { return }
-        fraction = min(0.84, max(0.16, value))
-        write?(fraction)
+        let value: Double
+        switch edge {
+        case .top: value = 0
+        case .bottom: value = 1
+        case nil:
+            value = divider.midY / bounds.height
+            guard abs(value - fraction) * bounds.height > 0.65 else { return }
+        }
+        guard value != fraction else { return }
+        fraction = value
+        write?(value)
     }
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
@@ -106,6 +138,7 @@ private final class DividerGuide: NSHostingView<DividerFeedback> {
 
 private struct DividerFeedback: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var edge: VerticalEdge?
     var hovering = false
     var dragging = false
 
@@ -114,14 +147,16 @@ private struct DividerFeedback: View {
         let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.15)
         let line = Rectangle().fill(.gray).frame(height: 1).opacity(dragging ? 1 : 0.75)
         HStack(spacing: 0) {
-            line
+            if edge == nil { line }
             Capsule().fill(.background)
-                .frame(width: 56, height: 12)
+                .frame(width: edge == nil ? 56 : 64, height: edge == nil ? 12 : 14)
                 .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
                 .overlay { Capsule().fill(.primary.opacity(dragging ? 0.65 : 0.45)).frame(width: 34, height: 4) }
-            line
+                .shadow(color: .black.opacity(0.2), radius: edge == nil ? 0 : 2)
+            if edge == nil { line }
         }
         .animation(fade, value: dragging)
+        .offset(y: visible || edge == nil ? 0 : edge == .top ? -20 : 20)
         .opacity(visible ? 1 : 0)
         .animation(fade, value: visible)
         .accessibilityHidden(true)

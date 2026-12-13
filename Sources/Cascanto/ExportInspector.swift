@@ -123,7 +123,7 @@ struct ExportInspector: View {
                         Text(duration).monospacedDigit().foregroundStyle(.secondary)
                     }
                     if session.format == .mp4 {
-                        Text("Full score and piano roll at \(rate, format: .percent) speed.")
+                        Text("\(player.settings.performanceLabel) at \(rate, format: .percent) speed.")
                             .foregroundStyle(.secondary)
                     } else {
                         Text("Full song at its original tempo.").foregroundStyle(.secondary)

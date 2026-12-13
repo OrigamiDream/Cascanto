@@ -155,7 +155,7 @@ actor ProjectPreviewRenderer {
         let stage = Stage(width: 768, height: 432, divider: settings.divider)
         let first = song.notes.first
         let key = stage.key(song: song, tick: first?.tick ?? 0, options: settings.score)
-        let page = try renderer.upload(Engraver().render(song: song, key: key))
+        let page = try key.map { try renderer.upload(Engraver().render(song: song, key: $0)) }
         try Task.checkCancellation()
         return try renderer.still(stage: stage, song: song, time: first?.start ?? 0, settings: settings, page: page)
     }
@@ -175,15 +175,13 @@ actor ProjectPreviewRenderer {
                 note(50, 216, 328, 0), note(69, 232, 308, 3), note(65, 282, 382, 1),
             ],
             tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
-        let stage = Stage(width: 320, height: 161, divider: 0)
-        let roll = CGRect(x: 0, y: stage.split, width: stage.width, height: stage.height - stage.split)
+        let stage = Stage(width: 320, height: 160, divider: 0)
         var images = [RollStyle: CGImage]()
         var settings = Settings()
         settings.keys = .fit
         for style in RollStyle.allCases {
             settings.chooseStyle(style)
-            let image = try renderer.still(stage: stage, song: song, time: 0.12, settings: settings, page: nil)
-            images[style] = image?.cropping(to: roll)
+            images[style] = try renderer.still(stage: stage, song: song, time: 0.12, settings: settings, page: nil)
         }
         return images
     }

@@ -7,6 +7,33 @@ import Testing
 @testable import Cascanto
 
 struct RenderingTests {
+    @Test func singlePaneFramesFillTheStageAndSkipTheHiddenPane() throws {
+        let song = try TestSongs.score()
+        let frame = Frame()
+        let settings = Settings()
+        let note = try #require(song.notes.first)
+        let score = Stage(width: 960, height: 540, divider: 1)
+        let roll = Stage(width: 960, height: 540, divider: 0)
+        let key = try #require(score.key(song: song, tick: note.tick, options: settings.score))
+        #expect(key.height == score.height)
+        let page = try Engraver().render(song: song, key: key)
+
+        // Even a cached score from the previous frame must leave the top row clear.
+        #expect(roll.key(song: song, tick: note.tick, options: settings.score) == nil)
+        let view = frame.make(stage: roll, song: song, time: note.start, settings: settings, page: page)
+        #expect(view.split == 0)
+        #expect(frame.items.first?.rect == Vec(0, 0, 960, view.strike))
+        #expect(frame.items.contains { $0.params.x == 6 })
+        #expect(frame.animating)
+
+        let paper = frame.make(stage: score, song: song, time: note.start, settings: settings, page: page)
+        #expect(paper.split == 540 && paper.strike == 540)
+        #expect(frame.items.first?.rect == Vec(0, 0, 960, 540))
+        #expect(frame.items.contains { $0.params.x == 2 })
+        #expect(frame.items.allSatisfy { $0.params.x <= 2 })
+        #expect(!frame.animating)
+    }
+
     @Test func alignmentAndRanges() {
         let full = PianoLayout(range: .automatic, extent: 0...127, width: 1520)
         #expect(full.pitches == 0...127)
@@ -52,7 +79,7 @@ struct RenderingTests {
         var settings = Settings()
         settings.look.trailLength = 0.5
         let start = try #require(song.notes.first?.start)
-        let key = stage.key(song: song, tick: song.notes[0].tick, options: settings.score)
+        let key = try #require(stage.key(song: song, tick: song.notes[0].tick, options: settings.score))
         let page = try Engraver().render(song: song, key: key)
         func render(_ position: Double, now: Double, clock: Playhead? = nil) {
             _ = frame.make(
@@ -226,7 +253,7 @@ struct RenderingTests {
         settings.highlight = Tint(0.5, 17.0 / 255, 17.0 / 255)
         for width in [640, 1279, 1920] {
             let stage = Stage(width: width, height: width, divider: 0.53)
-            let key = stage.key(song: song, tick: 0, options: settings.score)
+            let key = try #require(stage.key(song: song, tick: 0, options: settings.score))
             let image = try Engraver().render(song: song, key: key)
             let page = try renderer.upload(image)
             let (target, pass) = try renderer.renderTarget(for: stage)
@@ -316,7 +343,7 @@ struct RenderingTests {
                     }
                 }
             }
-            let key = stage.key(song: song, tick: Int(song.map.tick(start)), options: settings.score)
+            let key = try #require(stage.key(song: song, tick: Int(song.map.tick(start)), options: settings.score))
             let page = try renderer.upload(Engraver().render(song: song, key: key))
             var gpu = [Double]()
             var cpu = [Double]()

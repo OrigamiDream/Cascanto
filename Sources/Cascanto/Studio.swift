@@ -168,7 +168,7 @@ struct Performance: View {
                 player: player, song: song, clock: player.clock,
                 position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings)
             )
-            .accessibilityLabel("Grand staff and piano roll")
+            .accessibilityLabel(player.settings.performanceLabel)
             Split(fraction: $player.settings.divider)
         }.clipped()
     }
@@ -527,7 +527,7 @@ struct Inspector: View {
         }
         Section("Workspace") {
             Toggle("Playback summary", isOn: $player.settings.showSummary)
-            percentage("Score height", $player.settings.divider, 0.16...0.84)
+            percentage("Score height", $player.settings.divider, 0...1)
             Button("Reset divider") { player.settings.divider = Settings().divider }
             Button("Reset notation") {
                 var settings = player.settings

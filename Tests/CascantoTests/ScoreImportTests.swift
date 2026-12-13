@@ -246,7 +246,7 @@ struct ScoreImportTests {
         #expect(song.duration == 8.25 && song.measures.count == 3)
         let stage = Stage(width: 1200, height: 700, divider: 0.5)
         let options = ScoreOptions(bars: 3)
-        let page = stage.key(song: song, tick: 0, options: options)
+        let page = try #require(stage.key(song: song, tick: 0, options: options))
         #expect(page.next() == stage.key(song: song, tick: song.measures[2].start, options: options))
         #expect(song.firstBar(ScoreOptions(skipLead: true)) == 1)
     }

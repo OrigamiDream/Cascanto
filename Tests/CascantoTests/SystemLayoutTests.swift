@@ -9,21 +9,21 @@ struct SystemLayoutTests {
         let stage = Stage(width: 1920, height: 1200, divider: 0.52)
         let options = ScoreOptions()
         let starts = (0...31).map { $0 * 5 }
-        var current = stage.key(song: song, tick: 0, options: options)
+        var current = try #require(stage.key(song: song, tick: 0, options: options))
         for first in starts {
             let t = song.measures[first].start
-            let key = stage.key(song: song, tick: t, options: options)
+            let key = try #require(stage.key(song: song, tick: t, options: options))
             #expect(key.first == first && key == current)
             if t > 0 {
-                let prior = stage.key(song: song, tick: t - 1, options: options)
+                let prior = try #require(stage.key(song: song, tick: t - 1, options: options))
                 #expect(prior.first + options.bars - 1 == key.first)
                 #expect(prior.next() == key)
             }
             current = current.next()
         }
         let compact = ScoreOptions(bars: 4, skipLead: true)
-        #expect(stage.key(song: song, tick: 0, options: compact).first == 1)
-        #expect(stage.key(song: song, tick: song.measures[4].start, options: compact).first == 4)
+        #expect(stage.key(song: song, tick: 0, options: compact)?.first == 1)
+        #expect(stage.key(song: song, tick: song.measures[4].start, options: compact)?.first == 4)
     }
 
     @Test func everySystemFitsAndFinalChordKeepsItsGrid() throws {
@@ -31,7 +31,7 @@ struct SystemLayoutTests {
         let stage = Stage(width: 1920, height: 1200, divider: 0.52)
         let options = ScoreOptions()
         let engraver = Engraver()
-        var key = stage.key(song: song, tick: 0, options: options)
+        var key = try #require(stage.key(song: song, tick: 0, options: options))
         var pages = 0
         while key.first < song.measures.count {
             let page = try engraver.render(song: song, key: key)

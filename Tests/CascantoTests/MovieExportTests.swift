@@ -29,6 +29,10 @@ struct MovieExportTests {
         func count() -> Int { MovieExport(song: song, settings: settings, video: video).frameCount }
         // The last attack is at 0.45 s and the held bass key releases at 0.5 s.
         #expect(count() == 60)
+        settings.divider = 1
+        #expect(count() == 15)
+        settings.divider = 0
+        #expect(count() == 60)
         settings.trails = false
         #expect(count() == 22)
         settings.glow = 0
@@ -131,6 +135,7 @@ struct MovieExportTests {
         try original.write(to: url)
         var settings = Settings()
         settings.soundFont = url.appendingPathExtension("sf2")
+        settings.divider = 0
         let song = try phrase()
         var video = MovieSettings(width: 360, height: 640, fps: 25, quality: .high)
         await #expect(throws: CocoaError.self) {
