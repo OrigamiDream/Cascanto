@@ -575,6 +575,18 @@ private final class Paper {
         let independentVoices = voices.values.filter { indices in
             indices.contains { staff[$0].marks.crossBeam == nil }
         }.count
+        // A held chord or a single interjection can change the voice ranks
+        // without changing which part carries the running melody.
+        let runs = voices.values.filter { indices in
+            zip(indices, indices.dropFirst()).contains { a, b in
+                staff[a].rhythm.beams > 0 && staff[b].rhythm.beams > 0 && staff[a].end == staff[b].tick
+            }
+        }
+        let lowRun =
+            !upper
+            && runs.contains { indices in
+                indices.allSatisfy { staff[$0].heads.last!.pitch.step < center }
+            }
         for voice in voices.keys.sorted() {
             let indices = voices[voice]!
             var i = 0
@@ -620,10 +632,7 @@ private final class Paper {
                 let up: Bool
                 let lowAccompaniment =
                     !upper && group.count > 1
-                    && group.allSatisfy {
-                        let heads = staff[$0].heads
-                        return heads.count <= 3 && heads.first!.pitch.step < center
-                    }
+                    && group.allSatisfy { staff[$0].heads.first!.pitch.step < center }
                 if let clef {
                     // Respect explicit stems. In polyphony, odd-numbered written
                     // voices point up on both clefs, including the bass staff.
@@ -639,8 +648,11 @@ private final class Paper {
                         }
                         up = distance < 0
                     }
-                } else if lowAccompaniment {
+                } else if lowAccompaniment || (upper && group.count > 1 && runs.count == 1) {
                     up = true
+                } else if lowRun && first.rhythm.beams == 0 && first.heads.first!.pitch.step > center {
+                    // Keep high held notes on a separate stem from the low beam.
+                    up = false
                 } else if voices.count > 1 {
                     up = voice.isMultiple(of: 2) == upper
                 } else if upper {
@@ -650,10 +662,13 @@ private final class Paper {
                         let heads = staff[k].heads
                         return sum + heads.first!.pitch.step + heads.last!.pitch.step - center * 2
                     }
-                    // Low accompaniment uses an upper beam. Wide block chords
-                    // keep the beam outside the lower staff.
+                    // Flag a block spanning the staff on the outside. A low
+                    // run uses the register of the group, regardless of density.
+                    let spansStaff =
+                        first.heads.first!.pitch.step <= center - 4
+                        && first.heads.last!.pitch.step >= center + 4
                     let limit = first.rhythm.beams == 0 ? 0 : -4 * group.count
-                    up = distance < limit && (group.count == 1 || first.heads.count < 6)
+                    up = distance < limit && !spansStaff
                 }
                 for k in group { result.up[k] = up }
                 if first.rhythm.denominator > 1 { result.beams.append(group) }
@@ -693,6 +708,7 @@ private final class Paper {
         staffIndex: Int = 0
     ) {
         var stems = [Int: Stem](minimumCapacity: staff.count)
+        var tieHeights = [Int: [Double]]()
         let multipleVoices = isWritten && Set(staff.map(\.voice)).count > 1
         var occupied = [Int: Int]()
         var tremolos = [Int: Int]()
@@ -810,6 +826,11 @@ private final class Paper {
                         }
                     }
                     if head.outgoing {
+                        if !isWritten {
+                            // Reserve the crest of an outgoing arc for tuplets
+                            // starting on this beat, including in another voice.
+                            tieHeights[chord.tick, default: []].append(offset + (below ? 1 : -1))
+                        }
                         let target = TieTarget(staff: staffIndex, pitch: head.pitch, tick: chord.end)
                         let clearance = isWritten && r.dots > 0 ? 0.6 + 0.48 * Double(r.dots) : 0
                         pendingTies[target] = TieStart(x: z + edge + clearance, y: offset, below: below, dense: dense)
@@ -861,7 +882,7 @@ private final class Paper {
                     local.append(stem)
                 }
             }
-            if !local.isEmpty { beam(local) }
+            if !local.isEmpty { beam(local, tieHeights: tieHeights) }
         }
         if isWritten { drawTuplets(staff, stems: stems, plan: plan, mid: mid) }
     }
@@ -917,7 +938,7 @@ private final class Paper {
                 tick: stem.chord.tick, top: top, bottom: bottom,
                 up: stem.up))
     }
-    private func beam(_ group: [Stem]) {
+    private func beam(_ group: [Stem], tieHeights: [Int: [Double]] = [:]) {
         let a = group.first!
         let b = group.last!
         let side = a.up ? 1.0 : -1.0
@@ -966,7 +987,11 @@ private final class Paper {
             if !isWritten && r.tuplet > 0 && i % r.tuplet == 0 && i + 1 < group.endIndex {
                 let last = group[min(group.endIndex - 1, i + r.tuplet - 1)]
                 let x = (s.x + last.x) / 2
-                text(String(r.tuplet), x - 0.35, tip(x) - side * 0.94 + 0.45, 1.38, italic: true)
+                var label = a.mid - side * max(3, side * (a.mid - tip(x)) + 1)
+                for crest in tieHeights[s.chord.tick] ?? [] where abs(label - crest) < 1 {
+                    label = crest - side
+                }
+                text(String(r.tuplet), x, label + 0.45, 1.38, italic: true, centered: true)
             }
         }
     }

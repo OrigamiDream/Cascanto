@@ -4,14 +4,17 @@ import Testing
 @testable import Cascanto
 
 struct ScoreTests {
-    private func song(_ values: [(tick: Int, off: Int, pitch: Int)], keys: [Int: Int] = [0: 0], ppq: Int = 480) throws
-        -> Song
-    {
-        let notes = values.map {
-            Note(tick: $0.tick, off: $0.off, pitch: $0.pitch, track: 0, channel: 0, velocity: 100)
+    private typealias Event = (tick: Int, off: Int, pitch: Int)
+
+    private func song(
+        _ values: [Event], keys: [Int: Int] = [0: 0], ppq: Int = 480, additionalTracks: [[Event]] = []
+    ) throws -> Song {
+        let tracks = [values] + additionalTracks
+        let notes = tracks.enumerated().flatMap { track, events in
+            events.map { Note(tick: $0.tick, off: $0.off, pitch: $0.pitch, track: track, channel: 0, velocity: 100) }
         }
         return try Song(
-            id: UUID(), ppq: ppq, tracks: 1, notes: notes, tempos: [0: 500000],
+            id: UUID(), ppq: ppq, tracks: tracks.count, notes: notes, tempos: [0: 500000],
             meters: [0: Meter()], keys: keys, markers: [], controls: [])
     }
 
@@ -118,6 +121,98 @@ struct ScoreTests {
         let notes = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true).filter { !$0.rest }
         #expect(notes.count == 3)
         #expect(notes.allSatisfy { $0.rhythm.tuplet == 3 && $0.end - $0.tick == 32 })
+    }
+
+    @Test func shortBassBlocksLeaveRestsAndLowRunsBeamUp() throws {
+        let pitches = [26, 29, 33, 38, 41, 45, 50, 53, 57]
+        var values = [Event]()
+        for tick in [0, 480] {
+            for pitch in pitches {
+                values.append((tick, tick + (pitch.isMultiple(of: 2) ? 120 : 240), pitch))
+            }
+        }
+        for tick in [1440, 1680] {
+            for pitch in [24, 31, 36, 43, 48, 55] { values.append((tick, tick + 120, pitch)) }
+            values.append((tick + 120, tick + 240, 24))
+        }
+        let midi = try song(values)
+        let left = Notation(song: midi, options: ScoreOptions()).staff(0, upper: false)
+        #expect(left.map(\.tick) == [0, 240, 480, 720, 960, 1440, 1560, 1680, 1800])
+        #expect(left.filter(\.rest).map(\.tick) == [240, 720, 960])
+        #expect(left.prefix(4).allSatisfy { $0.rhythm.denominator == 8 })
+        #expect(left.suffix(4).allSatisfy { $0.rhythm.denominator == 16 })
+        let image = try page(midi, ScoreOptions(bars: 2))
+        func ink(x: Double, y: Double) -> Bool {
+            let col = Int(x * image.scale)
+            let row = Int(y * image.scale)
+            return (-2...2).contains { dx in image.pixels[4 * (row * image.key.width + col + dx)] < 128 }
+        }
+        let bottom = try #require(image.heads.filter { $0.on == 0 }.map(\.y).max())
+        let top = try #require(image.heads.filter { $0.on == 1440 }.map(\.y).min())
+        #expect(ink(x: image.cursor(0) - 0.53, y: bottom + 2.5))
+        #expect(ink(x: image.cursor(1440) + 0.53, y: top - 2.5))
+    }
+
+    @Test func tripletVoiceSurvivesTrackChangesOverlapsAndTheStaffSplit() throws {
+        let midi = try song(
+            [(0, 141, 65), (0, 480, 62), (480, 960, 62), (960, 1092, 65), (1440, 1572, 62)],
+            additionalTracks: [
+                [
+                    (160, 320, 65), (320, 480, 69), (480, 1892, 74), (640, 1882, 77), (800, 960, 81),
+                    (1120, 1400, 65), (1280, 1440, 69), (1600, 1760, 62), (1760, 1920, 57),
+                ],
+                [(0, 610, 77), (0, 1918, 86)],
+                [(0, 192, 89), (240, 480, 91)],
+            ])
+        let score = Notation(song: midi, options: ScoreOptions())
+        let right = score.staff(0, upper: true)
+        let run = right.filter { $0.rhythm.tuplet == 3 }
+        let last = try #require(score.staff(0, upper: false).last)
+        #expect((run + [last]).map(\.tick) == Array(stride(from: 0, to: 1920, by: 160)))
+        #expect((run + [last]).allSatisfy { $0.rhythm.denominator == 8 && $0.end == $0.tick + 160 })
+        #expect(last.rhythm.tuplet == 3 && Set(run.map(\.voice)).count == 1)
+        #expect(right.allSatisfy { $0.rhythm.denominator != 16 })
+        #expect(right.filter { $0.rhythm.tuplet == 0 && $0.rhythm.denominator == 8 }.map(\.tick) == [0, 240])
+        #expect(right.contains { $0.rhythm.denominator == 1 && $0.heads.first?.off == 1918 })
+        let secondBeat = try #require(run.first { $0.tick == 480 })
+        #expect(secondBeat.heads.map(\.off) == [1892, 610])
+        #expect(secondBeat.heads.map(\.incoming) == [false, true])
+        let image = try page(midi)
+        let tied = try #require(image.heads.first { $0.on == 480 && $0.off == 610 })
+        #expect(tied.value == 8)
+        #expect(!active(image, 620).contains { $0.y == tied.y })
+        #expect(active(image, 640).contains { $0.y == tied.y })
+        let straight = Notation(song: midi, options: ScoreOptions(grid: 16))
+        #expect(straight.staff(0, upper: true).allSatisfy { $0.rhythm.tuplet == 0 })
+    }
+
+    @Test func aTrueSixteenthStaysSeparateFromAnOverlappingTriplet() throws {
+        let midi = try song(
+            [(0, 600, 77)], additionalTracks: [[(480, 640, 74), (640, 800, 77), (800, 960, 81)]])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true)
+        let tie = try #require(staff.first { $0.heads.contains(where: \.incoming) })
+        #expect(tie.tick == 480 && tie.end == 600 && tie.rhythm.denominator == 16)
+        #expect(staff.filter { $0.rhythm.tuplet == 3 }.count == 3)
+    }
+
+    @Test func simultaneousHandsDoNotBorrowEachOthersSubdivision() throws {
+        let midi = try song([(0, 120, 43), (0, 160, 72), (160, 320, 74), (320, 480, 76)])
+        let score = Notation(song: midi, options: ScoreOptions())
+        let bass = try #require(score.staff(0, upper: false).first)
+        #expect(bass.rhythm.denominator == 16 && bass.rhythm.tuplet == 0)
+        #expect(score.staff(0, upper: true).filter { $0.rhythm.tuplet == 3 }.count == 3)
+    }
+
+    @Test func interleavedSixteenthsDoNotStretchAcrossBassEighths() throws {
+        let bass: [Event] = (0..<8).map { ($0 * 240, $0 * 240 + 240, $0.isMultiple(of: 2) ? 31 : 43) }
+        let high: [Event] = (0..<4).map { ($0 * 480, $0 * 480 + 384, 55) }
+        let offbeats: [Event] = (0..<4).map { ($0 * 240 + 120, $0 * 240 + 240, 57) }
+        let midi = try song(bass, additionalTracks: [high, offbeats])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: false)
+        #expect(staff.filter { $0.rhythm.denominator == 16 }.map(\.tick) == [120, 360, 600, 840])
+        #expect(staff.filter { $0.rhythm.denominator == 8 }.map(\.tick) == bass.map(\.tick))
+        #expect(staff.filter { $0.rhythm.denominator == 4 }.map(\.tick) == high.map(\.tick))
+        #expect(staff.count == 16)
     }
 
     @Test func tinyReleaseOverlapKeepsItsGateWithoutPrintingATie() throws {

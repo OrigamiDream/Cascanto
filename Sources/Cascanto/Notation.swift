@@ -31,6 +31,13 @@ struct Pitch: Sendable, Hashable {
 struct Rhythm: Sendable {
     let denominator: Int, dots: Int, tuplet: Int, ticks: Double
     var beams: Int { max(0, denominator.trailingZeroBitCount - 2) }
+
+    // Use only with an established triplet grid. Keep the straight value
+    // immediately below it (e.g. 120 ticks versus 160 at 480 PPQ) separate.
+    fileprivate func fitsTriplet(_ gate: Int) -> Bool {
+        tuplet == 3 && Double(gate) > (ticks * 0.75).rounded() && Double(gate) <= ticks * 1.1
+    }
+
     static func table(_ ppq: Int) -> [Self] {
         var result = [Self]()
         for p in 0...8 {
@@ -45,6 +52,11 @@ struct Rhythm: Sendable {
         return result
     }
 }
+
+extension Note {
+    fileprivate var line: Int { track * 16 + Int(channel) }
+}
+
 struct Head: Sendable {
     let pitch: Pitch
     var on: Int, off: Int
@@ -166,6 +178,8 @@ struct Notation {
         let start: Int
         let end: Int
         let rhythm: Rhythm
+        let slot: Int
+        var missingStart: Int?
     }
 
     private func pulses(_ times: [Int], in bar: Measure) -> [Int: Pulse] {
@@ -194,9 +208,12 @@ struct Notation {
                 let from = exact + Int((Double(offset) * step).rounded())
                 let to = exact + Int((Double(offset + 1) * step).rounded())
                 guard to <= bar.end, abs(times[j] - from - (start - exact)) <= 1 else { continue }
-                members.append((times[j], Pulse(start: from, end: to, rhythm: rhythm)))
+                members.append((times[j], Pulse(start: from, end: to, rhythm: rhythm, slot: offset)))
             }
             if members.count >= required {
+                if rhythm.tuplet == 3, members[0].1.slot == 1 {
+                    members[0].1.missingStart = exact
+                }
                 for (raw, pulse) in members where result[raw]?.rhythm.ticks ?? .infinity > step { result[raw] = pulse }
             }
         }
@@ -235,28 +252,61 @@ struct Notation {
 
     private struct Attack {
         let note: Note
-        let pulse: Pulse?
+        var pulse: Pulse?
         var end: Int
+    }
+
+    /// A long note on a tuplet grid can belong to an independent voice.
+    /// Keep the run together only for a short legato overlap or a rolled
+    /// chord whose successive notes release together.
+    private func followsPulse(_ n: Note, _ p: Pulse, at i: Int, ticks: [Int], onsets: [Int: [Note]]) -> Bool {
+        let gate = Double(n.off - n.tick)
+        if gate <= p.rhythm.ticks * 1.32 { return true }
+        guard onsets[p.start]?.count == 1, p.slot + 1 < p.rhythm.tuplet,
+            i + 1 < ticks.count, ticks[i + 1] == p.end, onsets[p.end]?.count == 1, let next = onsets[p.end]?.first,
+            abs(n.pitch - next.pitch) <= 12
+        else { return false }
+        if gate <= 2 * p.rhythm.ticks { return true }
+        let tolerance = max(1, song.ppq / 16)
+        if abs(n.off - next.off) <= tolerance { return true }
+        guard p.slot > 0, i > 0, let prior = onsets[ticks[i - 1]]?.first,
+            abs(Double(p.start - ticks[i - 1]) - p.rhythm.ticks) <= 1
+        else { return false }
+        return abs(n.off - prior.off) <= tolerance
     }
 
     /// Temporal context is local to each instrument. A quick ornament in one
     /// part must never shorten an accompanying chord in another.
     private func groups(in bar: Measure, upper: Bool) -> [Int: [Attack]] {
         var lines = [Int: [Note]]()
+        var otherStaff = [Int: [Int]]()
         song.visit(from: song.map.seconds(bar.start), through: song.map.seconds(bar.end)) { n in
-            guard (n.pitch >= options.splitPitch) == upper, n.tick < bar.end, !releaseTail(n, across: bar.start) else {
-                return
+            guard n.tick < bar.end, !releaseTail(n, across: bar.start) else { return }
+            let line = n.line
+            if (n.pitch >= options.splitPitch) == upper {
+                lines[line, default: []].append(n)
+            } else if options.grid == 0, n.tick >= bar.start, otherStaff[line]?.last != n.tick {
+                otherStaff[line, default: []].append(n.tick)
             }
-            lines[n.track * 16 + Int(n.channel), default: []].append(n)
         }
         let beat = bar.meter.beat(song.ppq)
         var groups = [Int: [Attack]]()
+        var pickups = [Int: Pulse]()
         for line in lines.keys.sorted() {
             if Task.isCancelled { return [:] }
             let notes = lines[line]!
             var times = [Int]()
             for n in notes where n.tick >= bar.start && n.tick != times.last { times.append(n.tick) }
-            let pattern = pulses(times, in: bar)
+            var pattern = pulses(times, in: bar)
+            // A run can cross the split pitch. Use its other attacks as evidence
+            // without letting the opposite hand set the next chord's duration.
+            if let other = otherStaff[line], !times.isEmpty, other != times {
+                let opposite = Set(other)
+                let combined = pulses(opposite.union(times).sorted(), in: bar)
+                for time in times where pattern[time] == nil && !opposite.contains(time) {
+                    pattern[time] = combined[time]
+                }
+            }
             var onsets = [Int: [Note]]()
             for n in notes {
                 let at = start(n.tick, in: bar, pulse: pattern[n.tick])
@@ -270,25 +320,42 @@ struct Notation {
                 let gate = (attacks.lazy.map(\.off).max() ?? at) - at
                 let gap = next - at
                 var groupEnd: Int?
+                // Short, articulated runs can fill their subdivisions. A half-beat
+                // gate before the next beat or a barline leaves a real rest.
                 if gate <= beat, gap <= beat, gap * 2 >= gate, gap <= 2 * gate,
                     gate <= beat / 2 || 4 * gate <= 5 * gap,
-                    next != bar.end || gap * 3 <= gate * 5
+                    (gap < beat && next != bar.end) || gap * 3 <= gate * 5
                 {
                     groupEnd = next
-                } else if gate <= beat / 2 && gap >= beat && Set(attacks.map(\.pitch)).count >= 3 {
-                    groupEnd = min(bar.end, at + beat)
                 } else if gate <= beat / 2 && attacks.count > 1 {
                     groupEnd = at + gate
                 }
                 for n in attacks {
                     var pulse = pattern[n.tick]
-                    if let p = pulse, Double(n.off - n.tick) > p.rhythm.ticks * 1.32 { pulse = nil }
+                    if let p = pulse, !followsPulse(n, p, at: i, ticks: ticks, onsets: onsets) {
+                        pulse = nil
+                    }
                     let shared = gate <= 2 * (n.off - n.tick) && gate <= beat
                     let end = notatedEnd(
                         n, at: at, bar: bar, next: next, groupEnd: shared ? groupEnd : nil, pulse: pulse)
+                    if let p = pulse, let start = p.missingStart, p.start == at && p.end == end {
+                        pickups[start] = Pulse(start: start, end: at, rhythm: p.rhythm, slot: 0)
+                    }
                     groups[at, default: []].append(Attack(note: n, pulse: pulse, end: end))
                 }
             }
+        }
+        // The two offbeats are on one line, but a different track may
+        // supply the first member. Never replace a complete local pattern.
+        for (start, pickup) in pickups {
+            guard var first = groups[start], !first.contains(where: { $0.pulse != nil }) else { continue }
+            for i in first.indices {
+                let n = first[i].note
+                guard n.tick == start, pickup.rhythm.fitsTriplet(n.off - start) else { continue }
+                first[i].pulse = pickup
+                first[i].end = pickup.end
+            }
+            groups[start] = first
         }
         return groups
     }
@@ -330,11 +397,37 @@ struct Notation {
         return min(bar.end, max(at + 1, end))
     }
 
+    /// A note held into a tuplet can release just before its pitch is struck
+    /// again. Give the continuation the same stem as the new attacks in that
+    /// slot. The head keeps its real release, including any gap before reattack.
+    private func joinTupletTies(_ chords: inout [Chord]) {
+        var slots = [Int: Int]()
+        for i in chords.indices where chords[i].rhythm.tuplet == 3 {
+            slots[chords[i].tick] = i
+        }
+        guard !slots.isEmpty else { return }
+        for i in chords.indices where chords[i].rhythm.tuplet == 0 {
+            let chord = chords[i]
+            guard let j = slots[chord.tick], let k = slots[chords[j].end],
+                chords[j].rhythm.denominator == chords[k].rhythm.denominator
+            else { continue }
+            for h in chord.heads.indices.reversed() {
+                let head = chord.heads[h]
+                guard head.incoming, !head.outgoing, chords[j].rhythm.fitsTriplet(head.off - chord.tick),
+                    !chords[j].heads.contains(where: { $0.pitch == head.pitch }),
+                    chords[k].heads.contains(where: { $0.pitch == head.pitch && !$0.incoming })
+                else { continue }
+                chords[j].heads.append(chords[i].heads.remove(at: h))
+            }
+        }
+        chords.removeAll(where: \.rest)
+    }
+
     /// Different tracks can double one chord, but use different gate lengths.
     /// Only reconcile adjacent attacks that provide a rhythmic anchor. A long
     /// sustained line or an interleaved tuplet keeps its own written duration.
     private func alignDoublings(_ attacks: inout [Attack], at: Int, next: Int, in bar: Measure) {
-        guard options.grid == 0, attacks.count > 1 else { return }
+        guard options.grid == 0 else { return }
         let beat = bar.meter.beat(song.ppq)
         let gap = next - at
         let onBeat = (at - bar.start).isMultiple(of: beat)
@@ -347,16 +440,22 @@ struct Notation {
             longest = max(longest, gate)
             if attack.end == at + beat && gate * 4 >= beat * 3 { hasBeat = true }
         }
-        let shortChord =
-            attacks.count >= 3 && gap <= beat / 2 && beat.isMultiple(of: gap) && (beat / gap).nonzeroBitCount == 1
-            && shortest <= gap && longest <= 2 * gap && longest <= beat / 2
-            && attacks.contains { $0.pulse == nil && $0.note.off <= next && $0.end > next }
-        guard shortChord || (onBeat && hasBeat) else { return }
+        // An intervening attack can reclaim padding added on another line.
+        // Shorten only the source that supplied the padded note or chord.
+        var padded = Set<Int>()
+        if gap <= beat / 2, beat.isMultiple(of: gap), (beat / gap).nonzeroBitCount == 1,
+            shortest <= gap, longest <= 2 * gap, longest <= beat / 2
+        {
+            for a in attacks where a.pulse == nil && a.note.off <= next && a.end > next {
+                padded.insert(a.note.line)
+            }
+        }
+        guard !padded.isEmpty || (onBeat && hasBeat) else { return }
         for i in attacks.indices {
             let attack = attacks[i]
             let n = attack.note
             guard n.tick >= bar.start, attack.pulse == nil else { continue }
-            if shortChord, attack.end > next, n.off <= next || attack.end > n.off {
+            if attack.end > next, padded.contains(n.line) {
                 attacks[i].end = next
             } else if onBeat, hasBeat, attack.end < at + beat, (attack.end - at) * 4 >= beat * 3 {
                 attacks[i].end = at + beat
@@ -412,13 +511,14 @@ struct Notation {
                             head.extraGates.append(max(start, gate.lowerBound)..<min(stop, gate.upperBound))
                         }
                         chords[key, default: fragment].heads.append(head)
-                        chords[key]!.source = min(chords[key]!.source, n.track * 16 + Int(n.channel))
+                        chords[key]!.source = min(chords[key]!.source, n.line)
                     }
                 }
             }
             result.append(contentsOf: chords.values)
         }
         result.sort { $0.tick == $1.tick ? $0.end > $1.end : $0.tick < $1.tick }
+        joinTupletTies(&result)
         var cursor = bar.start
         assignVoices(&result, upper: upper)
         var rests = [Chord]()
@@ -453,9 +553,12 @@ struct Notation {
             var best = -1
             var chosen = voices.count
             for (j, voice) in voices.enumerated() where voice.end <= chord.tick {
+                // Completing a tuplet takes precedence over a track change.
+                let continuesTuplet =
+                    voice.end == chord.tick && voice.tuplet != 0 && voice.tuplet == chord.rhythm.tuplet
                 let weight =
                     (voice.end == chord.tick ? 2 : 0) + (voice.source == chord.source ? 4 : 0)
-                    + (voice.tuplet == chord.rhythm.tuplet ? 1 : 0)
+                    + (voice.tuplet == chord.rhythm.tuplet ? 1 : 0) + (continuesTuplet ? 8 : 0)
                 if weight > best {
                     chosen = j
                     best = weight
