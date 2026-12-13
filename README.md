@@ -6,6 +6,8 @@
 
 Cascanto plays MIDI, MusicXML, and MuseScore files on your Mac. Follow the score as notes fall onto the piano keys, or slow down a tricky passage to play along.
 
+![Cascanto showing sheet music above colorful notes falling onto a piano keyboard](.github/Cascanto-Screenshot.png)
+
 ## Download
 
 [Download the latest release](https://github.com/OrigamiDream/Cascanto/releases/latest) for Apple silicon and Intel Macs running macOS 15 or later with Metal support.
