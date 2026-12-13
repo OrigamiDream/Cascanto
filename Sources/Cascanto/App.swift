@@ -257,7 +257,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     }
 
     func makeMenu() -> NSMenu {
-        let menu = NSMenu()
+        let menu = MainMenu()
         func group(_ name: String, in root: NSMenu) -> NSMenu {
             let sub = NSMenu(title: name)
             root.addItem(withTitle: name, action: nil, keyEquivalent: "").submenu = sub
@@ -343,11 +343,37 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     }
 }
 
-private final class StudioWindow: NSWindowController, NSToolbarDelegate {
+final class MainMenu: NSMenu {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Even a disabled menu shortcut consumes the key before the editor gets it.
+        if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+            event.specialKey == .leftArrow || event.specialKey == .rightArrow
+                || event.charactersIgnoringModifiers == " "
+        {
+            let acceptsPlaybackKeys = MainActor.assumeIsolated { [target = event.window] in
+                guard let window = target ?? NSApp.keyWindow, window.isKeyWindow,
+                    let studio = window.windowController as? StudioWindow
+                else { return false }
+                return studio.acceptsPlaybackKeys
+            }
+            if !acceptsPlaybackKeys { return false }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+final class StudioWindow: NSWindowController, NSToolbarDelegate {
     private weak var player: Player?
     private let add = NSToolbarItem.Identifier("AddMIDI")
     private let export = NSToolbarItem.Identifier("ExportMovie")
     private let inspect = NSToolbarItem.Identifier("ShowInspector")
+
+    fileprivate var acceptsPlaybackKeys: Bool {
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        // Rename can leave the document key with a first responder in its popover.
+        guard let view = window.firstResponder as? NSView else { return true }
+        return view.window === window && !(view is NSText)
+    }
 
     func installToolbar(_ player: Player) {
         self.player = player
