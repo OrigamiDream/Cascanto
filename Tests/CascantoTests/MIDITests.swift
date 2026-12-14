@@ -23,6 +23,90 @@ private func decodeSMF(_ data: [UInt8]) throws -> Song {
 }
 
 struct MIDITests {
+    @Test func portChangesKeepOverlappingKeysAndPedalsIndependent() throws {
+        let track: [UInt8] = [
+            0, 0xc0, 73, 0, 0xff, 0x21, 1, 2,  // initial setup before the first port tag
+            0, 0xb0, 64, 127, 0, 0x90, 60, 91,
+            20, 0xff, 0x21, 1, 0, 0, 0xc0, 48, 0, 0x90, 60, 81,
+            30, 0xb0, 123, 0,  // release only port zero
+            10, 0xff, 0x21, 1, 2, 0, 0x80, 60, 0,
+            20, 0xff, 0x21, 1, 0, 0, 0x90, 60, 75, 10, 0x80, 60, 0,
+            20, 0xff, 0x21, 1, 2, 0, 0xb0, 64, 0, 0, 0xff, 0x2f, 0,
+        ]
+        let song = try decodeSMF(smf([track]))
+        #expect(song.midiChannels == [0, 32])
+        #expect(song.notes.map(\.port) == [2, 0, 0])
+        #expect(song.notes.map(\.off) == [60, 50, 90])
+        #expect(song.controls.filter { $0.status == 0xc0 }.map(\.route) == [32, 0])
+        #expect(song.audio.strikes.map(\.route) == [32, 0, 0])
+        #expect(song.audio.strikes.map(\.end) == [110, 50, 90].map(song.map.seconds))
+        #expect(song.duration == song.map.seconds(1920))
+    }
+
+    @Test func editedNotesKeepTheirPortsAcrossProjectAndMIDIExport() throws {
+        let track: [UInt8] = [
+            0, 0xff, 0x21, 1, 2, 0, 0xc0, 73, 0, 0x90, 60, 91,
+            10, 0xff, 0x21, 1, 0, 0, 0xc0, 48, 0, 0x90, 60, 81,
+            10, 0x80, 60, 0, 10, 0xff, 0x21, 1, 2, 0, 0x80, 60, 0, 0, 0xff, 0x2f, 0,
+        ]
+        var file = SongFile(name: "Ports", data: Data(smf([track])))
+        let song = try StandardMIDI().decode(file)
+        #expect(song.notes.map(\.off) == [30, 20])
+        let lanes = EditorTrack.lanes(song)
+        #expect(lanes.map(\.instrument) == ["Strings 1", "Flute"])
+        let flute = try #require(lanes.first { $0.port == 2 })
+        var edits = NoteEdits()
+        edits.put(song.notes[0].adjusted(.body, ticks: 12, semitones: 2), in: song)
+        let clip = NoteClip([song.notes[1]], ppq: song.ppq)
+        edits.put(try clip.notes(at: 14, in: song, lane: flute, firstID: -1)[0], in: song)
+        file.edits = edits
+        let saved = try Project.read(Project(files: [file]).encoded()).files[0]
+        let edited = try StandardMIDI().decode(saved)
+        let data = try MIDIExport(song: edited, source: saved).encoded()
+        let again = try decodeSMF(Array(data))
+        #expect(again.notes.map(\.route) == [0, 32, 32])
+        #expect(again.notes.map(\.pitch) == [60, 62, 60])
+        #expect(again.notes.map(\.off) == [20, 42, 24])
+    }
+
+    @Test func breathFallbackAndOverridesAreScopedToEachPort() throws {
+        let track: [UInt8] = [
+            0, 0xb9, 2, 70, 0, 0x99, 38, 90, 30, 0x89, 38, 0, 0, 0xff, 0x2f, 0,
+        ]
+        let other: [UInt8] = [0, 0xff, 0x21, 1, 3, 0, 0xb9, 11, 103] + track
+        let file = SongFile(name: "Ports", data: Data(smf([other, track])))
+        let song = try StandardMIDI().decode(file)
+        #expect(song.midiChannels == [9, 57])
+        #expect(song.controls.map(\.a) == [11, 2, 2])
+        #expect(song.playbackControls.filter { $0.a == 11 }.map(\.b) == [103, 70])
+        #expect(try MIDIExport(song: song, source: file).encoded() == file.data)
+        var project = Project(files: [file])
+        project.settings.soundFont = PianoBank.system.url
+        project.settings.channelPrograms[9] = .standard(channel: 9)
+        project.settings.channelPrograms[57] = .standard(channel: 57, program: 48)
+        let read = try Project.read(project.encoded())
+        #expect(read.settings.channelPrograms[57]?.percussion == true)
+        #expect(read.settings.channelPrograms[9]?.program == 0)
+        #expect(read.settings.channelPrograms[57]?.program == 48)
+        project.settings.channelPrograms[57] = .standard(channel: 0)
+        #expect(throws: CocoaError.self) { try project.settings.validate() }
+    }
+
+    @Test func breathMirroringVelocityDoesNotApplyTheSameFadeTwice() throws {
+        let levels: [UInt8] = [96, 80, 64, 48]
+        let notes = levels.enumerated().map {
+            Note(tick: $0, off: $0 + 1, pitch: 60, track: 0, channel: 1, velocity: $1)
+        }
+        let cc =
+            levels.enumerated().map { Change(tick: $0, status: 0xb1, a: 2, b: $1) }
+            + [Change(tick: 4, status: 0xb1, a: 2, b: 0)]
+        let playback = Change.forPlayback(cc, notes: notes)
+        #expect(playback.allSatisfy { $0.a == 11 })
+        #expect(playback[3].b > 48 && playback[3].b < playback[0].b)
+        #expect(playback.last?.b == 0)
+        #expect(cc[3].a == 2 && cc[3].b == 48)
+    }
+
     @Test func bundledFilesRetainEveryAttack() throws {
         let expected: [Example: Int] = [.daybreak: 96, .afterglow: 64]
         for example in Example.allCases {

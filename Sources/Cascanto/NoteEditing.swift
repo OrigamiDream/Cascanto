@@ -47,6 +47,8 @@ struct NoteEdits: Equatable, Codable, Sendable {
             } else {
                 guard source.indices.contains(id), source[id].track == note.track, source[id].channel == note.channel
                 else { throw CocoaError(.fileReadCorruptFile) }
+                // Older project edits had no port field. The source owns the route.
+                note.port = source[id].port
                 notes[id] = note
             }
         }

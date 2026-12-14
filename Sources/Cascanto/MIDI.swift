@@ -98,16 +98,18 @@ struct StandardMIDI: SongDecoding {
             r.limit = try r.end(size)
             var tick = 0
             var running: UInt8 = 0
+            var port: UInt8 = 0
+            var hasPort = false
+            let firstControl = controls.count
             // Intrusive queues keep overlapping same-pitch attacks FIFO without removeFirst().
-            var head = [Int](repeating: -1, count: 2048)
-            var tail = head
+            var active = [Int: (head: Int, tail: Int)]()
             var pool = [Pending]()
             var free = -1
             func finish(_ key: Int, release: Int? = nil) {
-                let index = head[key]
-                guard index >= 0 else { return }
+                guard let queue = active[key] else { return }
+                let index = queue.head
                 let attack = pool[index]
-                head[key] = attack.next
+                if attack.next < 0 { active.removeValue(forKey: key) } else { active[key] = (attack.next, queue.tail) }
                 pool[index].next = free
                 free = index
                 if let capture {
@@ -117,7 +119,8 @@ struct StandardMIDI: SongDecoding {
                 notes.append(
                     Note(
                         tick: attack.tick, off: max(attack.tick + 1, tick),
-                        pitch: key % 128, track: track, channel: UInt8(key / 128), velocity: attack.velocity))
+                        pitch: key % 128, track: track, channel: UInt8(MIDIRoute.channel(key / 128)),
+                        velocity: attack.velocity, port: UInt8(MIDIRoute.port(key / 128))))
             }
             var events = 0
             var ended = false
@@ -142,6 +145,15 @@ struct StandardMIDI: SongDecoding {
                         capture?(track, .end(tick: tick))
                         ended = true
                         break
+                    }
+                    if type == 0x21 && count == 1 {
+                        port = try r.byte()
+                        // Some exporters put the first tick-zero port immediately
+                        // after the track's program/volume initialization.
+                        if !hasPort && tick == 0 && pool.isEmpty {
+                            for i in firstControl..<controls.count { controls[i].port = port }
+                        }
+                        hasPort = true
                     }
                     if let capture {
                         capture(track, .message(tick: tick, bytes: Data(r.bytes[eventStart..<end])))
@@ -182,7 +194,7 @@ struct StandardMIDI: SongDecoding {
                     let bytes = kind == 12 || kind == 13 ? Data([status, a]) : Data([status, a, b])
                     capture(track, .message(tick: tick, bytes: bytes))
                 }
-                let channel = Int(status & 15)
+                let channel = MIDIRoute.id(port: port, channel: status)
                 let key = channel * 128 + Int(a)
                 if kind == 9 && b > 0 {
                     let index: Int
@@ -194,21 +206,25 @@ struct StandardMIDI: SongDecoding {
                         index = pool.count
                         pool.append(Pending(tick: tick, velocity: b, event: events - 1))
                     }
-                    if head[key] < 0 { head[key] = index } else { pool[tail[key]].next = index }
-                    tail[key] = index
+                    if let queue = active[key] {
+                        pool[queue.tail].next = index
+                        active[key] = (queue.head, index)
+                    } else {
+                        active[key] = (index, index)
+                    }
                 } else if kind == 8 || kind == 9 {
                     finish(key, release: events - 1)
                 } else if kind == 11 && (a == 120 || a == 123) {
-                    for k in channel * 128..<(channel + 1) * 128 { while head[k] >= 0 { finish(k) } }
-                    if capture == nil { controls.append(Change(tick: tick, status: status, a: 64, b: 0)) }
-                } else if capture == nil, (kind == 11 && [0, 1, 7, 10, 11, 32, 64, 67, 91, 93].contains(a))
+                    for k in channel * 128..<(channel + 1) * 128 { while active[k] != nil { finish(k) } }
+                    if capture == nil { controls.append(Change(tick: tick, status: status, a: 64, b: 0, port: port)) }
+                } else if capture == nil, (kind == 11 && [0, 1, 2, 7, 10, 11, 32, 64, 67, 91, 93].contains(a))
                     || kind == 12 || kind == 14
                 {
-                    controls.append(Change(tick: tick, status: status, a: a, b: b))
+                    controls.append(Change(tick: tick, status: status, a: a, b: b, port: port))
                 }
             }
             guard ended else { throw MIDIError.invalid }
-            for k in head.indices { while head[k] >= 0 { finish(k) } }
+            for k in active.keys.sorted() { while active[k] != nil { finish(k) } }
             r.index = r.limit
         }
         guard capture == nil else { return nil }

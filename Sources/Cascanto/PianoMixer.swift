@@ -36,7 +36,9 @@ private struct Expression: Sendable {
 struct PianoPerformance: Sendable {
     struct Strike: Sendable {
         let start: Double, end: Double
-        let pitch: Int, channel: Int, velocity: Int
+        let pitch: Int, route: Int, velocity: Int
+        var channel: Int { MIDIRoute.channel(route) }
+        fileprivate let slot: Int
         let layered: Bool
     }
     let strikes: [Strike]
@@ -44,15 +46,17 @@ struct PianoPerformance: Sendable {
     fileprivate let bends: [Bool]
     private let index: IntervalIndex<Double>
 
-    init(notes: [Note], controls: [Change], map: TempoMap, duration: Double) {
-        var automation = Array(repeating: [Expression()], count: 16)
-        var pedals = Array(repeating: [Double](), count: 16)
+    init(notes: [Note], controls: [Change], map: TempoMap, duration: Double, routes: [Int]) {
+        // Only active port/channel pairs need per-block automation and pedal state.
+        let slots = Dictionary(uniqueKeysWithValues: routes.enumerated().map { ($1, $0) })
+        var automation = Array(repeating: [Expression()], count: routes.count)
+        var pedals = Array(repeating: [Double](), count: routes.count)
         for c in controls {
             // A program number can coincide with a CC number, e.g. 7 (volume).
             guard c.status >> 4 == 14 || (c.status >> 4 == 11 && [1, 7, 10, 11, 64, 67].contains(c.a)) else {
                 continue
             }
-            let channel = Int(c.status & 15)
+            guard let channel = slots[c.route] else { continue }
             let time = map.seconds(c.tick)
             if c.status >> 4 == 11 && c.a == 64 {
                 if (c.b >= 64) == pedals[channel].count.isMultiple(of: 2) { pedals[channel].append(time) }
@@ -67,7 +71,7 @@ struct PianoPerformance: Sendable {
         self.bends = automation.map { $0.contains { $0.pitch != 1 || $0.modulation != 0 } }
         // Repeated strikes damp the previous pedal resonance of that string.
         // They never shorten the MIDI gate of a key that is physically held.
-        var next = [Double](repeating: duration, count: 16 * 128)
+        var next = [Double](repeating: duration, count: routes.count * 128)
         var plan = [Strike]()
         plan.reserveCapacity(notes.count)
         var stop = notes.count
@@ -87,7 +91,7 @@ struct PianoPerformance: Sendable {
             let layered = variants.count > 384
             for i in (first..<stop).reversed() {
                 let n = notes[i]
-                let ch = Int(n.channel)
+                let ch = slots[n.route]!
                 let pedal = pedals[ch]
                 let key = ch * 128 + n.pitch
                 var end = n.end
@@ -101,8 +105,8 @@ struct PianoPerformance: Sendable {
                 }
                 plan.append(
                     Strike(
-                        start: n.start, end: end, pitch: n.pitch, channel: ch, velocity: Int(n.velocity),
-                        layered: layered))
+                        start: n.start, end: end, pitch: n.pitch, route: n.route, velocity: Int(n.velocity),
+                        slot: ch, layered: layered))
             }
             stop = first
         }
@@ -142,7 +146,7 @@ final class PianoMixer {
     private var voices = [Voice]()
     private var next: Int
     private var frame = 0
-    private var states = [Int](repeating: 0, count: 16)
+    private var states: [Int]
     private(set) var attacks = 0
 
     init(
@@ -151,6 +155,7 @@ final class PianoMixer {
     ) throws {
         self.samples = samples
         self.performance = performance
+        states = Array(repeating: 0, count: performance.channels.count)
         self.position = position
         self.rate = rate
         self.velocity = settings.velocity
@@ -183,8 +188,8 @@ final class PianoMixer {
         let bank = try samples(strike)
         let shortTap = force <= 32 && off - start < Int(rate * 0.1)
         let tail = bank.isPercussion ? drumRelease : (shortTap ? shortRelease : release)
-        let channel = performance.channels[strike.channel]
-        let bent = performance.bends[strike.channel]
+        let channel = performance.channels[strike.slot]
+        let bent = performance.bends[strike.slot]
         let length = Double(off - start + tail.count) * (bent ? 1.14 : 1)
         // Round up to reduce cache churn as neighboring note lengths vary.
         let quantum = Int(rate / 8)
@@ -196,12 +201,12 @@ final class PianoMixer {
         var phase = 0.0
         if start < 0 {
             let prior = channel[max(0, channel.boundary { $0.time > strike.start } - 1)]
-            let current = channel[states[strike.channel]]
+            let current = channel[states[strike.slot]]
             phase = max(0, (current.sourceTime(position) - prior.sourceTime(strike.start)) * slope)
         }
         voices.append(
             Voice(
-                sample: sample, channel: strike.channel, start: start, release: off, stop: off + tail.count,
+                sample: sample, channel: strike.slot, start: start, release: off, stop: off + tail.count,
                 gain: gain * gain, tail: tail, loop: span > count, damp: bank.isPiano, phase: phase))
         attacks += 1
     }

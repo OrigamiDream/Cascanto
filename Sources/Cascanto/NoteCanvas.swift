@@ -399,7 +399,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             ?? song.nearbyVelocity(at: start, line: lane.id) ?? 80
         let note = Note(
             tick: start, off: end, pitch: pitch, track: lane.track, channel: lane.channel, velocity: velocity,
-            id: nextID)
+            id: nextID, port: lane.port)
         commit(note)
     }
 

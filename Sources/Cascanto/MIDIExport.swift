@@ -36,7 +36,7 @@ struct MIDIExport: Sendable {
             let track = firstStaff[change.status & 15] ?? 0
             var bytes = Data([change.status, change.a])
             if change.status >> 4 != 0xc { bytes.append(change.b) }
-            tracks[track].events.append((change.tick, bytes))
+            tracks[track].events.append((change.tick, bytes, change.port))
         }
         for (i, note) in song.notes.enumerated() {
             if i.isMultiple(of: 8192) { try Task.checkCancellation() }
@@ -53,7 +53,7 @@ struct MIDIExport: Sendable {
         var pairs = [(tick: Int, track: Int, attack: Int, release: Int?)]()
         _ = try StandardMIDI().read(source) { track, event in
             switch event {
-            case let .message(tick, bytes): tracks[track].events.append((tick, bytes))
+            case let .message(tick, bytes): tracks[track].events.append((tick, bytes, nil))
             case let .end(tick): ends[track] = tick
             case let .pair(tick, attack, release): pairs.append((tick, track, attack, release))
             }
@@ -75,15 +75,17 @@ struct MIDIExport: Sendable {
             }
             let pair = pairs[note.id]
             let pitch = UInt8(note.pitch)
-            tracks[pair.track].events[pair.attack] = (note.tick, Data([0x90 | note.channel, pitch, note.velocity]))
+            tracks[pair.track].events[pair.attack] = (
+                note.tick, Data([0x90 | note.channel, pitch, note.velocity]), note.port)
             // A velocity-only change must leave even a zero-length or implicit
             // release exactly as it was encoded.
             if note.sameNotation(as: song.sourceNotes[note.id]) { continue }
             if let release = pair.release {
                 tracks[pair.track].events[release].tick = note.off
                 tracks[pair.track].events[release].bytes[1] = pitch
+                tracks[pair.track].events[release].port = note.port
             } else {
-                tracks[pair.track].events.append((note.off, Data([0x80 | note.channel, pitch, 0])))
+                tracks[pair.track].events.append((note.off, Data([0x80 | note.channel, pitch, 0]), note.port))
             }
         }
         var file = Data("MThd".utf8) + Data([0, 0, 0, 6]) + source.data[8..<14]
@@ -98,7 +100,7 @@ struct MIDIExport: Sendable {
             guard (1...0xff_ffff).contains(micros) else { throw EncodingError.tempo }
             var bytes = Data([0xff, 0x51, 3])
             bytes.appendNumber(micros, bytes: 3)
-            track.events.append((tempo.tick, bytes))
+            track.events.append((tempo.tick, bytes, nil))
         }
         var previous: Meter?
         for bar in song.measures {
@@ -107,14 +109,14 @@ struct MIDIExport: Sendable {
                 guard meter.unit.nonzeroBitCount == 1 else { throw EncodingError.meter }
                 let count = UInt8(meter.count)
                 let exponent = UInt8(meter.unit.trailingZeroBitCount)
-                track.events.append((bar.start, Data([0xff, 0x58, 4, count, exponent, 24, 8])))
+                track.events.append((bar.start, Data([0xff, 0x58, 4, count, exponent, 24, 8]), nil))
             }
             // Re-establish the downbeat after a pickup or other short bar.
             previous = bar.end - bar.start == song.ppq * 4 * meter.count / meter.unit ? meter : nil
         }
         for key in song.keys {
             let fifths = UInt8(bitPattern: Int8(key.fifths))
-            track.events.append((key.tick, Data([0xff, 0x59, 2, fifths, 0])))
+            track.events.append((key.tick, Data([0xff, 0x59, 2, fifths, 0]), nil))
         }
         for marker in song.markers { track.text(0x06, marker.name, at: marker.tick) }
         return track
@@ -131,19 +133,19 @@ struct MIDIExport: Sendable {
     }
 
     private struct Track {
-        var events: [(tick: Int, bytes: Data)] = []
+        var events: [(tick: Int, bytes: Data, port: UInt8?)] = []
 
         mutating func add(_ note: Note) {
             let pitch = UInt8(note.pitch)
-            events.append((note.tick, Data([0x90 | note.channel, pitch, note.velocity])))
-            events.append((note.off, Data([0x80 | note.channel, pitch, 0])))
+            events.append((note.tick, Data([0x90 | note.channel, pitch, note.velocity]), note.port))
+            events.append((note.off, Data([0x80 | note.channel, pitch, 0]), note.port))
         }
 
         mutating func text(_ type: UInt8, _ value: String, at tick: Int) {
             var bytes = Data([0xff, type])
             bytes.appendVariable(value.utf8.count)
             bytes.append(contentsOf: value.utf8)
-            events.append((tick, bytes))
+            events.append((tick, bytes, nil))
         }
 
         mutating func write(to file: inout Data, end: Int) throws {
@@ -151,6 +153,7 @@ struct MIDIExport: Sendable {
             // Preserve the relative order of events on the same tick.
             events.sort { $0.tick < $1.tick }
             var data = Data()
+            var port: UInt8 = 0
             var tick = 0
             func advance(to next: Int) {
                 // A MIDI delta has at most four bytes. Bridge longer rests
@@ -167,7 +170,16 @@ struct MIDIExport: Sendable {
                 if i.isMultiple(of: 8192) { try Task.checkCancellation() }
                 guard !event.bytes.isEmpty else { continue }
                 advance(to: max(0, event.tick))
-                data.append(event.bytes)
+                // A moved or inserted note can cross a port change. Restore the
+                // original port immediately so subsequent messages keep their route.
+                if let target = event.port, target != port {
+                    data.append(contentsOf: [0xff, 0x21, 1, target, 0])
+                    data.append(event.bytes)
+                    data.append(contentsOf: [0, 0xff, 0x21, 1, port])
+                } else {
+                    if event.bytes.count == 4, event.bytes.starts(with: [0xff, 0x21, 1]) { port = event.bytes[3] }
+                    data.append(event.bytes)
+                }
             }
             advance(to: max(tick, end))
             data.append(contentsOf: [0xff, 0x2f, 0])

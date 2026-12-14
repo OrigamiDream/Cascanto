@@ -54,7 +54,7 @@ struct Rhythm: Sendable {
 }
 
 extension Note {
-    var line: Int { track * 16 + Int(channel) }
+    var line: Int { MIDIRoute.line(track: track, port: port, channel: channel) }
 }
 
 struct Head: Sendable {

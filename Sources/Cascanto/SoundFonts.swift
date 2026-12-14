@@ -9,7 +9,8 @@ struct SoundFontProgram: Identifiable, Sendable {
         var percussion: Bool { msb == kAUSampler_DefaultPercussionBankMSB }
 
         static func standard(channel: Int, program: UInt8 = 0) -> Self {
-            let bank = channel == 9 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB
+            let bank =
+                MIDIRoute.percussion(channel) ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB
             return Self(msb: UInt8(bank), lsb: 0, program: program)
         }
     }
@@ -193,7 +194,7 @@ struct SoundFontPreferences: View {
     }
 }
 
-/// MIDI programs belong to channels, which can be shared by several tracks or staves.
+/// Tracks on the same MIDI port and channel share an instrument.
 struct ChannelInstruments: View {
     let file: URL
     let channels: [Int]
@@ -241,17 +242,20 @@ struct ChannelInstruments: View {
     ]
 
     @ViewBuilder private func channelMenu(_ channel: Int, programs: [SoundFontProgram]) -> some View {
-        let choices = programs.filter { $0.id.percussion == (channel == 9) }
+        let choices = programs.filter { $0.id.percussion == MIDIRoute.percussion(channel) }
         let selection = settings.channelPrograms[channel]
         let name = choices.first { $0.id == selection }?.name
-        LabeledContent(channel == 9 ? "10 · Drums" : "Channel \(channel + 1)") {
+        let number = MIDIRoute.channel(channel) + 1
+        let label = MIDIRoute.percussion(channel) ? "10 · Drums" : "Channel \(number)"
+        let prefix = (channels.last ?? 0) >= 16 ? "Port \(MIDIRoute.port(channel)) · " : ""
+        LabeledContent(prefix + label) {
             if choices.isEmpty {
                 Text("System bank").foregroundStyle(.secondary)
             } else {
                 Menu(name ?? "Follow song") {
                     Button("Follow song") { settings.channelPrograms[channel] = nil }
                     Divider()
-                    if choices.count <= 24 || channel == 9 {
+                    if choices.count <= 24 || MIDIRoute.percussion(channel) {
                         options(choices, channel: channel)
                     } else {
                         let groups = Dictionary(grouping: choices) { Int($0.id.program) / 8 }

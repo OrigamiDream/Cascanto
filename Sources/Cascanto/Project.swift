@@ -188,7 +188,8 @@ struct Settings: Codable, Equatable, Sendable {
             (0.10...0.45).contains(look.keyHeight),
             soundFont?.isFileURL != false,
             channelPrograms.allSatisfy({ channel, id in
-                soundFont != nil && (0..<16).contains(channel) && (channel == 9) == id.percussion
+                soundFont != nil && (0..<MIDIRoute.count).contains(channel)
+                    && MIDIRoute.percussion(channel) == id.percussion
                     && id.msb < 128 && id.lsb < 128 && id.program < 128
             })
         else { throw CocoaError(.fileReadCorruptFile) }

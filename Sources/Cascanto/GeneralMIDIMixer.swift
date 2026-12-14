@@ -7,11 +7,11 @@ protocol PCMRenderer: AnyObject {
 
 extension PianoMixer: PCMRenderer {}
 
-/// One Apple DLS synth per performance. All channels share its sample clock and
+/// One Apple DLS synth per active MIDI port. All ports share the sample clock and
 /// the existing producer, limiter and device clock. No work runs on the UI thread.
 final class GeneralMIDIMixer: PCMRenderer {
     private struct Event {
-        let frame: Int
+        let frame: Int, port: Int
         let status, a, b: UInt8
 
         // Release a previous note before changing its program or striking it again.
@@ -24,7 +24,18 @@ final class GeneralMIDIMixer: PCMRenderer {
         }
     }
 
-    private let synth: AudioUnit
+    private final class Synth {
+        let unit: AudioUnit
+        init(format: AVAudioFormat) throws { unit = try makeSynth(format: format) }
+        deinit {
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+    }
+
+    private let synths: [Int: Synth]
+    private let ports: [Int]
+    private let mixBuffer: AVAudioPCMBuffer?
     private var events: [Event] = []
     private var next = 0
     private var frame = 0
@@ -54,13 +65,18 @@ final class GeneralMIDIMixer: PCMRenderer {
         }
     }
 
-    deinit {
-        AudioUnitUninitialize(synth)
-        AudioComponentInstanceDispose(synth)
-    }
-
     init(song: Song, position: Double, format: AVAudioFormat, settings: Settings) throws {
-        synth = try Self.makeSynth(format: format)
+        ports = Set(song.midiChannels.map(MIDIRoute.port)).sorted()
+        synths = try Dictionary(uniqueKeysWithValues: ports.map { ($0, try Synth(format: format)) })
+        if ports.count > 1 {
+            guard
+                let mix = AVAudioPCMBuffer(
+                    pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
+            else { throw CocoaError(.featureUnsupported) }
+            mixBuffer = mix
+        } else {
+            mixBuffer = nil
+        }
         let slope = format.sampleRate / settings.rate
         // A short discarded pre-roll restores attacks and reverb on a seek.
         // Reconstruct earlier channel state in musical order, including the
@@ -68,20 +84,23 @@ final class GeneralMIDIMixer: PCMRenderer {
         let warmup = min(Int((position * slope).rounded()), Int(format.sampleRate * 0.3))
         let origin = position - Double(warmup) / slope
         func at(_ time: Double) -> Int { Int(((time - position) * slope).rounded()) + warmup }
-        for c in song.controls {
+        for c in song.playbackControls {
             // PianoPerformance already extends release times through pedal-up.
-            if c.status >> 4 == 11 && c.a == 64 { continue }
-            events.append(Event(frame: at(song.map.seconds(c.tick)), status: c.status, a: c.a, b: c.b))
+            if c.status >> 4 == 11 && (c.a == 64 || c.a == 2) { continue }
+            guard synths[Int(c.port)] != nil else { continue }
+            events.append(
+                Event(frame: at(song.map.seconds(c.tick)), port: Int(c.port), status: c.status, a: c.a, b: c.b))
         }
         func add(_ strike: PianoPerformance.Strike) {
             let start = at(strike.start)
             let end = max(start + 1, at(strike.end))
             guard end > 0 else { return }
             let ch = UInt8(strike.channel)
+            let port = MIDIRoute.port(strike.route)
             let key = UInt8(strike.pitch)
             let force = UInt8(max(1, min(127, (Double(strike.velocity) * settings.velocity).rounded())))
-            events.append(Event(frame: start, status: 0x90 | ch, a: key, b: force))
-            events.append(Event(frame: end, status: 0x80 | ch, a: key, b: 0))
+            events.append(Event(frame: start, port: port, status: 0x90 | ch, a: key, b: force))
+            events.append(Event(frame: end, port: port, status: 0x80 | ch, a: key, b: 0))
         }
         for strike in song.audio.held(at: origin) { add(strike) }
         let first = song.audio.strikes.boundary { $0.start >= origin }
@@ -106,15 +125,32 @@ final class GeneralMIDIMixer: PCMRenderer {
             let event = events[next]
             let offset = UInt32(max(0, event.frame - frame))
             try Self.check(
-                MusicDeviceMIDIEvent(synth, UInt32(event.status), UInt32(event.a), UInt32(event.b), offset))
+                MusicDeviceMIDIEvent(
+                    synths[event.port]!.unit, UInt32(event.status), UInt32(event.a), UInt32(event.b), offset))
             next += 1
         }
-        var flags: AudioUnitRenderActionFlags = []
         var stamp = AudioTimeStamp()
         stamp.mFlags = .sampleTimeValid
         stamp.mSampleTime = Double(frame)
         buffer.frameLength = AVAudioFrameCount(count)
-        try Self.check(AudioUnitRender(synth, &flags, &stamp, 0, buffer.frameLength, buffer.mutableAudioBufferList))
+        if ports.isEmpty {
+            for ch in 0..<2 { buffer.floatChannelData![ch].update(repeating: 0, count: count) }
+        }
+        for (i, port) in ports.enumerated() {
+            let output = i == 0 ? buffer : mixBuffer!
+            output.frameLength = buffer.frameLength
+            var flags: AudioUnitRenderActionFlags = []
+            try Self.check(
+                AudioUnitRender(
+                    synths[port]!.unit, &flags, &stamp, 0, buffer.frameLength, output.mutableAudioBufferList))
+            if i > 0 {
+                for ch in 0..<2 {
+                    let dst = buffer.floatChannelData![ch]
+                    let src = output.floatChannelData![ch]
+                    for j in 0..<count { dst[j] += src[j] }
+                }
+            }
+        }
         frame += count
     }
 }
@@ -127,7 +163,7 @@ final class SoundFontEnsemble {
     private let file: URL
     private let format: AVAudioFormat
     private let patches: Set<Patch>
-    private var changes = Array(repeating: [(time: Double, patch: Patch)](), count: 16)
+    private var changes = [Int: [(time: Double, patch: Patch)]]()
     private var samplers = [(patch: Patch, samples: PianoSamples)]()
 
     init(file: URL, song: Song, format: AVAudioFormat, overrides: [Int: SoundFontProgram.ID]) throws {
@@ -137,7 +173,7 @@ final class SoundFontEnsemble {
         let available = patches
         var systemPatches: Set<Patch>?
         func resolve(_ id: Patch, channel: Int) throws -> Patch {
-            if id.percussion == (channel == 9), available.contains(id) { return id }
+            if id.percussion == MIDIRoute.percussion(channel), available.contains(id) { return id }
             // SoundFonts expose variations as an LSB. GS files often send that
             // same bank number in CC0, and channel 10 defaults to the drum bank.
             let base = Patch.standard(channel: channel, program: id.program)
@@ -151,28 +187,30 @@ final class SoundFontEnsemble {
             return system.contains(base) ? base : .standard(channel: channel)
         }
 
-        var pending = (0..<16).map { Patch.standard(channel: $0) }
+        var pending = [Int: Patch]()
         for ch in song.midiChannels {
-            changes[ch].append((0, try resolve(overrides[ch] ?? pending[ch], channel: ch)))
+            let patch = Patch.standard(channel: ch)
+            pending[ch] = patch
+            changes[ch] = [(0, try resolve(overrides[ch] ?? patch, channel: ch))]
         }
         for event in song.controls {
-            let ch = Int(event.status & 15)
-            guard overrides[ch] == nil, !changes[ch].isEmpty else { continue }
+            let ch = event.route
+            guard overrides[ch] == nil, var patch = pending[ch] else { continue }
             // Bank Select takes effect only with the next Program Change.
             switch (event.status >> 4, event.a) {
-            case (11, 0): pending[ch].msb = event.b
-            case (11, 32): pending[ch].lsb = event.b
+            case (11, 0): patch.msb = event.b
+            case (11, 32): patch.lsb = event.b
             case (12, _):
-                pending[ch].program = event.a
-                let patch = try resolve(pending[ch], channel: ch)
-                changes[ch].append((song.map.seconds(event.tick), patch))
-            default: break
+                patch.program = event.a
+                changes[ch, default: []].append((song.map.seconds(event.tick), try resolve(patch, channel: ch)))
+            default: continue
             }
+            pending[ch] = patch
         }
     }
 
     func samples(for strike: PianoPerformance.Strike) throws -> PianoSamples {
-        let timeline = changes[strike.channel]
+        let timeline = changes[strike.route]!
         let index = timeline.boundary { $0.time > strike.start } - 1
         let patch = timeline[index].patch
         if let cached = samplers.firstIndex(where: { $0.patch == patch }) {

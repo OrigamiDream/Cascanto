@@ -482,10 +482,9 @@ private final class Paper {
         var tempoX = -Double.infinity
         var lastBPM = 0
         var pedals: [(x: Double, down: Bool)] = []
-        var pedalChannels: UInt16 = 0
+        var pedalChannels = Set<Int>()
         func pedal(_ event: Change) {
-            let channel = UInt16(1) << (event.status & 15)
-            if event.b >= 64 { pedalChannels |= channel } else { pedalChannels &= ~channel }
+            if event.b >= 64 { pedalChannels.insert(event.route) } else { pedalChannels.remove(event.route) }
         }
         if options.annotate {
             // Recover the pedal state on a backwards seek before merging channel transitions.
@@ -525,15 +524,15 @@ private final class Paper {
                 let firstControl = song.controls.boundary { $0.tick >= m.start }
                 for item in song.controls.dropFirst(firstControl).prefix(while: { $0.tick < m.end })
                 where item.a == 64 && item.status >> 4 == 11 {
-                    let wasDown = pedalChannels != 0
+                    let wasDown = !pedalChannels.isEmpty
                     pedal(item)
-                    guard wasDown != (pedalChannels != 0) else { continue }
+                    guard wasDown != (!pedalChannels.isEmpty) else { continue }
                     let u = point(item.tick)
                     if let previous = pedals.last, u - previous.x < 2.5 {
                         if previous.down { continue }
                         pedals.removeLast()
                     }
-                    pedals.append((u, pedalChannels != 0))
+                    pedals.append((u, !pedalChannels.isEmpty))
                 }
             }
             drawStaff(a, plan: topLine, upper: true, mid: upper, measure: m)

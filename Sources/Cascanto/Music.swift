@@ -105,6 +105,22 @@ struct Meter: Equatable, Sendable {
 struct Measure: Sendable {
     let start: Int, end: Int, meter: Meter
 }
+
+/// A port owns a full set of channels. Port zero keeps the original project
+/// keys 0...15, so existing instrument overrides retain their meaning.
+enum MIDIRoute {
+    static let count = 256 * 16
+    static func id(port: UInt8, channel: UInt8) -> Int { Int(port) * 16 + Int(channel & 15) }
+    static func port(_ id: Int) -> Int { id / 16 }
+    static func channel(_ id: Int) -> Int { id % 16 }
+    static func percussion(_ id: Int) -> Bool { channel(id) == 9 }
+
+    // Keep the original track/channel lane IDs on port zero. SMF track indices are 16-bit.
+    static func line(track: Int, port: UInt8, channel: UInt8) -> Int {
+        (Int(port) << 20) | (track << 4) | Int(channel)
+    }
+}
+
 struct Note: Sendable, Equatable, Codable {
     var tick: Int
     var off: Int
@@ -113,11 +129,72 @@ struct Note: Sendable, Equatable, Codable {
     let channel: UInt8
     var velocity: UInt8
     var id = 0
+    var port: UInt8 = 0
+    var route: Int { MIDIRoute.id(port: port, channel: channel) }
     var start = 0.0, end = 0.0
-    private enum CodingKeys: CodingKey { case tick, off, pitch, track, channel, velocity, id }
+    private enum CodingKeys: CodingKey { case tick, off, pitch, track, channel, velocity, id, port }
 }
+
+extension Note {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            tick: try values.decode(Int.self, forKey: .tick), off: try values.decode(Int.self, forKey: .off),
+            pitch: try values.decode(Int.self, forKey: .pitch), track: try values.decode(Int.self, forKey: .track),
+            channel: try values.decode(UInt8.self, forKey: .channel), velocity: try values.decode(UInt8.self, forKey: .velocity),
+            id: try values.decode(Int.self, forKey: .id), port: try values.decodeIfPresent(UInt8.self, forKey: .port) ?? 0)
+    }
+}
+
 struct Change: Sendable {
     let tick: Int, status: UInt8, a: UInt8, b: UInt8
+    var port: UInt8 = 0
+    var route: Int { MIDIRoute.id(port: port, channel: status) }
+
+    /// Use breath as an expression fallback only on routes without an authored
+    /// CC11 curve. Keep the source messages verbatim for inspection and export.
+    static func forPlayback(_ controls: [Change], notes: [Note]) -> [Change] {
+        var breath = Set<Int>()
+        var expression = Set<Int>()
+        for c in controls where c.status >> 4 == 11 {
+            if c.a == 2 && c.b > 0 { breath.insert(c.route) }
+            if c.a == 11 { expression.insert(c.route) }
+        }
+        breath.subtract(expression)
+        guard !breath.isEmpty else { return controls }
+
+        // Some notation exports duplicate the same dynamics in velocity and
+        // CC2. Require repeated matches at different levels before softening
+        // the additional gain. Both sequences are in absolute tick order.
+        var levels = [Int: UInt8]()
+        var counts = [Int: (total: Int, matches: Int, low: UInt8, high: UInt8)]()
+        var next = 0
+        for note in notes where breath.contains(note.route) {
+            while next < controls.count && controls[next].tick <= note.tick {
+                let c = controls[next]
+                if c.status >> 4 == 11 && c.a == 2 { levels[c.route] = c.b }
+                next += 1
+            }
+            guard let level = levels[note.route] else { continue }
+            var stats = counts[note.route] ?? (0, 0, 127, 0)
+            stats.total += 1
+            if level == note.velocity {
+                stats.matches += 1
+                stats.low = min(stats.low, level)
+                stats.high = max(stats.high, level)
+            }
+            counts[note.route] = stats
+        }
+        let mirrored = counts.filter { _, n in n.matches >= 4 && n.matches * 5 >= n.total * 4 && n.low < n.high }
+        var playback = controls
+        for (i, c) in controls.enumerated() where c.status >> 4 == 11 && c.a == 2 && breath.contains(c.route) {
+            // The player squares CC11. Use a gentle square-root amplitude
+            // response for duplicated dynamics, preserving silence and full scale.
+            let level = mirrored[c.route] == nil ? c.b : UInt8((127 * sqrt(sqrt(Double(c.b) / 127))).rounded())
+            playback[i] = Change(tick: c.tick, status: c.status, a: 11, b: level, port: c.port)
+        }
+        return playback
+    }
 }
 struct KeyChange: Sendable {
     let tick: Int, fifths: Int
@@ -141,6 +218,7 @@ struct Song: Sendable {
     let keys: [KeyChange]
     let markers: [Marker]
     let controls: [Change]
+    let playbackControls: [Change]
     let duration: Double
     let lastNoteEnd: Double
     let extent: ClosedRange<Int>
@@ -203,30 +281,31 @@ struct Song: Sendable {
                     || ($0.status >> 4 == 11 && ($0.a == 0 || $0.a == 32) && $0.b != 0)
             }
             || sorted.contains { $0.channel == 9 }
+        playbackControls = Change.forPlayback(self.controls, notes: sorted)
         var low = 127
         var high = 0
-        var lastOff = [Int](repeating: -1, count: 16)
+        var lastOff = [Int: Int]()
         for i in sorted.indices {
             if i.isMultiple(of: 8192) { try Task.checkCancellation() }
             low = min(low, sorted[i].pitch)
             high = max(high, sorted[i].pitch)
-            let ch = Int(sorted[i].channel)
-            lastOff[ch] = max(lastOff[ch], sorted[i].off)
+            let ch = sorted[i].route
+            lastOff[ch] = max(lastOff[ch] ?? 0, sorted[i].off)
         }
-        midiChannels = lastOff.indices.filter { lastOff[$0] >= 0 }
-        let lastRelease = max(0, lastOff.max() ?? 0)
+        midiChannels = lastOff.keys.sorted()
+        let lastRelease = lastOff.values.max() ?? 0
         lastNoteEnd = timeline.seconds(lastRelease)
         // Preserve the audible tail of a held final chord. Empty track padding
         // or unrelated controller events must not create silent bars.
         var finalTick = max(1, lastRelease)
-        var pedalDown = [Bool](repeating: false, count: 16)
+        var pedalDown = Set<Int>()
         for c in self.controls where c.status >> 4 == 11 && c.a == 64 {
-            let ch = Int(c.status & 15)
-            if c.tick <= lastOff[ch] {
-                pedalDown[ch] = c.b >= 64
-            } else if pedalDown[ch] && c.b < 64 {
+            let ch = c.route
+            guard let off = lastOff[ch] else { continue }
+            if c.tick <= off {
+                if c.b >= 64 { pedalDown.insert(ch) } else { pedalDown.remove(ch) }
+            } else if c.b < 64 && pedalDown.remove(ch) != nil {
                 finalTick = max(finalTick, c.tick)
-                pedalDown[ch] = false
             }
         }
         extent = high < low ? 21...108 : low...high
@@ -261,7 +340,8 @@ struct Song: Sendable {
         // original cutoff for a sustain pedal with no matching pedal-up.
         duration = max(performanceDuration, timeline.seconds(measures.last?.end ?? 0))
         try Task.checkCancellation()
-        audio = PianoPerformance(notes: sorted, controls: self.controls, map: timeline, duration: performanceDuration)
+        audio = PianoPerformance(
+            notes: sorted, controls: playbackControls, map: timeline, duration: performanceDuration, routes: midiChannels)
         if let written, let edits { self.written = try revisedScore(written, edits: edits) }
     }
     func key(_ tick: Int) -> Int { keys[max(0, keys.boundary { $0.tick > tick } - 1)].fifths }

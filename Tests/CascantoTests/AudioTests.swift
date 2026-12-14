@@ -470,6 +470,46 @@ struct AudioTests {
 }
 
 extension AudioTests {
+    @Test func sameChannelOnDifferentPortsPlaysBothProgramsAndSeeksIndependently() async throws {
+        let bank = try #require(Bundle.module.url(forResource: "Loop", withExtension: "sf3"))
+        let out = try OfflinePiano()
+        func track(_ port: UInt8, _ program: UInt8) -> [UInt8] {
+            [
+                0, 0xc0, program, 0, 0xff, 0x21, 1, port, 0, 0x90, 60, 80,
+                0x87, 0x40, 0x80, 60, 0, 0, 0xff, 0x2f, 0,
+            ]
+        }
+        let a = track(0, 0)
+        let b = track(3, 40)
+        func decode(_ tracks: [[UInt8]]) throws -> Song {
+            try StandardMIDI().decode(SongFile(name: "Ports", data: Data(smf(tracks))))
+        }
+        let both = try decode([a, b])
+        for soundFont in [nil, bank] {
+            var settings = Settings()
+            settings.instruments = .generalMIDI
+            settings.soundFont = soundFont
+            let first = try await out.render(decode([a]), at: 0.15, settings: settings, signed: true)
+            let second = try await out.render(decode([b]), at: 0.15, settings: settings, signed: true)
+            let combined = try await out.render(both, at: 0.15, settings: settings, signed: true)
+            // Independent oscillators can differ in phase. Check that a muted
+            // second port never suppresses the first port's held voice.
+            let muted = try decode([a, [0, 0xb0, 7, 0] + b])
+            let isolated = try await out.render(muted, at: 0.15, settings: settings, signed: true)
+            func energy(_ samples: [Float]) -> Float { samples.reduce(0) { $0 + $1 * $1 } }
+            #expect(energy(first) > 0.001 && energy(second) > 0.001)
+            #expect(energy(isolated) > energy(first) * 0.8)
+            #expect(energy(combined) > energy(first) * 0.8)
+            if soundFont != nil {
+                #expect(first.indices.allSatisfy { abs(combined[$0] - first[$0] - second[$0]) < 0.0001 })
+                #expect(first.indices.allSatisfy { abs(isolated[$0] - first[$0]) < 0.0001 })
+                settings.channelPrograms[48] = .standard(channel: 48)
+                let unison = try await out.render(both, at: 0.15, settings: settings, signed: true)
+                #expect(first.indices.allSatisfy { abs(unison[$0] - 2 * first[$0]) < 0.0001 })
+            }
+        }
+    }
+
     @Test func generalMIDIRetriggersEveryTremoloStroke() async throws {
         let out = try OfflinePiano()
         let count = 16

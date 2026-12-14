@@ -47,7 +47,7 @@ struct NoteClip: Codable {
             guard end <= Int.max / 1024 else { throw PasteError.invalid }
             return Note(
                 tick: start, off: end, pitch: event.pitch, track: lane.track, channel: lane.channel,
-                velocity: event.velocity, id: firstID - index)
+                velocity: event.velocity, id: firstID - index, port: lane.port)
         }
     }
 }
