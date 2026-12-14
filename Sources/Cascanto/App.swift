@@ -324,6 +324,10 @@ final class Documents: NSDocumentController, NSWindowDelegate {
                 keyEquivalent: key)
         }
         edit.addItem(.separator())
+        edit.addItem(withTitle: "Adjust Note…", action: #selector(NoteCanvas.adjustNote), keyEquivalent: "")
+        edit.addItem(withTitle: "Match Nearby Velocity", action: #selector(NoteCanvas.matchVelocity), keyEquivalent: "")
+        edit.addItem(withTitle: "Split Note at Playhead", action: #selector(NoteCanvas.splitNote(_:)), keyEquivalent: "t")
+        edit.addItem(withTitle: "Duplicate Note", action: #selector(NoteCanvas.duplicateNote), keyEquivalent: "D")
         for (label, command, key) in [
             ("Add Note at Playhead", #selector(NoteCanvas.insertAtCursor), "n"),
             ("Delete Note", #selector(NoteCanvas.deleteSelection), ""),
@@ -332,6 +336,11 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         ] {
             edit.addItem(withTitle: label, action: command, keyEquivalent: key).keyEquivalentModifierMask = []
         }
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Expand Track", action: #selector(NoteCanvas.toggleFocusedTrack(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "Select First Note", action: #selector(NoteCanvas.selectFirstNote(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "Copy Track Notes", action: #selector(NoteCanvas.copyTrackNotes(_:)), keyEquivalent: "")
+        edit.addItem(withTitle: "New Note Velocity…", action: #selector(NoteCanvas.newNoteVelocity), keyEquivalent: "")
         let playback = group("Playback", in: menu)
         action(playback, "Play / Pause", 1, " ", [])
         let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)

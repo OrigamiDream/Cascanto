@@ -110,7 +110,8 @@ struct Note: Sendable, Equatable, Codable {
     var off: Int
     var pitch: Int
     let track: Int
-    let channel: UInt8, velocity: UInt8
+    let channel: UInt8
+    var velocity: UInt8
     var id = 0
     var start = 0.0, end = 0.0
     private enum CodingKeys: CodingKey { case tick, off, pitch, track, channel, velocity, id }

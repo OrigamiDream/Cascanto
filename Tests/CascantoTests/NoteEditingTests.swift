@@ -4,6 +4,73 @@ import Testing
 @testable import Cascanto
 
 struct NoteEditingTests {
+    @Test func nearestVelocityStaysOnTheSameTrackAndChannel() throws {
+        let events: [UInt8] = [
+            1, 0x90, 50, 115, 3, 0x80, 50, 0,
+            5, 0x91, 60, 25, 1, 0x81, 60, 0,
+            1, 0x90, 60, 94, 0, 0x90, 64, 1, 0, 0x90, 68, 102,
+            1, 0x80, 60, 0, 0, 0x80, 64, 0, 0, 0x80, 68, 0,
+            0, 255, 47, 0,
+        ]
+        let other: [UInt8] = [6, 0x90, 40, 12, 2, 0x80, 40, 0, 0, 255, 47, 0]
+        let song = try SongDecoder().decode(SongFile(name: "Chords", data: Data(smf([events, other]))))
+        #expect(song.nearbyVelocity(at: 0, line: 0) == 115)
+        #expect(song.nearbyVelocity(at: 6, line: 0) == 98)
+        #expect(song.nearbyVelocity(at: 9, line: 0) == 94)
+        #expect(song.nearbyVelocity(at: 11, line: 0) == 94)
+        #expect(song.nearbyVelocity(at: 12, line: 0) == 94)
+        #expect(song.nearbyVelocity(at: 11, line: 1) == 25)
+        #expect(song.nearbyVelocity(at: 1, line: 16) == 12)
+        #expect(song.nearbyVelocity(at: 1, line: 2) == nil)
+        #expect(song.nearbyVelocity(at: 1, line: 0, excluding: 0) == 94)
+        #expect(song.nearbyVelocity(at: 6, line: 16, excluding: 1) == nil)
+    }
+
+    @MainActor @Test func velocityOnlyEditsSurvivePlaybackSaveAndExportWithoutChangingReleases() throws {
+        let events: [UInt8] = [
+            7, 0x90, 62, 110, 0, 0x80, 62, 49, 0, 0x90, 64, 112, 29, 0xb0, 123, 0, 0, 255, 47, 0,
+        ]
+        let file = SongFile(name: "Releases", data: Data(smf([events])))
+        let player = Player()
+        player.project = Project(files: [file])
+        let original = try SongDecoder().decode(file)
+        player.song = original
+        var edits = original.notes
+        edits[0].velocity = 127
+        edits[1].velocity = 1
+        player.editNotes(edits)
+        #expect(player.song?.notes == edits)
+        #expect(player.song?.audio.strikes.map(\.velocity) == [127, 1])
+        let saved = try Project.read(player.project.encoded()).files[0]
+        let song = try SongDecoder().decode(saved)
+        #expect(song.notes == edits && saved.data == file.data)
+        var expected = events
+        expected[3] = 127
+        expected[11] = 1
+        #expect(try MIDIExport(song: song, source: saved).encoded() == Data(smf([expected])))
+        player.editNotes(original.notes)
+        #expect(player.current?.edits == nil && player.song?.notes == original.notes)
+    }
+
+    @Test func clipboardScalesRelativeTicksAcrossProjectsAndRejectsInvalidData() throws {
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        let lane = EditorTrack.lanes(song)[1]
+        let clip = NoteClip(
+            [
+                Note(tick: 13, off: 28, pitch: 64, track: 0, channel: 0, velocity: 117),
+                Note(tick: 28, off: 29, pitch: 66, track: 0, channel: 0, velocity: 34),
+            ], ppq: 480)
+        let pasted = try clip.notes(at: 17, in: song, lane: lane, firstID: -7)
+        #expect(pasted.map(\.tick) == [17, 20] && pasted.map(\.off) == [20, 21])
+        #expect(pasted.map(\.velocity) == [117, 34] && pasted.map(\.id) == [-7, -8])
+        #expect(pasted.allSatisfy { $0.track == 1 && $0.channel == 1 })
+        let invalid = NoteClip([Note(tick: 0, off: 1, pitch: 128, track: 0, channel: 0, velocity: 0)], ppq: 480)
+        #expect(throws: NoteClip.PasteError.self) {
+            try invalid.notes(at: 0, in: song, lane: lane, firstID: -1)
+        }
+        #expect(pasted[1].split(at: 20, nextID: -9) == nil)
+    }
+
     @MainActor @Test func denseOffGridTimingSurvivesEditingSavingAndMIDIExport() throws {
         _ = NSApplication.shared
         // 512 staggered attacks in a single 4/4 bar, with gates of one to five ticks.
@@ -178,6 +245,15 @@ struct NoteEditingTests {
         let source = try SongDecoder().decode(file)
         var edits = NoteEdits()
         let first = try #require(source.notes.first)
+        var softer = try #require(source.notes.first { $0.track == 1 })
+        softer.velocity = 32
+        edits.put(softer, in: source)
+        let quieter = try source.applying(edits)
+        #expect(quieter.written?.lines[0][1].chords.first?.marks.articulations.contains(.accent) == true)
+        let clip = NoteClip([first], ppq: source.ppq)
+        #expect(throws: NoteClip.PasteError.self) {
+            try clip.notes(at: source.editEnd! - 1, in: source, lane: EditorTrack.lanes(source)[0], firstID: -1)
+        }
         edits.put(first.adjusted(.body, ticks: source.ppq, semitones: -2), in: source)
         file.edits = edits
         let song = try SongDecoder().decode(file)

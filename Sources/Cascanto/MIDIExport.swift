@@ -76,6 +76,9 @@ struct MIDIExport: Sendable {
             let pair = pairs[note.id]
             let pitch = UInt8(note.pitch)
             tracks[pair.track].events[pair.attack] = (note.tick, Data([0x90 | note.channel, pitch, note.velocity]))
+            // A velocity-only change must leave even a zero-length or implicit
+            // release exactly as it was encoded.
+            if note.sameNotation(as: song.sourceNotes[note.id]) { continue }
             if let release = pair.release {
                 tracks[pair.track].events[release].tick = note.off
                 tracks[pair.track].events[release].bytes[1] = pitch

@@ -7,7 +7,14 @@ import SwiftUI
     var zoom = 40.0
     var expanded: Int?
     var selection: Int?
+    var adjustingNote = false
+    var choosingVelocity = false
+    let preferences: Preferences
     @ObservationIgnored weak var canvas: NoteCanvas?
+
+    init(preferences: Preferences = .shared) {
+        self.preferences = preferences
+    }
 
     func selected(in song: Song, edits: NoteEdits?) -> Note? {
         guard let id = selection, edits?.removed.contains(id) != true else { return nil }
@@ -21,7 +28,6 @@ struct NoteEditor: View {
     let song: Song
     @State private var tools = EditorTools()
     @State private var showHelp = false
-    @State private var adjust = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,17 +42,26 @@ struct NoteEditor: View {
                 }
                 if let note = tools.selected(in: song, edits: player.current?.edits) {
                     Button {
-                        adjust.toggle()
+                        tools.adjustingNote.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            Text(note.pitchName).fontWeight(.semibold)
-                            Text(note.durationLabel(in: song)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(note.pitchName).fontWeight(.semibold).fixedSize()
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) {
+                                    Text(note.durationLabel(in: song)).foregroundStyle(.secondary)
+                                    Text("Velocity \(note.velocity)")
+                                }
+                                Text("Velocity \(note.velocity)")
+                                Text("\(note.velocity)")
+                            }.monospacedDigit()
                             Image(systemName: "slider.horizontal.3")
                         }.frame(minHeight: 28).contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Adjust \(note.pitchName), \(note.durationLabel(in: song))")
-                    .help("Adjust pitch, position and duration")
-                    .popover(isPresented: $adjust) { noteControls(note) }
+                    .accessibilityLabel(
+                        "Adjust \(note.pitchName), \(note.durationLabel(in: song)), velocity \(note.velocity)"
+                    )
+                    .help("Adjust pitch, position, duration, and velocity")
+                    .popover(isPresented: $tools.adjustingNote) { noteControls(note) }
                 } else {
                     Text(
                         tools.expanded == nil
@@ -55,6 +70,23 @@ struct NoteEditor: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                Button {
+                    tools.choosingVelocity.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform")
+                        let value = tools.preferences.fixedNoteVelocity.map(String.init) ?? "Auto"
+                        ViewThatFits(in: .horizontal) {
+                            Text("New notes  \(value)")
+                            Text(value)
+                        }
+                    }.monospacedDigit().frame(minHeight: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel("New Note Velocity")
+                .accessibilityValue(tools.preferences.fixedNoteVelocity.map(String.init) ?? "Match nearby notes")
+                .help("Set the velocity of newly added notes")
+                .popover(isPresented: $tools.choosingVelocity) { newNoteVelocity }
+                Divider().frame(height: 16)
                 Picker("Snap", selection: $tools.grid) {
                     Text("Off").tag(0)
                     ForEach([4, 8, 16, 32, 64, 128, 256], id: \.self) { Text("1/\($0)") }
@@ -89,6 +121,27 @@ struct NoteEditor: View {
         }.accessibilityLabel(title)
     }
 
+    private var newNoteVelocity: some View {
+        let preferences = tools.preferences
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("New Note Velocity").font(.headline)
+            Toggle(
+                "Match nearby notes",
+                isOn: Binding(
+                    get: { preferences.fixedNoteVelocity == nil },
+                    set: { preferences.fixedNoteVelocity = $0 ? nil : 80 }
+                ))
+            if let fixed = preferences.fixedNoteVelocity {
+                VelocityControl(value: fixed) { preferences.fixedNoteVelocity = $0 }
+            } else {
+                Text("Uses the closest notes on the same track and channel, or 80 on an empty track.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Text("Applies to new notes in all projects. Pasted notes keep their velocity.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 280)
+    }
+
     private func noteControls(_ note: Note) -> some View {
         func ticks(_ value: Int) -> String {
             value.formatted() + (value == 1 ? " tick" : " ticks")
@@ -115,7 +168,11 @@ struct NoteEditor: View {
             }.accessibilityLabel("Duration").accessibilityValue(ticks(note.off - note.tick))
             Text("Bar \(bar + 1)   Beat \(beat, format: .number.precision(.fractionLength(0...5)))")
                 .font(.caption).foregroundStyle(.secondary)
-        }.monospacedDigit().padding(16).frame(width: 250)
+            Divider()
+            VelocityControl(value: Int(note.velocity)) { tools.canvas?.setVelocity($0) }
+            Button("Match Nearby Velocity") { tools.canvas?.matchVelocity() }
+                .disabled(tools.canvas?.matchingVelocity == nil)
+        }.monospacedDigit().padding(16).frame(width: 280)
     }
 
     private var shortcuts: some View {
@@ -125,7 +182,7 @@ struct NoteEditor: View {
                 "Click a track to expand or collapse it. Pinch to zoom the timeline. Scroll over the piano to change the pitch range. Click the ruler to seek."
             )
             Text(
-                "Double-click to add a note. Drag a note to move it or drag either edge to resize it. Hold Shift to lock a drag to one axis."
+                "Double-click to add a note. Drag to move it or drag an edge to resize it. Control-click a note or track for more actions."
             )
             Text(
                 "With Snap off, arrows move by one MIDI tick. Snap changes only how far you move or resize a note. Hold Option to bypass it."
@@ -138,6 +195,8 @@ struct NoteEditor: View {
                         ("N", "Add at playhead"), ("[ / ]", "Select previous / next note"),
                         ("← / →", "Move in time"), ("↑ / ↓", "Change pitch"),
                         ("⇧← / ⇧→", "Shorten / lengthen"), ("⇧↑ / ⇧↓", "Move by octave"),
+                        ("⌘X / ⌘C / ⌘V", "Cut / copy / paste at playhead"),
+                        ("⌘T / ⇧⌘D", "Split at playhead / duplicate"),
                         ("Delete", "Remove note"), ("Esc", "Cancel or deselect"),
                         ("⌘Z / ⇧⌘Z", "Undo / redo"), ("Space", "Play / pause"),
                     ], id: \.0
@@ -149,6 +208,35 @@ struct NoteEditor: View {
                 }
             }
         }.padding(18).frame(width: 320).fixedSize(horizontal: false, vertical: true).lineLimit(nil)
+    }
+}
+
+private struct VelocityControl: View {
+    let value: Int
+    let commit: @MainActor (Int) -> Void
+    @State private var preview: Double?
+
+    var body: some View {
+        let current = Int(preview ?? Double(value))
+        VStack(spacing: 6) {
+            Stepper("Velocity   \(current)", value: Binding(get: { value }, set: { commit($0) }), in: 1...127)
+                .accessibilityLabel("Velocity").accessibilityValue(String(current))
+            // Commit once when the drag ends, so playback and undo stay responsive.
+            Slider(
+                value: Binding(
+                    get: { preview ?? Double(value) },
+                    set: { if preview == nil { commit(Int($0)) } else { preview = $0 } }
+                ), in: 1...127, step: 1
+            ) { editing in
+                if editing {
+                    preview = Double(value)
+                } else if let preview {
+                    commit(Int(preview))
+                    self.preview = nil
+                }
+            }
+            .accessibilityLabel("Velocity").accessibilityValue(String(current))
+        }
     }
 }
 

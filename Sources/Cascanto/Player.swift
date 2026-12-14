@@ -142,9 +142,15 @@ import Observation
         }
     }
     func editNote(_ note: Note, deleting: Bool = false) {
+        editNotes(deleting ? [] : [note], removing: deleting ? note : nil)
+    }
+
+    // A split or a pasted passage is one undo step and one playback restart.
+    func editNotes(_ notes: [Note], removing: Note? = nil) {
         guard let song, let current, song.id == current.id else { return }
         var changes = current.edits ?? NoteEdits()
-        if deleting { changes.delete(note) } else { changes.put(note, in: song) }
+        if let removing { changes.delete(removing) }
+        for note in notes { changes.put(note, in: song) }
         let edits = changes.isEmpty ? nil : changes
         guard edits != current.edits else { return }
         do {

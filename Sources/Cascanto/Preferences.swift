@@ -16,6 +16,9 @@ import SwiftUI
     var showInspector: Bool {
         didSet { store.set(showInspector, forKey: "showInspectorInNewProjects") }
     }
+    var fixedNoteVelocity: Int? {
+        didSet { store.set(fixedNoteVelocity, forKey: "fixedNoteVelocity") }
+    }
     private(set) var soundFonts: [URL] {
         didSet { store.set(soundFonts.map(\.lastPathComponent), forKey: "registeredSoundFonts") }
     }
@@ -26,6 +29,8 @@ import SwiftUI
         directory = store.string(forKey: "projectDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) }
         showExample = store.bool(forKey: "showExampleOnLaunch")
         showInspector = store.bool(forKey: "showInspectorInNewProjects")
+        let velocity = store.integer(forKey: "fixedNoteVelocity")
+        fixedNoteVelocity = (1...127).contains(velocity) ? velocity : nil
         var seen = Set<String>()
         soundFonts = (store.stringArray(forKey: "registeredSoundFonts") ?? []).compactMap { name in
             guard !name.contains("/"), seen.insert(name).inserted else { return nil }

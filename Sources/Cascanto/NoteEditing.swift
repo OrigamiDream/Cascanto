@@ -15,7 +15,7 @@ struct NoteEdits: Equatable, Codable, Sendable {
         value.end = 0
         if song.sourceNotes.indices.contains(note.id) {
             let original = song.sourceNotes[note.id]
-            if original.tick == note.tick, original.off == note.off, original.pitch == note.pitch {
+            if original.sameNotation(as: note), original.velocity == note.velocity {
                 changed[note.id] = nil
                 return
             }
@@ -31,7 +31,9 @@ struct NoteEdits: Equatable, Codable, Sendable {
     func applying(to source: [Note], tracks: Int, end: Int?, map: TempoMap) throws -> [Note] {
         guard removed.allSatisfy(source.indices.contains) else { throw CocoaError(.fileReadCorruptFile) }
         var notes = source
-        for id in changed.keys.sorted() {
+        // IDs count down from -1. Append insertions in creation order so a
+        // stable sort preserves simultaneous attacks in a pasted passage.
+        for id in changed.keys.sorted(by: >) {
             var note = changed[id]!
             guard id == note.id, id > Int.min + 1, !removed.contains(id),
                 note.tick >= 0, note.tick < note.off, note.off <= (end ?? Int.max / 1024),
@@ -56,6 +58,20 @@ struct NoteEdits: Equatable, Codable, Sendable {
 
 extension Note {
     enum Handle { case body, left, right }
+
+    func sameNotation(as other: Note) -> Bool {
+        tick == other.tick && off == other.off && pitch == other.pitch
+    }
+
+    func split(at point: Int, nextID: Int) -> (left: Note, right: Note)? {
+        guard tick < point, point < off else { return nil }
+        var left = self
+        var right = self
+        left.off = point
+        right.tick = point
+        right.id = nextID
+        return (left, right)
+    }
 
     func adjusted(_ handle: Handle, ticks: Int, semitones: Int = 0, end: Int? = nil) -> Note {
         var n = self
@@ -92,6 +108,30 @@ extension Note {
 extension Song {
     var editEnd: Int? { written?.measures.last?.end }
 
+    /// Take the median at the closest attack time on this instrument. Include
+    /// both sides of an exact tie, and never let the note being matched vote.
+    func nearbyVelocity(at tick: Int, line: Int, excluding id: Int? = nil) -> UInt8? {
+        var upper = notes.boundary { $0.tick >= tick }
+        var lower = upper - 1
+        var closest = Int.max
+        var velocities = [Int]()
+        while lower >= 0 || upper < notes.count {
+            let before = lower >= 0 ? tick - notes[lower].tick : Int.max
+            let after = upper < notes.count ? notes[upper].tick - tick : Int.max
+            let distance = min(before, after)
+            if distance > closest { break }
+            let note = before < after ? notes[lower] : notes[upper]
+            if before < after { lower -= 1 } else { upper += 1 }
+            guard note.line == line, note.id != id else { continue }
+            closest = distance
+            velocities.append(Int(note.velocity))
+        }
+        guard !velocities.isEmpty else { return nil }
+        velocities.sort()
+        let middle = velocities.count / 2
+        return UInt8((velocities[(velocities.count - 1) / 2] + velocities[middle] + 1) / 2)
+    }
+
     /// A written ornament can produce several piano-roll notes. Transcribe
     /// just the affected staff measures, keeping the rest of the score intact.
     func revisedScore(_ original: WrittenScore, edits: NoteEdits) throws -> WrittenScore {
@@ -102,9 +142,13 @@ extension Song {
         }
         for id in edits.removed { include(sourceNotes[id]) }
         for (id, note) in edits.changed {
-            if id >= 0 { include(sourceNotes[id]) }
+            if id >= 0 {
+                if sourceNotes[id].sameNotation(as: note) { continue }
+                include(sourceNotes[id])
+            }
             include(note)
         }
+        guard !touched.isEmpty else { return original }
         let notation = Notation(song: self, options: ScoreOptions())
         for (staff, bars) in touched {
             for i in bars {

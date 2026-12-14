@@ -14,6 +14,140 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
 }
 
 @MainActor struct NoteCanvasTests {
+    @Test func noteAndTrackContextMenusUseTheClickedPositionAndPrivateClipboard() throws {
+        _ = NSApplication.shared
+        let source = Example.daybreak.file
+        let song = try SongDecoder().decode(source)
+        let player = Player()
+        player.project = Project(files: [source])
+        player.song = song
+        player.editing = true
+        let suite = "CascantoTests.\(UUID())"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let tools = EditorTools(preferences: Preferences(store: store))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let canvas = NoteCanvas(player: player, song: song, tools: tools, pasteboard: pasteboard)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+
+        func menu(_ x: Double, _ y: Double) throws -> NSMenu {
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown,
+                    location: canvas.convert(NSPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let menu = try #require(canvas.menu(for: event))
+            menu.update()
+            return menu
+        }
+        func invoke(_ title: String, in menu: NSMenu) throws {
+            let item = try #require(menu.item(withTitle: title))
+            try #require(item.isEnabled)
+            let action = try #require(item.action)
+            #expect(NSApp.sendAction(action, to: item.target, from: item))
+        }
+        func selected() throws -> Note {
+            try #require(player.song?.notes.first { $0.id == tools.selection })
+        }
+        let track = try menu(65, 70)
+        #expect(track.item(withTitle: "Paste at Playhead")?.isEnabled == false)
+        try invoke("Expand Track", in: track)
+        #expect(tools.expanded == 0)
+        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let first = try #require(elements.first { $0.accessibilityRole() == .button })
+        func frame(_ element: NSAccessibilityElement) -> NSRect {
+            canvas.convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
+        }
+        let rect = frame(first)
+        let noteMenu = try menu(rect.minX + 16, rect.midY)
+        #expect(try selected().velocity == 90)
+        #expect(noteMenu.items.allSatisfy { $0.keyEquivalent.isEmpty })
+        try invoke("Adjust Note…", in: noteMenu)
+        #expect(tools.adjustingNote)
+        tools.adjustingNote = false
+        canvas.setVelocity(119)
+        canvas.setVelocity(0)
+        #expect(try selected().velocity == 119)
+        try invoke("Match Nearby Velocity", in: noteMenu)
+        #expect(try selected().velocity == 78)
+        canvas.setVelocity(119)
+        let before = player.project
+        var changes = 0
+        player.changed = { _ in changes += 1 }
+        canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: 16)
+        try invoke("Split Here", in: noteMenu)
+        let split = try #require(player.song)
+        let parts = split.notes.filter { $0.line == 0 && $0.tick < 48 }
+        #expect(parts.map(\.tick) == [0, 17] && parts.map(\.off) == [17, 48])
+        #expect(parts.allSatisfy { $0.velocity == 119 && $0.pitch == 64 })
+        #expect(changes == 1)
+        let exported = try MIDIExport(song: split, source: try #require(player.current)).encoded()
+        let decoded = try SongDecoder().decode(SongFile(name: "Split", data: exported))
+        #expect(decoded.notes.filter { $0.line == 0 && $0.tick < 48 }.map(\.off) == [17, 48])
+        player.restore(before)
+        #expect(player.song?.notes.count == song.notes.count)
+        canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: 0)
+        try invoke("Copy", in: try menu(rect.midX, rect.midY))
+        #expect(NoteClipboard(pasteboard: pasteboard).canPaste)
+        tools.preferences.fixedNoteVelocity = 111
+        #expect(Preferences(store: store).fixedNoteVelocity == 111)
+        let headers = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let other = frame(try #require(headers.last))
+        try invoke("Paste Here", in: try menu(304, other.midY))
+        let pasted = try selected()
+        #expect(tools.expanded == 1 && pasted.track == 1 && pasted.channel == 1)
+        #expect(pasted.tick == 120 && pasted.off == 168 && pasted.velocity == 119 && pasted.pitch == 64)
+        #expect(player.position == 0)
+        canvas.duplicateNote()
+        let second = try selected()
+        #expect(second.tick == 168 && second.off == 216 && second.velocity == 119)
+        #expect(second.id != pasted.id)
+        #expect(NSApp.sendAction(NSSelectorFromString("cut:"), to: canvas, from: nil))
+        #expect(player.song?.notes.contains { $0.id == second.id } == false)
+        player.seek(song.map.seconds(307))
+        #expect(NSApp.sendAction(NSSelectorFromString("paste:"), to: canvas, from: nil))
+        #expect(try selected().tick == 307)
+        canvas.insertAtCursor()
+        #expect(try selected().velocity == 111)
+        tools.preferences.fixedNoteVelocity = nil
+        #expect(Preferences(store: store).fixedNoteVelocity == nil)
+        player.seek(song.map.seconds(386))
+        canvas.insertAtCursor()
+        #expect(try selected().velocity == 68)
+        let lane = try menu(52, other.midY)
+        try invoke("New Note Velocity…", in: lane)
+        #expect(tools.choosingVelocity)
+        try invoke("Copy Track Notes", in: lane)
+        let original = try #require(player.song).notes.filter { $0.line == 17 }
+        let count = changes
+        try invoke("Paste Here", in: try menu(250, 65))
+        let revised = try #require(player.song)
+        let copies = revised.notes.filter { $0.line == 0 && $0.id < 0 }
+        #expect(changes == count + 1 && copies.count == original.count)
+        #expect(copies.map(\.tick) == original.map { $0.tick + 61 })
+        #expect(copies.map(\.off) == original.map { $0.off + 61 })
+        #expect(copies.map(\.velocity) == original.map(\.velocity))
+        let firstCopy = try selected()
+        let splitItem = NSMenuItem(
+            title: "Split Note at Playhead", action: #selector(NoteCanvas.splitNote(_:)), keyEquivalent: "t")
+        #expect(!canvas.validateMenuItem(splitItem))
+        player.seek(song.map.seconds(firstCopy.tick + 1))
+        #expect(canvas.validateMenuItem(splitItem))
+        canvas.splitNote(splitItem)
+        #expect(try selected().off == firstCopy.tick + 1)
+        #expect(!canvas.validateMenuItem(splitItem))
+        #expect(player.song?.notes.count == revised.notes.count + 1)
+    }
+
     @Test func pinchingKeepsTimeAnchoredInOverviewAndPianoRoll() throws {
         _ = NSApplication.shared
         let player = Player()
@@ -172,6 +306,9 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(first.accessibilityLabel()?.contains("bar 1") == true)
         #expect(first.isAccessibilityEnabled())
         #expect(first.accessibilityPerformPress() && canvas.hasSelection)
+        canvas.adjustNote()
+        try key(53)
+        #expect(!tools.adjustingNote && canvas.hasSelection)
         try key(53)
         try key(36)
         #expect(tools.expanded == nil)

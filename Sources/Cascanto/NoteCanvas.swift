@@ -5,6 +5,7 @@ import AppKit
 final class NoteCanvas: NSView, NSMenuItemValidation {
     private let player: Player
     private let tools: EditorTools
+    private let clipboard: NoteClipboard
     private var song: Song
     private var lanes = [EditorTrack]()
     private var laneIndex = [Int: Int]()
@@ -38,10 +39,11 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         var preview: Note
     }
 
-    init(player: Player, song: Song, tools: EditorTools) {
+    init(player: Player, song: Song, tools: EditorTools, pasteboard: NSPasteboard = .general) {
         self.player = player
         self.song = song
         self.tools = tools
+        clipboard = NoteClipboard(pasteboard: pasteboard)
         position = player.position
         zoom = tools.zoom
         grid = tools.grid
@@ -281,6 +283,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            return
+        }
         defer { noteFocusRingMaskChanged() }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
@@ -293,6 +299,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             return
         }
         if inRoll(p) {
+            focusedTrack = tools.expanded ?? focusedTrack
             if let (note, handle) = hit(p) {
                 tools.selection = note.id
                 drag = Drag(start: p, handle: handle, original: note, preview: note)
@@ -349,13 +356,16 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         }
     }
 
-    private func commit(_ note: Note) {
-        guard player.song?.id == song.id else { return }
+    private func commit(_ note: Note) { commit([note]) }
+
+    private func commit(_ notes: [Note]) {
+        guard let note = notes.first, player.song?.id == song.id else { return }
         defer {
             noteFocusRingMaskChanged()
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
-        player.editNote(note)
+        player.editNotes(notes)
+        guard player.song?.revision != song.revision else { return }
         tools.selection = note.id
         if let revised = player.song { update(song: revised, position: player.position, zoom: zoom, grid: grid) }
         if keyY(note.pitch) < rollY { topPitch = Double(note.pitch) }
@@ -366,11 +376,17 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         needsDisplay = true
     }
 
-    private func insert(tick: Double, pitch: Int, fine: Bool) {
-        guard let i = tools.expanded else { return }
+    private func insertionTick(_ tick: Double, fine: Bool) -> Double {
         let interval = fine ? 1 : step
         let origin = Double(song.measures[song.bar(Int(tick))].start)
-        let snapped = origin + ((tick - origin) / interval).rounded() * interval
+        return origin + ((tick - origin) / interval).rounded() * interval
+    }
+
+    private var nextID: Int { player.current?.edits?.nextID ?? -1 }
+
+    private func insert(tick: Double, pitch: Int, fine: Bool) {
+        guard let i = tools.expanded else { return }
+        let snapped = insertionTick(tick, fine: fine)
         let start = Int(snapped.rounded())
         let end = min(song.editEnd ?? Int.max, Int((snapped + (grid == 0 ? Double(song.ppq) : step)).rounded()))
         guard end > start else {
@@ -378,16 +394,28 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             return
         }
         let lane = lanes[i]
+        let velocity =
+            tools.preferences.fixedNoteVelocity.flatMap(UInt8.init(exactly:))
+            ?? song.nearbyVelocity(at: start, line: lane.id) ?? 80
         let note = Note(
-            tick: start, off: end, pitch: pitch, track: lane.track, channel: lane.channel, velocity: 80,
-            id: player.current?.edits?.nextID ?? -1)
+            tick: start, off: end, pitch: pitch, track: lane.track, channel: lane.channel, velocity: velocity,
+            id: nextID)
         commit(note)
     }
 
-    @objc func insertAtCursor() {
-        window?.makeFirstResponder(self)
-        let pitch = selection?.pitch ?? pitch(at: rollY + rollHeight / 2)
-        insert(tick: song.map.tick(player.time()), pitch: pitch, fine: false)
+    func setVelocity(_ value: Int) {
+        guard var note = selection, (1...127).contains(value), note.velocity != UInt8(value) else { return }
+        note.velocity = UInt8(value)
+        commit(note)
+    }
+
+    var matchingVelocity: UInt8? {
+        guard let note = selection else { return nil }
+        return song.nearbyVelocity(at: note.tick, line: note.line, excluding: note.id)
+    }
+
+    @objc func matchVelocity() {
+        if let velocity = matchingVelocity { setVelocity(Int(velocity)) }
     }
 
     @objc func deleteSelection() {
@@ -401,9 +429,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         window?.makeFirstResponder(self)
     }
 
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(deleteSelection) { return hasSelection }
-        return tools.expanded != nil
+    private func accessibilityRect(_ rect: NSRect) -> NSRect {
+        // Accessibility elements measure from the parent's lower left, while
+        // the flipped piano roll measures down from its upper left.
+        NSRect(x: rect.minX, y: bounds.maxY - rect.maxY, width: rect.width, height: rect.height)
     }
 
     override func accessibilityChildren() -> [Any]? {
@@ -418,7 +447,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             track.setAccessibilityLabel("\(lane.name), \(lane.instrument), channel \(lane.channel + 1)")
             track.setAccessibilityExpanded(tools.expanded == index)
             track.setAccessibilityFrameInParentSpace(
-                NSRect(x: visibleRect.minX, y: y(index), width: sidebar, height: trackHeight))
+                accessibilityRect(NSRect(x: visibleRect.minX, y: y(index), width: sidebar, height: trackHeight)))
             track.press = { [weak self] in
                 guard let self else { return }
                 window?.makeFirstResponder(self)
@@ -441,9 +470,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
                 let index = song.bar(note.tick)
                 let beat = note.beat(in: song).formatted(.number.precision(.fractionLength(0...3)))
                 item.setAccessibilityLabel(
-                    "\(note.pitchName), bar \(index + 1), beat \(beat), duration \(note.durationLabel(in: song))")
+                    "\(note.pitchName), bar \(index + 1), beat \(beat), duration \(note.durationLabel(in: song)), velocity \(note.velocity)"
+                )
                 item.setAccessibilitySelected(tools.selection == note.id)
-                item.setAccessibilityFrameInParentSpace(frame)
+                item.setAccessibilityFrameInParentSpace(accessibilityRect(frame))
                 item.press = { [weak self] in self?.select(note) }
                 visible[note.id] = item
                 children.append(item)
@@ -507,7 +537,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         defer { noteFocusRingMaskChanged() }
         switch event.keyCode {
         case 53:
-            if drag != nil {
+            if tools.choosingVelocity || tools.adjustingNote {
+                tools.choosingVelocity = false
+                tools.adjustingNote = false
+            } else if drag != nil {
                 drag = nil
             } else if hasSelection {
                 tools.selection = nil
@@ -546,6 +579,194 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         }
     }
 
+}
+
+// MARK: - Note and track commands
+
+extension NoteCanvas {
+    /// Capture the musical position before expanding a track changes the zoom.
+    private struct Target {
+        let lane: Int
+        let point: NSPoint
+        let tick: Double?
+        let pitch: Int?
+        let fine: Bool
+
+        init(lane: Int, point: NSPoint, tick: Double? = nil, pitch: Int? = nil, fine: Bool = false) {
+            self.lane = lane
+            self.point = point
+            self.tick = tick
+            self.pitch = pitch
+            self.fine = fine
+        }
+    }
+
+    private func target(_ sender: Any?) -> Target {
+        if let context = (sender as? NSMenuItem)?.representedObject as? Target { return context }
+        return Target(lane: hasSelection ? tools.expanded ?? focusedTrack : focusedTrack, point: visibleRect.origin)
+    }
+
+    private func open(_ target: Target) {
+        window?.makeFirstResponder(self)
+        focusedTrack = target.lane
+        if tools.expanded != target.lane { toggleTrack(target.lane, at: target.point) }
+    }
+
+    private var cursorTick: Double { song.map.tick(player.time()) }
+
+    @objc func toggleFocusedTrack(_ sender: Any?) {
+        let target = target(sender)
+        toggleTrack(target.lane, at: target.point)
+    }
+
+    @objc func selectFirstNote(_ sender: Any?) {
+        let target = target(sender)
+        guard let first = song.notes.first(where: { $0.line == lanes[target.lane].id }) else { return }
+        open(target)
+        select(first)
+    }
+
+    @objc func insertAtCursor(_ sender: Any? = nil) {
+        let target = target(sender)
+        open(target)
+        let pitch = target.pitch ?? selection?.pitch ?? pitch(at: rollY + rollHeight / 2)
+        insert(tick: target.tick ?? cursorTick, pitch: pitch, fine: target.fine)
+    }
+
+    @objc func adjustNote() { tools.adjustingNote = hasSelection }
+    @objc func newNoteVelocity() { tools.choosingVelocity = true }
+
+    private func splitPoint(_ sender: Any?) -> Int? {
+        guard let note = selection, note.off - note.tick >= 2 else { return nil }
+        if let clicked = target(sender).tick {
+            return max(note.tick + 1, min(note.off - 1, Int(clicked.rounded())))
+        }
+        let point = Int(cursorTick.rounded())
+        return point > note.tick && point < note.off ? point : nil
+    }
+
+    @objc func splitNote(_ sender: Any?) {
+        guard let point = splitPoint(sender), let pair = selection?.split(at: point, nextID: nextID) else { return }
+        commit([pair.left, pair.right])
+    }
+
+    private func copyNotes(_ notes: [Note]) -> Bool {
+        guard !notes.isEmpty else { return false }
+        guard clipboard.write(NoteClip(notes, ppq: song.ppq)) else {
+            player.message = "The notes couldn’t be copied to the clipboard."
+            return false
+        }
+        return true
+    }
+
+    @objc(copy:) func copySelection(_ sender: Any?) {
+        if let note = selection { _ = copyNotes([note]) }
+    }
+
+    @objc(cut:) func cutSelection(_ sender: Any?) {
+        if let note = selection, copyNotes([note]) { deleteSelection() }
+    }
+
+    @objc func copyTrackNotes(_ sender: Any?) {
+        let line = lanes[target(sender).lane].id
+        _ = copyNotes(song.notes.filter { $0.line == line })
+    }
+
+    @objc(paste:) func pasteNotes(_ sender: Any?) {
+        guard clipboard.canPaste else { return }
+        let target = target(sender)
+        let start = Int(insertionTick(target.tick ?? cursorTick, fine: target.fine).rounded())
+        do {
+            let notes = try clipboard.read().notes(at: start, in: song, lane: lanes[target.lane], firstID: nextID)
+            open(target)
+            commit(notes)
+        } catch { player.message = error.localizedDescription }
+    }
+
+    @objc func duplicateNote() {
+        guard let note = selection, let index = tools.expanded else { return }
+        do {
+            let copies = try NoteClip([note], ppq: song.ppq).notes(
+                at: note.off, in: song, lane: lanes[index], firstID: nextID)
+            commit(copies)
+        } catch { player.message = error.localizedDescription }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard !lanes.isEmpty, player.song?.id == song.id else { return false }
+        switch item.action {
+        case #selector(copySelection(_:)), #selector(cutSelection(_:)), #selector(deleteSelection),
+            #selector(adjustNote):
+            return hasSelection
+        case #selector(pasteNotes(_:)): return clipboard.canPaste
+        case #selector(matchVelocity): return matchingVelocity != nil
+        case #selector(splitNote(_:)): return splitPoint(item) != nil
+        case #selector(duplicateNote):
+            guard let note = selection else { return false }
+            return note.off - note.tick <= (song.editEnd ?? Int.max) - note.off
+        case #selector(selectFirstNote(_:)), #selector(copyTrackNotes(_:)):
+            return lanes[target(item).lane].start != Int.max
+        case #selector(toggleFocusedTrack(_:)):
+            item.title = tools.expanded == target(item).lane ? "Collapse Track" : "Expand Track"
+            return true
+        case #selector(insertAtCursor(_:)):
+            let destination = target(item)
+            let time = insertionTick(destination.tick ?? cursorTick, fine: destination.fine)
+            return Int(time.rounded()) < (song.editEnd ?? Int.max)
+        case #selector(newNoteVelocity): return true
+        default: return tools.expanded != nil
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard point.y >= visibleRect.minY + ruler else { return nil }
+        let roll = inRoll(point)
+        let row = lanes.indices.first { point.y >= y($0) && point.y < y($0) + trackHeight }
+        guard let index = roll ? tools.expanded : row else { return nil }
+        let note = hit(point)?.0
+        window?.makeFirstResponder(self)
+        focusedTrack = index
+        tools.selection = note?.id
+        noteFocusRingMaskChanged()
+        needsDisplay = true
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        let here = point.x >= left
+        let target = Target(
+            lane: index, point: point, tick: here ? tick(point.x) : nil,
+            pitch: roll ? pitch(at: point.y) : nil, fine: event.modifierFlags.contains(.option))
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = target
+            if validateMenuItem(item) || action == #selector(pasteNotes(_:)) {
+                menu.addItem(item)
+            }
+        }
+        if note != nil {
+            add("Adjust Note…", #selector(adjustNote))
+            add("Match Nearby Velocity", #selector(matchVelocity))
+            add("Split Here", #selector(splitNote(_:)))
+            add("Duplicate Note", #selector(duplicateNote))
+            menu.addItem(.separator())
+            add("Cut", #selector(cutSelection(_:)))
+            add("Copy", #selector(copySelection(_:)))
+            add("Paste Here", #selector(pasteNotes(_:)))
+            menu.addItem(.separator())
+            add("Delete Note", #selector(deleteSelection))
+        } else {
+            add("Expand Track", #selector(toggleFocusedTrack(_:)))
+            add("Select First Note", #selector(selectFirstNote(_:)))
+            menu.addItem(.separator())
+            add(here ? "Add Note Here" : "Add Note at Playhead", #selector(insertAtCursor(_:)))
+            add("Copy Track Notes", #selector(copyTrackNotes(_:)))
+            add(here ? "Paste Here" : "Paste at Playhead", #selector(pasteNotes(_:)))
+            menu.addItem(.separator())
+            add("New Note Velocity…", #selector(newNoteVelocity))
+        }
+        return menu
+    }
 }
 
 extension NoteCanvas {
