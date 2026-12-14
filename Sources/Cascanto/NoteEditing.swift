@@ -3,6 +3,9 @@ import Foundation
 /// Imported notes use their index in the stable onset order. Insertions have
 /// negative IDs, so crossing another attack never changes the note being edited.
 struct NoteEdits: Equatable, Codable, Sendable {
+    // Old score edits address the attack order from before muted notes,
+    // extended ties and glissandi were interpreted during import.
+    private(set) var scoreVersion: Int? = 2
     private(set) var changed = [Int: Note]()
     private(set) var removed = Set<Int>()
     var isEmpty: Bool { changed.isEmpty && removed.isEmpty }
@@ -194,7 +197,7 @@ extension Song {
             for i in bars {
                 try Task.checkCancellation()
                 let line = original.lines[i][staff]
-                var chords = notation.staff(i, upper: line.clef != .bass, track: staff, fifths: line.fifths)
+                var chords = notation.staff(i, upper: !line.clef.isBass, track: staff, fifths: line.fifths)
                 for j in chords.indices { chords[j].marks.clef = line.clef(at: chords[j].tick) }
                 score.lines[i][staff].chords = chords
             }

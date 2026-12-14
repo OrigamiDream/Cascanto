@@ -421,6 +421,164 @@ struct ScoreImportTests {
         #expect(song.duration == 5)
     }
 
+    @Test func hairpinUsesTheTargetAcrossAPickupAndBothPianoStaves() throws {
+        let note = "<Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note></Chord>"
+        let bar = "<Measure><voice>\(String(repeating: note, count: 4))</voice></Measure>"
+        let other = "<Measure><voice>\(note)</voice></Measure>"
+        let source = """
+            <museScore><Score>
+              <Part><Staff/><Staff/><Instrument><Channel><midiChannel>0</midiChannel></Channel></Instrument></Part>
+              <Part><Staff/><Instrument><Channel><midiChannel>0</midiChannel></Channel></Instrument></Part>
+              <Staff><Measure len="1/4"><voice>
+                <Dynamic><subtype>p</subtype><velocity>49</velocity></Dynamic>
+                <Spanner type="HairPin"><HairPin><subtype>0</subtype></HairPin>
+                  <next><location><measures>2</measures></location></next></Spanner>
+                \(note)</voice></Measure>\(bar)\(other)</Staff>
+              <Staff>\(other)\(bar)<Measure><voice>
+                <Dynamic><subtype>fff</subtype><velocity>126</velocity></Dynamic>\(note)
+              </voice></Measure></Staff>
+              <Staff>\(other)\(bar)\(other)</Staff>
+            </Score></museScore>
+            """
+        let file = SongFile(name: "Ramp", data: try archive(source, path: "piano.mscx", muse: true), format: .mscz)
+        let song = try SongDecoder().decode(file)
+        let midi = try StandardMIDI().decode(
+            SongFile(name: "Ramp", data: MIDIExport(song: song, source: file).encoded()))
+        for staff in 0...2 {
+            let expected: [UInt8] = staff == 2 ? [80, 80, 80, 80, 80, 80] : [49, 64, 79, 95, 110, 126]
+            #expect(song.notes.filter { $0.track == staff }.map(\.velocity) == expected)
+            #expect(midi.notes.filter { $0.track == staff + 1 }.map(\.velocity) == expected)
+        }
+        #expect(song.audio.strikes.map(\.velocity) == song.notes.map { Int($0.velocity) })
+    }
+
+    @Test func adjoiningWedgesAndACrossStaffTripletKeepTheirTimingAndSlur() throws {
+        let note = "<Chord><durationType>quarter</durationType><Note><pitch>55</pitch></Note></Chord>"
+        let song = try readScore(
+            """
+            <Part><Staff/><Staff/></Part>
+            <Staff><Measure/><Measure len="3/8"><voice>\(note)</voice></Measure></Staff>
+            <Staff><Measure><voice>
+              <Dynamic><subtype>ff</subtype><velocity>111</velocity></Dynamic>
+              <Spanner type="HairPin"><HairPin><subtype>1</subtype></HairPin>
+                <next><location><fractions>1/2</fractions></location></next></Spanner>
+              \(note)\(note)
+              <Spanner type="HairPin"><HairPin><subtype>0</subtype></HairPin>
+                <next><location><measures>1</measures><fractions>-1/2</fractions></location></next></Spanner>
+              <Tuplet><normalNotes>2</normalNotes><actualNotes>3</actualNotes><direction>down</direction></Tuplet>
+              <Chord><durationType>eighth</durationType><Note><pitch>50</pitch></Note></Chord>
+              <Chord><staffMove>-1</staffMove><durationType>eighth</durationType>
+                <Spanner type="Slur"><Slur/><next><location><staves>-1</staves>
+                  <measures>1</measures><fractions>-7/12</fractions></location></next></Spanner>
+                <Note><pitch>62</pitch></Note></Chord>
+              <Chord><durationType>eighth</durationType><Note><pitch>59</pitch></Note></Chord>
+              <endTuplet/>\(note)
+            </voice></Measure><Measure/></Staff>
+            """)
+        #expect(song.notes.map(\.velocity) == [111, 103, 95, 97, 100, 103, 111])
+        let moved = try #require(song.written?.lines[0][0].chords.first)
+        #expect(moved.marks.crossBeam?.fullTuplet == true && moved.marks.tupletAbove == false)
+        let slur = try #require(song.written?.spans.first { $0.kind == .slur })
+        #expect(slur.staff == 0 && slur.endStaff == 0)
+        #expect(slur.start == song.ppq * 7 / 3 && slur.end == song.measures[1].start)
+        #expect(try system(song).heads.count == 7)
+    }
+
+    @Test func hiddenWedgesChangeEachTremoloAttackAndRespectPlaybackFlags() throws {
+        let song = try readScore(
+            """
+            <Staff><Measure><voice>
+              <Dynamic><subtype>mf</subtype><velocity>80</velocity></Dynamic>
+              <Spanner type="HairPin"><HairPin><subtype>2</subtype><visible>0</visible><veloChange>32</veloChange>
+                </HairPin><next><location><fractions>1/4</fractions></location></next></Spanner>
+              <Chord><durationType>quarter</durationType><Note><pitch>60</pitch></Note>
+                <TremoloSingleChord><subtype>r16</subtype></TremoloSingleChord></Chord>
+              <Spanner type="HairPin"><HairPin><subtype>3</subtype><play>0</play></HairPin>
+                <next><location><fractions>1/4</fractions></location></next></Spanner>
+              <Chord><Note><pitch>61</pitch></Note></Chord><Chord><Note><pitch>62</pitch></Note></Chord>
+            </voice><voice>
+              <Dynamic><velocity>42</velocity><voiceAssignment>currentVoiceOnly</voiceAssignment></Dynamic>
+              <Chord><Note><pitch>48</pitch></Note></Chord>
+            </voice></Measure></Staff>
+            """)
+        #expect(song.notes.filter { $0.pitch >= 60 }.map(\.velocity) == [80, 88, 96, 104, 112, 112])
+        #expect(song.notes.first { $0.pitch == 48 }?.velocity == 42)
+        #expect(song.written?.spans.map(\.hidden) == [true, false])
+    }
+
+    @Test func afterGraceGroupsCarryStaffAndTimingAcrossABassTie() throws {
+        let song = try readScore(
+            """
+            <Part><Staff/><Staff/></Part><Staff><Measure/><Measure/></Staff>
+            <Staff><Measure><voice>
+              <Tempo><tempo>1</tempo><visible>0</visible></Tempo>
+              <Expression><text><font size="9"/>tempo rubato</text></Expression>
+              <Chord><durationType>16th</durationType><grace16after/><staffMove>-1</staffMove>
+                <Note><pitch>72</pitch></Note><Note><pitch>76</pitch></Note></Chord>
+              <Beam/><Chord><durationType>16th</durationType><grace16after/><Note><pitch>43</pitch></Note></Chord>
+              <Chord><durationType>whole</durationType><Note><pitch>43</pitch>
+                <Spanner type="Tie"><next/></Spanner></Note></Chord>
+            </voice></Measure>
+            <Measure><voice><Chord><Note><pitch>43</pitch><Spanner type="Tie"><prev/></Spanner></Note></Chord>
+            </voice></Measure></Staff>
+            """)
+        let score = try #require(song.written)
+        #expect(score.tempoMarks.isEmpty && song.map.at(0).bpm == 60)
+        #expect(score.lines[0][1].expressions.first?.name == "tempo rubato")
+        #expect(song.notes.map(\.pitch) == [43, 43, 72, 76])
+        #expect(song.notes.map(\.tick) == [0, 2 * song.ppq, 3 * song.ppq, 3 * song.ppq])
+        #expect(song.notes[1].off == song.ppq * 5)
+        let page = try system(song)
+        let grace = page.heads.filter(\.small)
+        try #require(grace.count == 3)
+        #expect(grace[1].x == grace[2].x && grace[0].y > grace[1].y + 10)
+        var active = [InkHead]()
+        page.visitActive(at: Double(3 * song.ppq)) { active.append($0) }
+        #expect(active.filter(\.small).count == 2)
+    }
+
+    @Test func glissandoJoinsIndividualHeadsAndPreservesOldEditIndices() throws {
+        let source = """
+            <museScore><Score><Staff><Measure><voice>
+              <Chord><durationType>whole</durationType>
+                <Note><pitch>48</pitch><play>0</play></Note>
+                <Note><pitch>60</pitch><Spanner type="Glissando"><Glissando><glissandoStyle>whitekeys</glissandoStyle>
+                  </Glissando><next><location><measures>1</measures><notes>-1</notes></location></next></Spanner></Note>
+              </Chord>
+            </voice></Measure><Measure><voice>
+              <Chord><Note><pitch>67</pitch><Spanner type="Glissando"><prev/></Spanner></Note></Chord>
+            </voice></Measure></Staff></Score></museScore>
+            """
+        var file = SongFile(name: "Glissando", data: Data(source.utf8), format: .mscx)
+        let song = try SongDecoder().decode(file)
+        #expect(song.notes.map(\.pitch) == [60, 62, 64, 65, 67])
+        #expect(song.notes.last?.tick == 4 * song.ppq)
+        #expect(try system(song).heads.count == 2)
+        var edits = NoteEdits()
+        edits.delete(song.notes[2])
+        file.edits = edits
+        let saved = try Project.read(Project(files: [file]).encoded())
+        #expect(try SongDecoder().decode(saved.files[0]).notes.map(\.pitch) == [60, 62, 65, 67])
+        file.edits = try JSONDecoder().decode(NoteEdits.self, from: Data(#"{"changed":{},"removed":[2]}"#.utf8))
+        #expect(try SongDecoder().decode(file).notes.map(\.pitch) == [48, 60])
+    }
+
+    @Test func musicXMLWedgesKeepExplicitNoteVelocityAndAccents() throws {
+        let source = """
+            <score-partwise><part><measure>
+              <direction><direction-type><wedge type="diminuendo"/></direction-type><sound dynamics="100"/></direction>
+              <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note>
+              <note dynamics="50"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note>
+              <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>
+                <notations><articulations><accent/></articulations></notations></note>
+              <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration></note>
+              <direction><direction-type><wedge type="stop"/><dynamics><p/></dynamics></direction-type></direction>
+            </measure></part></score-partwise>
+            """
+        let song = try SongDecoder().decode(SongFile(name: "Wedge", data: Data(source.utf8), format: .musicxml))
+        #expect(song.notes.map(\.velocity) == [90, 45, 90, 60])
+    }
+
     @Test func invalidScoresAreRejected() throws {
         let failures: [(SongFile.Format, String)] = [
             (.musicxml, "<html/>"), (.musicxml, "<score-partwise><part>"),

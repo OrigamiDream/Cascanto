@@ -269,6 +269,7 @@ private final class Paper {
     private let boundaries: [ScoreBoundary], axis: ScoreAxis
     private let signatures: [[ScoreBoundary]]
     private let isWritten: Bool
+    private var staffCenters = [Double]()
     private var signatureSpaces = [Range<Double>]()
     private var glyphs = [Int: CGPath]()
     private var heads = [InkHead]()
@@ -328,7 +329,9 @@ private final class Paper {
         let hasSmallHeads =
             song.written.map { score in
                 measures.indices.contains { i in
-                    score.lines[i].contains { line in line.chords.contains { $0.heads.contains(where: \.small) } }
+                    score.lines[i].contains { line in
+                        line.chords.contains { !$0.marks.grace.isEmpty || $0.heads.contains(where: \.small) }
+                    }
                 }
             } ?? false
         guard let masks = NoteheadMasks(font: font, scale: s, includeSmall: hasSmallHeads) else { return nil }
@@ -382,7 +385,7 @@ private final class Paper {
     }
     private func text(
         _ string: String, _ x: Double, _ y: Double, _ size: Double = 1.28, italic: Bool = false, right: Bool = false,
-        centered: Bool = false
+        centered: Bool = false, fit: Bool = false
     ) {
         let f = CTFontCreateWithName((italic ? "TimesNewRomanPS-ItalicMT" : "TimesNewRomanPSMT") as CFString, size, nil)
         let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): f]
@@ -391,8 +394,10 @@ private final class Paper {
         ctx.translateBy(x: x, y: y)
         ctx.scaleBy(x: 1, y: -1)
         ctx.textMatrix = .identity
-        let offset = right || centered ? CTLineGetTypographicBounds(l, nil, nil, nil) : 0
-        ctx.textPosition = CGPoint(x: centered ? -offset / 2 : -offset, y: 0)
+        let width = right || centered || fit ? CTLineGetTypographicBounds(l, nil, nil, nil) : 0
+        var offset = centered ? -width / 2 : right ? -width : 0
+        if fit { offset = max(0.5 - x, min(offset, w - x - width - 0.5)) }
+        ctx.textPosition = CGPoint(x: offset, y: 0)
         CTLineDraw(l, ctx)
         ctx.restoreGState()
     }
@@ -810,7 +815,12 @@ private final class Paper {
                         symbols.append(stamp.glyph)
                         locations.append(CGPoint(x: stamp.origin.x / scale, y: h - stamp.origin.y / scale))
                     }
-                    dots(r.dots, centerX + 0.84, y - (step % 2 == 0 ? 0.5 : 0))
+                    if chord.marks.breve {
+                        for dx in [-1.03, -0.83, 0.83, 1.03] {
+                            line(centerX + dx, y - 0.74, centerX + dx, y + 0.74, 0.115)
+                        }
+                    }
+                    dots(r.dots, centerX + (chord.marks.breve ? 1.44 : 0.84), y - (step % 2 == 0 ? 0.5 : 0))
                     if release > attack { heads.append(ink) }
                 }
                 drawHead(head.on, head.off)
@@ -897,7 +907,9 @@ private final class Paper {
             guard let first = group.first, let last = group.last, first != last else { return }
             let members = group.compactMap { stems[$0] }
             guard !members.isEmpty else { return }
-            let above = members.filter(\.up).count * 2 > members.count
+            let marks = chords[first].marks
+            guard marks.tupletLabel != "", marks.crossBeam?.fullTuplet != true else { return }
+            let above = marks.tupletAbove ?? (members.filter(\.up).count * 2 > members.count)
             let direction = above ? -1.0 : 1.0
             let bracket = !beamed.contains(group)
             let start = stems[first]?.headX ?? point(chords[first].tick)
@@ -909,7 +921,8 @@ private final class Paper {
             }
             let y = limit + direction * 1.15
             let count = chords[first].rhythm.tuplet
-            text(String(count), center, y + 0.5, 1.52, italic: true, centered: true)
+            let label = marks.tupletLabel ?? String(count)
+            text(String(label.prefix(12)), center, y + 0.5, 1.52, italic: true, centered: true)
             if bracket && end - start > 1.6 {
                 for (x, edge) in [(start, center - 0.7), (end, center + 0.7)] {
                     line(x, y - direction * 0.65, x, y)
@@ -934,8 +947,11 @@ private final class Paper {
         let marks = stem.chord.marks
         let extra = Double(marks.articulations.count)
         let below = marks.below ?? stem.up
-        let top = min(stem.high, tip ?? stem.high) - (below ? 0 : extra)
-        let bottom = max(stem.low, tip ?? stem.low) + (below ? extra : 0)
+        var top = min(stem.high, tip ?? stem.high)
+        var bottom = max(stem.low, tip ?? stem.low)
+        if extra > 0 {
+            if below { bottom = max(bottom, stem.mid + 2) + extra } else { top = min(top, stem.mid - 2) - extra }
+        }
         slurAnchors[staff].append(
             SlurAnchor(
                 tick: stem.chord.tick, top: top, bottom: bottom,
@@ -960,6 +976,15 @@ private final class Paper {
             }
         }
         func tip(_ x: Double) -> Double { y + slope * (x - a.x) }
+        // A cross-staff tuplet has one number at the shared beam. Neither
+        // staff alone has the complete group or the final beam height.
+        if a.chord.marks.crossBeam?.fullTuplet == true, a.chord.marks.tupletLabel != "" {
+            let above = a.chord.marks.tupletAbove ?? a.up
+            let label = a.chord.marks.tupletLabel ?? String(a.chord.rhythm.tuplet)
+            let center = (a.x + b.x) / 2
+            let offset = above ? -1.1 : 1.1
+            text(String(label.prefix(12)), center, tip(center) + offset + 0.5, 1.52, italic: true, centered: true)
+        }
         for i in group.indices {
             let s = group[i]
             let r = s.chord.rhythm
@@ -1007,7 +1032,7 @@ extension Paper {
         switch clef {
         case .treble, .treble8va, .treble8vb:
             glyph(clef == .treble8va ? 0xe053 : clef == .treble8vb ? 0xe052 : 0xe050, x, mid + 1, factor: scale)
-        case .bass: glyph(0xe062, x, mid - 1, factor: scale)
+        case .bass, .bass8vb: glyph(clef == .bass8vb ? 0xe064 : 0xe062, x, mid - 1, factor: scale)
         case .alto, .tenor: glyph(0xe05c, x, mid - (clef == .tenor ? 1 : 0), factor: scale)
         case .percussion: glyph(0xe069, x, mid, factor: scale)
         }
@@ -1022,6 +1047,7 @@ extension Paper {
         let right = axis.barline(at: to)
         let origin = (h - (score.staffOffsets.last ?? 0)) / 2
         let centers = score.staffOffsets.map { origin + $0 }
+        staffCenters = centers
         slurAnchors = Array(repeating: [], count: centers.count)
         let top = centers[0] - 2
         let bottom = centers.last! + 2
@@ -1079,7 +1105,7 @@ extension Paper {
                 }
                 let signature = signatures[i - first][staff]
                 for symbol in signature.symbols {
-                    let offset = clef == .bass ? symbol.bass : symbol.treble
+                    let offset = clef.isBass ? symbol.bass : symbol.treble
                     glyph(symbol.code, edge - signature.width + symbol.x, mid + offset)
                 }
                 let chords = source.chords.compactMap { input -> Chord? in
@@ -1087,17 +1113,37 @@ extension Paper {
                     var chord = input
                     if input.heads.contains(where: \.hidden) {
                         chord.heads.removeAll(where: \.hidden)
-                        if chord.rest { return nil }
+                        if chord.rest {
+                            // A separate hidden voice can supply a trill over
+                            // a visible, sustained note in another voice.
+                            if chord.marks.ornament == .trill {
+                                let high =
+                                    input.heads.map { mid - Double($0.pitch.step - clef.center) / 2 }.min() ?? mid
+                                glyph(0xe566, point(input.tick), min(mid - 4.3, high - 3.5))
+                            }
+                            return nil
+                        }
                     }
                     return chord
                 }
-                let plan = plan(chords, upper: clef != .bass, measure: measure, ppq: song.ppq, clef: clef)
+                let plan = plan(chords, upper: !clef.isBass, measure: measure, ppq: song.ppq, clef: clef)
                 drawStaff(
-                    chords, plan: plan, upper: clef != .bass, mid: mid, measure: measure, clef: clef, staffIndex: staff)
+                    chords, plan: plan, upper: !clef.isBass, mid: mid, measure: measure, clef: clef, staffIndex: staff)
+                if annotate {
+                    for mark in source.expressions {
+                        let dynamic = source.dynamics.first { $0.tick == mark.tick }
+                        let indent = dynamic.map { 1.1 + Double(min(8, $0.name.count)) * 0.64 } ?? -0.45
+                        text(
+                            String(mark.name.prefix(64)), point(mark.tick) + indent, mid + 5.5, 1.55, italic: true,
+                            fit: true)
+                        pedalY[staff] = max(pedalY[staff], mid + 7.35)
+                    }
+                }
                 for mark in source.dynamics {
                     let codes = [
                         "pppp": 0xe529, "ppp": 0xe52a, "pp": 0xe52b, "p": 0xe520, "mp": 0xe52c, "mf": 0xe52d,
-                        "f": 0xe522, "ff": 0xe52f, "fff": 0xe530, "ffff": 0xe531, "fp": 0xe534, "sfz": 0xe539,
+                        "f": 0xe522, "ff": 0xe52f, "fff": 0xe530, "ffff": 0xe531, "fffff": 0xe532,
+                        "fp": 0xe534, "sfz": 0xe539, "sffz": 0xe53b,
                     ]
                     var y = mid + 5.5
                     for (j, chord) in chords.enumerated() where chord.tick == mark.tick {
@@ -1127,6 +1173,9 @@ extension Paper {
         }
         // The same instrument can have separate right- and left-hand pedal
         // passages. Keep each line on its own staff and clear of ledger notes.
+        for span in score.spans where span.kind == .hairpin && !span.hidden && span.start < to && span.end > from {
+            pedalY[span.staff] = max(pedalY[span.staff], centers[span.staff] + 8.5)
+        }
         for staff in centers.indices {
             let lowest = slurAnchors[staff].map(\.bottom).max() ?? centers[staff]
             let ceiling = staff + 1 < centers.count ? centers[staff] + 9.25 : h - 1.2
@@ -1198,12 +1247,47 @@ extension Paper {
                 if stop { line(z, y, z, y - 1, 0.13) }
                 ctx.restoreGState()
             case .hairpin:
-                let open = span.value == 0 ? b - 1.5 : a
-                let point = span.value == 0 ? a : b - 1.5
-                for delta in [-0.6, 0.6] { line(point, mid + 6.5, open, mid + 6.5 + delta) }
+                let y = mid + 6.5
+                let z = span.end > to ? b : b - min(1.5, (b - a) * 0.18)
+                if span.value == 2 || span.value == 3 {
+                    let start = span.start >= from
+                    if start { text(span.crescendo ? "cresc." : "dim.", a, y + 0.45, 1.5, italic: true) }
+                    let x = start ? a + (span.crescendo ? 4.1 : 3.6) : a
+                    ctx.saveGState()
+                    ctx.setLineDash(phase: 0, lengths: [0.75, 0.5])
+                    if z > x { line(x, y, z, y) }
+                    ctx.restoreGState()
+                } else {
+                    // Preserve the opening through a page turn.
+                    func spread(_ tick: Int) -> Double {
+                        let progress = Double(tick - span.start) / Double(span.end - span.start)
+                        return 0.6 * (span.crescendo ? progress : 1 - progress)
+                    }
+                    let begin = spread(max(from, span.start))
+                    let end = spread(min(to, span.end))
+                    for sign in [-1.0, 1.0] { line(a, y + sign * begin, z, y + sign * end) }
+                }
+            case .textLine where annotate:
+                line(a, mid - 4, b, mid - 4, 0.13)
             case .trill:
                 for x in stride(from: a + 1.6, to: b, by: 0.96) { glyph(0xeaa4, x, mid - 5.6) }
             default: break
+            }
+        }
+        for (start, slide) in score.glissandi where !slide.hidden && start.tick < to && slide.end.tick > from {
+            func height(_ anchor: WrittenScore.Glissando.Anchor) -> Double {
+                let line = score.lines[song.bar(anchor.tick)][anchor.staff]
+                return centers[anchor.staff] - Double(anchor.pitch.step - line.clef(at: anchor.tick).center) / 2
+            }
+            let a = start.tick < from ? point(from) - axis.leading : point(start.tick) + 0.85
+            let target = slide.end.tick
+            let boundary = score.measures[song.bar(target)].start == target
+            let b = target >= to ? edge : (boundary ? axis.barline(at: target) : point(target)) - 0.75
+            let y = height(start)
+            let z = height(slide.end)
+            if b > a {
+                line(a, y, b, z, 0.13)
+                if b - a > 4 { text("gliss.", (a + b) / 2, (y + z) / 2 - 0.5, 1.28, italic: true, centered: true) }
             }
         }
         if annotate {
@@ -1211,7 +1295,7 @@ extension Paper {
             {
                 let x = point(tempo.tick)
                 if let words = score.tempoWords[tempo.tick] {
-                    text(String(words.prefix(18)), x - 0.85, top - 6.55, 1.72, right: true)
+                    text(String(words.prefix(48)), x - 0.85, top - 6.55, 1.72, right: true, fit: true)
                 }
                 glyph(0xeca5, x, top - 6.8, factor: 0.83)
                 text("= \(Int(tempo.bpm.rounded()))", x + 0.9, top - 6.55, 1.72)
@@ -1287,26 +1371,68 @@ extension Paper {
                 for d in [-0.47, 0.47] { line(u, y, u + d, y + (roll == .down ? -0.75 : 0.75), 0.23) }
             }
         }
-        if !marks.grace.isEmpty {
-            let edge = marks.graceAfter ? x + Double(chord.end - chord.tick) * axis.unitsPerTick : x - 0.48
-            let start = edge - Double(marks.grace.count) * 1.12
-            let ys = marks.grace.map { mid - Double($0.pitch.step - center) / 2 }
-            let tip = (ys.min() ?? mid) - 2.5
-            for (i, y) in ys.enumerated() {
-                let u = start + Double(i) * 1.12
-                glyph(0xe0a4, u, y, factor: 0.65)
-                line(u + 0.34, y, u + 0.34, tip)
+        if !marks.grace.isEmpty { drawGrace(chord, x: x, mid: mid, center: center) }
+        if let lyric = marks.lyric { text(String(lyric.prefix(24)), x - 0.45, max(mid + 5, below + 1), 1.42) }
+    }
+
+    private func drawGrace(_ chord: Chord, x: Double, mid: Double, center: Int) {
+        let marks = chord.marks
+        let grace = marks.grace
+        let width = Double(chord.end - chord.tick) * axis.unitsPerTick
+        let edge = marks.graceAfter ? x + width : x - 0.5
+        let spacing = marks.graceAfter ? min(1.45, max(0.55, (width - 1.6) / Double(grace.count))) : 1.12
+        let start = edge - Double(grace.count) * spacing
+        var first = 0
+        while first < grace.count {
+            let staff = grace[first].staff
+            let origin = staff.map { staffCenters[$0] } ?? mid
+            let clef = grace[first].clef?.center ?? center
+            var end = first + 1
+            while end < grace.count, !grace[end].beamStart, grace[end].staff == staff { end += 1 }
+            let up = origin >= mid
+            let sign = up ? 1.0 : -1.0
+            let ys = grace[first..<end].map { group in
+                group.heads.map { origin - Double($0.pitch.step - clef) / 2 }
             }
-            if ys.count == 1 {
-                glyph(0xe240 + (marks.graceBeams - 1) * 2, start + 0.3, tip, factor: 0.6, centered: false)
-            } else {
-                for i in 0..<marks.graceBeams {
-                    let y = tip + Double(i) * 0.44
-                    line(start + 0.34, y, edge - 0.78, y, 0.26)
+            let tip = (up ? ys.joined().min() ?? origin : ys.joined().max() ?? origin) - sign * 2.25
+            let left = start + Double(first) * spacing + sign * 0.34
+            for i in first..<end {
+                let u = start + Double(i) * spacing
+                let stem = u + sign * 0.34
+                let heights = ys[i - first]
+                for (head, y) in zip(grace[i].heads, heights) where !head.hidden {
+                    if let alt = head.accidental {
+                        glyph(alt == -2 ? 0xe264 : alt == 2 ? 0xe263 : 0xe261 + alt, u - 0.68, y, factor: 0.64)
+                    }
+                    let steps = Int(abs(y - origin))
+                    if steps >= 3 {
+                        for j in 3...steps {
+                            let ledger = origin + (y < origin ? -1 : 1) * Double(j)
+                            line(u - 0.57, ledger, u + 0.57, ledger)
+                        }
+                    }
+                    glyph(0xe0a4, u, y, factor: 0.7)
+                    if grace[i].staff != nil && !head.muted && head.off > head.on {
+                        heads.append(InkHead(x: u, y: y, on: head.on, off: head.off, value: 4, small: true))
+                    }
+                }
+                line(stem, up ? heights.max() ?? origin : heights.min() ?? origin, stem, tip)
+                if grace[i].slash { line(stem - 0.6, tip + 1.65, stem + 0.62, tip + 0.55, 0.11) }
+                if grace[i].slur, let bottom = heights.max() {
+                    let finish = marks.graceAfter ? point(chord.end) : x
+                    arc(u, finish, bottom + 0.55, true, dense: false)
                 }
             }
+            if end - first == 1 {
+                glyph(0xe240 + (marks.graceBeams - 1) * 2 + (up ? 0 : 1), left, tip, factor: 0.6, centered: false)
+            } else {
+                for j in 0..<marks.graceBeams {
+                    let y = tip + sign * Double(j) * 0.44
+                    line(left, y, left + Double(end - first - 1) * spacing, y, 0.26)
+                }
+            }
+            first = end
         }
-        if let lyric = marks.lyric { text(String(lyric.prefix(24)), x - 0.45, max(mid + 5, below + 1), 1.42) }
     }
 
     private func tremoloLines(_ first: Stem, _ second: Stem?, strokes: Int) {

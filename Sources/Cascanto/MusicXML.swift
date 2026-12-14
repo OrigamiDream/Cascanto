@@ -153,7 +153,8 @@ enum MusicXML {
                 b.span(.octave, staff: staff, tick: tick, begin: action != "stop", value: octaves)
             case "wedge" where action != "continue":
                 b.span(
-                    .hairpin, staff: staff, tick: tick, begin: action != "stop", value: action == "diminuendo" ? 1 : 0)
+                    .hairpin, staff: staff, tick: tick, begin: action != "stop",
+                    number: type.attributes["number"].flatMap(Int.init) ?? 1, value: action == "diminuendo" ? 1 : 0)
             default: break
             }
         }
@@ -163,7 +164,7 @@ enum MusicXML {
     private static func read(_ measure: Element, part: inout Part, into b: ScoreBuilder) throws {
         var cursor = b.start
         var onset = b.start
-        var grace = [Head]()
+        var grace = [ScoreMarks.Grace]()
         var graceBeams = 1
         var previous: (staff: Int, index: Int)?
         func finishVoice() {
@@ -211,7 +212,7 @@ enum MusicXML {
                 let head = try head(
                     event, at: onset, end: end, transpose: part.transpose, octave: b.octave(staff: staff, at: onset))
                 if isGrace {
-                    if let head { grace.append(head) }
+                    if let head { grace.append(.init(heads: [head])) }
                     graceBeams = max(
                         1, Rhythm.written(event["type"]?.text, dots: 0, tuplet: 0, ticks: ScoreBuilder.ppq / 2).beams)
                     continue

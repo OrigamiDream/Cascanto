@@ -81,7 +81,9 @@ struct SongDecoder: SongDecoding {
         let root = try Element.parse(xml)
         switch format {
         case .mxl, .musicxml: return try MusicXML.decode(root, id: file.id)
-        case .mscz, .mscx: return try MuseScore.decode(root, id: file.id)
+        case .mscz, .mscx:
+            let legacy = file.edits.map { $0.scoreVersion == nil } ?? false
+            return try MuseScore.decode(root, id: file.id, legacyAttacks: legacy)
         }
     }
 
