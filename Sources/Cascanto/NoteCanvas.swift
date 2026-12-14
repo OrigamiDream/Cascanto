@@ -65,6 +65,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var position: Double
     private var drag: Drag?
     private var marquee: Marquee?
+    private var edgeScroll: EdgeScroll?
     private var selectedPitches = Set<Int>()
     private var seeking = false
     private var focusedTrack = 0
@@ -96,6 +97,13 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let primary: Int?
         let adding: Bool
         var rect = NSRect.zero
+    }
+
+    private struct EdgeScroll {
+        var windowPoint: NSPoint
+        var modifiers: NSEvent.ModifierFlags
+        var lastFrame: TimeInterval?
+        var remainder = 0.0
     }
 
     init(player: Player, song: Song, tools: EditorTools, pasteboard: NSPasteboard = .general) {
@@ -134,9 +142,20 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { finishMotion() }
-        guard let window, window.firstResponder === window else { return }
-        window.makeFirstResponder(self)
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        guard let window else {
+            cancelDrag()
+            finishMotion()
+            return
+        }
+        center.addObserver(
+            self, selector: #selector(windowResignedKey(_:)), name: NSWindow.didResignKeyNotification, object: window)
+        if window.firstResponder === window { window.makeFirstResponder(self) }
+    }
+
+    @objc private func windowResignedKey(_ notification: Notification) {
+        cancelDrag()
     }
 
     override var focusRingMaskBounds: NSRect {
@@ -245,14 +264,28 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             finishMotion()
             return
         }
-        if frameLink == nil {
-            let link = displayLink(target: self, selector: #selector(advanceMotion))
+        updateFrameLink()
+    }
+
+    // Edge scrolling follows the user's drag even when Reduce Motion disables transitions.
+    private func updateFrameLink() {
+        if motion == nil && edgeScroll == nil {
+            frameLink?.invalidate()
+            frameLink = nil
+        } else if frameLink == nil {
+            let link = displayLink(target: self, selector: #selector(advanceFrame))
             frameLink = link
             link.add(to: .main, forMode: .common)
         }
     }
 
-    @objc private func advanceMotion(_ link: CADisplayLink) {
+    @objc private func advanceFrame(_ link: CADisplayLink) {
+        if let edgeScroll {
+            let elapsed = link.targetTimestamp - (edgeScroll.lastFrame ?? link.timestamp)
+            self.edgeScroll?.lastFrame = link.targetTimestamp
+            advanceEdgeScroll(by: elapsed)
+            return
+        }
         guard let motion else { return }
         let time = (link.targetTimestamp - motion.began) / motion.duration
         guard time < 1 else {
@@ -275,9 +308,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         guard var motion else { return }
         // A direct edit takes over at the beat the user actually clicked.
         if let point { motion.anchor = zoomAnchor(at: point) }
-        frameLink?.invalidate()
-        frameLink = nil
         self.motion = nil
+        updateFrameLink()
         apply(motion, progress: 1)
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
@@ -301,6 +333,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     func update(song: Song, position: Double, zoom: Double, grid: Int) {
         if self.song.revision != song.revision {
             self.song = song
+            stopEdgeScroll()
             drag = nil
             marquee = nil
             loadTracks()
@@ -312,6 +345,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             needsDisplay = true
         }
         if (motion?.end.zoom ?? self.zoom) != zoom {
+            cancelDrag()
             let anchor = selection.map { x($0.tick) } ?? playhead
             var target = motion?.end ?? geometry
             target.zoom = zoom
@@ -343,6 +377,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let oldY = y(i) - visibleRect.minY
         // Preserve the requested magnification across rapid track changes.
         if tools.expanded == nil { overviewZoom = tools.zoom } else { rollZoom = tools.zoom }
+        stopEdgeScroll()
         drag = nil
         marquee = nil
         tools.select()
@@ -375,7 +410,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard marquee == nil else { return }
+        guard marquee == nil && edgeScroll == nil else { return }
         finishMotion()
         let point = convert(event.locationInWindow, from: nil)
         if inRoll(point), abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
@@ -538,39 +573,118 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         player.seek(song.map.seconds(Int(tick(max(left, point.x)).rounded())))
     }
 
+    private func edgeSpeed(at x: Double) -> Double {
+        let view = visibleRect
+        let zone = min(44, (view.width - sidebar) / 4)
+        guard zone > 0 else { return 0 }
+        let fromLeft = x - (view.minX + sidebar)
+        let fromRight = view.maxX - x
+        let towardLeft = fromLeft < fromRight
+        guard towardLeft ? view.minX > 0 : view.minX < bounds.width - viewport.width else { return 0 }
+        // Ease in near the edge, then cap the speed outside the timeline.
+        let depth = min(1.5, max(0, 1 - min(fromLeft, fromRight) / zone))
+        return (towardLeft ? -600 : 600) * depth * depth
+    }
+
+    private func stopEdgeScroll() {
+        guard edgeScroll != nil else { return }
+        edgeScroll = nil
+        updateFrameLink()
+    }
+
+    private func cancelDrag() {
+        stopEdgeScroll()
+        if let box = marquee {
+            marquee = nil
+            changeSelection(box.previous, primary: box.primary)
+        }
+        if drag != nil {
+            drag = nil
+            needsDisplay = true
+        }
+    }
+
+    // The pointer stays in window space while the original grab point stays
+    // in document space. Reconvert after every scroll, even with no mouse events.
+    func advanceEdgeScroll(by elapsed: TimeInterval) {
+        guard let edgeScroll else { return }
+        let speed = edgeSpeed(at: convert(edgeScroll.windowPoint, from: nil).x)
+        guard speed != 0, drag != nil || marquee != nil else {
+            stopEdgeScroll()
+            return
+        }
+        let origin = visibleRect.origin
+        let target = origin.x + edgeScroll.remainder + speed * min(0.05, max(0, elapsed))
+        scrollTo(x: target, y: origin.y)
+        // Keep fractional movement at slow speeds even when AppKit rounds to pixels.
+        self.edgeScroll?.remainder = target - visibleRect.minX
+        if visibleRect.minX != origin.x {
+            updateDrag(to: convert(edgeScroll.windowPoint, from: nil), modifiers: edgeScroll.modifiers)
+        }
+        if target <= 0 || target >= bounds.width - viewport.width { stopEdgeScroll() }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard let edgeScroll, drag != nil else { return super.flagsChanged(with: event) }
+        self.edgeScroll?.modifiers = event.modifierFlags
+        if !updateDrag(to: convert(edgeScroll.windowPoint, from: nil), modifiers: event.modifierFlags) {
+            stopEdgeScroll()
+        }
+    }
+
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if seeking {
             seek(p)
             return
         }
-        if marquee != nil {
-            updateMarquee(to: p)
+        let horizontal = updateDrag(to: p, modifiers: event.modifierFlags)
+        guard horizontal, edgeSpeed(at: p.x) != 0 else {
+            stopEdgeScroll()
             return
         }
-        guard var drag else { return }
-        let interval = event.modifierFlags.contains(.option) ? 1 : step
+        if edgeScroll == nil {
+            edgeScroll = EdgeScroll(windowPoint: event.locationInWindow, modifiers: event.modifierFlags)
+            updateFrameLink()
+        } else {
+            edgeScroll?.windowPoint = event.locationInWindow
+            edgeScroll?.modifiers = event.modifierFlags
+        }
+    }
+
+    @discardableResult
+    private func updateDrag(to p: NSPoint, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if marquee != nil {
+            updateMarquee(to: p)
+            return true
+        }
+        guard var drag else { return false }
+        let interval = modifiers.contains(.option) ? 1 : step
         // Quantize only the displacement. Even with Snap on, a vertical
         // drag preserves the imported attack, and a move preserves its gate.
-        var dx = p.x - drag.start.x
+        let travel = p.x - drag.start.x
         var dy = drag.start.y - p.y
         // A small amount of pointer movement during a click can represent
         // dozens of MIDI ticks at overview zoom. Wait for an intentional drag.
-        guard drag.moved || max(abs(dx), abs(dy)) >= 2 else { return }
+        guard drag.moved || max(abs(travel), abs(dy)) >= 2 else { return false }
         drag.moved = true
-        if drag.handle == .body && event.modifierFlags.contains(.shift) {
-            if abs(dx) < abs(dy) { dx = 0 } else { dy = 0 }
+        var dx = min(visibleRect.maxX, max(left, p.x)) - drag.start.x
+        var horizontal = abs(travel) >= min(3, scale)
+        if drag.handle == .body && modifiers.contains(.shift) {
+            if abs(travel) < abs(dy) { horizontal = false } else { dy = 0 }
         }
-        if abs(dx) < min(3, scale) { dx = 0 }
+        if !horizontal { dx = 0 }
         let delta = (dx / scale / interval).rounded() * interval
         let pitch = Int((dy / row).rounded())
         drag.preview = drag.original.adjusted(
             drag.handle, ticks: Int(delta.rounded()), semitones: pitch, end: song.editEnd)
         self.drag = drag
         needsDisplay = true
+        return horizontal
     }
 
     override func mouseUp(with event: NSEvent) {
+        stopEdgeScroll()
         if seeking {
             seeking = false
             player.scrub(false)
@@ -583,7 +697,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         if let drag {
             self.drag = nil
             if drag.preview != drag.original {
-                commit(drag.preview)
+                commit(drag.preview, followStart: false)
             } else if !drag.moved {
                 changeSelection(drag.click, primary: tools.selection)
             }
@@ -593,7 +707,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private func commit(_ note: Note) { commit([note]) }
 
-    private func commit(_ notes: [Note], selectAll: Bool = true) {
+    private func commit(_ notes: [Note], selectAll: Bool = true, followStart: Bool = true) {
         guard let first = notes.first, player.song?.id == song.id else { return }
         let note = notes.first { $0.id == tools.selection } ?? first
         let keepViewport = selection.map { $0.id == note.id && $0.sameNotation(as: note) } ?? false
@@ -611,7 +725,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         if keyY(note.pitch) + row > rollY + rollHeight {
             topPitch = clampPitch(Double(note.pitch) + floor(rollHeight / row) - 1)
         }
-        reveal(x(note.tick))
+        if followStart { reveal(x(note.tick)) }
         needsDisplay = true
     }
 
@@ -803,11 +917,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             if tools.choosingVelocity || tools.adjustingNote {
                 tools.choosingVelocity = false
                 tools.adjustingNote = false
-            } else if let box = marquee {
-                marquee = nil
-                changeSelection(box.previous, primary: box.primary)
-            } else if drag != nil {
-                drag = nil
+            } else if marquee != nil || drag != nil {
+                cancelDrag()
             } else if hasSelection {
                 changeSelection()
             } else if let i = tools.expanded {

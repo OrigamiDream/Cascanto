@@ -193,7 +193,7 @@ struct NoteEditor: View {
                 "Drag on empty space to select notes. Shift-click to add or remove notes, or Shift-drag to add a group. Double-click to add a note."
             )
             Text(
-                "Drag a selected note or its edge to move or resize the group. Click the note count to adjust velocities. Control-click for more actions."
+                "Drag a selected note or its edge to move or resize the group. While dragging, hold near the left or right edge to scroll. Click the note count to adjust velocities. Control-click for more actions."
             )
             Text(
                 "With Snap off, arrows move by one MIDI tick. Snap changes only how far you move or resize a note. Hold Option to bypass it."

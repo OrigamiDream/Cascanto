@@ -78,6 +78,128 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(player.position == 2 && player.current?.edits == nil && player.song?.notes == song.notes)
     }
 
+    @Test func holdingAtTimelineEdgesExtendsSelectionsAndDragsUntilReleaseOrCancel() throws {
+        _ = NSApplication.shared
+        // At the default piano-roll zoom, one point is one tick.
+        var events: [UInt8] = []
+        for _ in 0..<36 { events += [44, 0x90, 60, 88, 44, 0x80, 60, 0] }
+        events += [0, 255, 47, 0]
+        let file = SongFile(name: "Scrolling", data: Data(smf([events], ppq: 88)))
+        let song = try SongDecoder().decode(file)
+        let player = Player()
+        player.project = Project(files: [file])
+        player.song = song
+        player.editing = true
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        canvas.reduceMotion = true
+        canvas.toggleFocusedTrack(nil)
+        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let button = try #require(elements.first { $0.accessibilityRole() == .button })
+        let first = canvas.convert(window.convertFromScreen(button.accessibilityFrame()), from: nil)
+        let right = canvas.visibleRect.width
+        func event(_ type: NSEvent.EventType, _ x: Double) throws -> NSEvent {
+            let point = NSPoint(x: canvas.visibleRect.minX + x, y: first.midY)
+            return try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func hold(_ frames: Int) {
+            for _ in 0..<frames { canvas.advanceEdgeScroll(by: 1.0 / 60) }
+        }
+        var changes = 0
+        player.changed = { _ in changes += 1 }
+
+        canvas.mouseDown(with: try event(.leftMouseDown, first.minX - 10))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right - 22))
+        let initial = tools.selectedIDs
+        hold(20)
+        let slow = canvas.visibleRect.minX
+        #expect(slow > 0)
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right))
+        hold(20)
+        let fast = canvas.visibleRect.minX
+        #expect(fast - slow > slow)
+        #expect(tools.selectedIDs.isStrictSuperset(of: initial))
+        #expect(tools.selectedIDs.contains(song.notes[0].id))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right - 100))
+        hold(10)
+        #expect(canvas.visibleRect.minX == fast)
+        canvas.mouseDragged(with: try event(.leftMouseDragged, 184))
+        hold(10)
+        #expect(canvas.visibleRect.minX < fast)
+        let cancelled = canvas.visibleRect.minX
+        canvas.keyDown(
+            with: try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)))
+        hold(10)
+        #expect(canvas.visibleRect.minX == cancelled && tools.selectedIDs.isEmpty)
+        #expect(changes == 0 && player.current?.edits == nil)
+
+        // Losing the key window must discard the preview even if mouse-up comes later.
+        canvas.scroll(.zero)
+        canvas.mouseDown(with: try event(.leftMouseDown, first.midX))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right))
+        hold(10)
+        let suspended = canvas.visibleRect.minX
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        hold(10)
+        canvas.mouseUp(with: try event(.leftMouseUp, right))
+        #expect(suspended > 0 && canvas.visibleRect.minX == suspended && changes == 0)
+
+        // Drag two notes with a single mouse event, then release at the same window point.
+        canvas.scroll(.zero)
+        canvas.mouseDown(with: try event(.leftMouseDown, first.minX - 10))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, first.maxX + 96))
+        canvas.mouseUp(with: try event(.leftMouseUp, first.maxX + 96))
+        let ids = Set(song.notes.prefix(2).map(\.id))
+        #expect(tools.selectedIDs == ids)
+        canvas.mouseDown(with: try event(.leftMouseDown, first.midX))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right - 2))
+        let release = try event(.leftMouseUp, right - 2)
+        hold(24)
+        let offset = canvas.visibleRect.minX
+        #expect(offset > 0 && changes == 0 && player.song?.notes == song.notes)
+        canvas.mouseUp(with: release)
+        hold(10)
+        #expect(canvas.visibleRect.minX == offset && changes == 1)
+        let delta = Int((offset + right - 2 - first.midX).rounded())
+        let revised = try #require(player.song).notes
+        for note in song.notes.prefix(2) {
+            let moved = try #require(revised.first { $0.id == note.id })
+            #expect(moved.tick == note.tick + delta && moved.off == note.off + delta)
+            #expect(moved.pitch == note.pitch && moved.velocity == note.velocity)
+        }
+        #expect(revised.filter { !ids.contains($0.id) } == Array(song.notes.dropFirst(2)))
+
+        // Stretch the next untouched note past the window. Releasing shouldn't
+        // jump back to the attack, which has scrolled out of view.
+        canvas.scroll(.zero)
+        let third = song.notes[2]
+        let handle = first.maxX - 2 + Double(third.tick - song.notes[0].tick)
+        canvas.mouseDown(with: try event(.leftMouseDown, handle))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, right + 50))
+        hold(30)
+        let stretched = canvas.visibleRect.minX
+        #expect(stretched > handle && changes == 1)
+        canvas.mouseUp(with: try event(.leftMouseUp, right + 50))
+        let result = try #require(player.song?.notes.first { $0.id == third.id })
+        #expect(canvas.visibleRect.minX == stretched && changes == 2)
+        #expect(result.tick == third.tick && result.off == third.off + Int((stretched + right - handle).rounded()))
+    }
+
     @Test func marqueeShiftClickAndGroupCommandsUseOneEditPerGesture() throws {
         _ = NSApplication.shared
         // Uneven gates and off-grid attacks. Channel 2 overlaps the first key.
