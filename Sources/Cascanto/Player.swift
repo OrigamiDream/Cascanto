@@ -6,6 +6,7 @@ import Observation
     var loading = false
     private(set) var importingBank = false
     var message: String?
+    var editing = false
     var inspector = false
     var inspectorTab = InspectorTab.roll
     let export = ExportSession()
@@ -140,6 +141,41 @@ import Observation
             play()
         }
     }
+    func editNote(_ note: Note, deleting: Bool = false) {
+        guard let song, let current, song.id == current.id else { return }
+        var changes = current.edits ?? NoteEdits()
+        if deleting { changes.delete(note) } else { changes.put(note, in: song) }
+        let edits = changes.isEmpty ? nil : changes
+        guard edits != current.edits else { return }
+        do {
+            let revised = try song.applying(edits)
+            project.files[project.selected].edits = edits
+            replacePerformance(revised)
+        } catch { message = error.localizedDescription }
+    }
+
+    private func replacePerformance(_ revised: Song) {
+        let active = playing
+        if active { pause() }
+        song = revised
+        position = min(position, revised.duration)
+        if active && position < duration { play() }
+    }
+
+    func restore(_ snapshot: Project) {
+        let before = current
+        project = snapshot
+        if current?.id != before?.id {
+            load()
+        } else if current?.edits != before?.edits {
+            if let song, let revised = try? song.applying(current?.edits) {
+                replacePerformance(revised)
+            } else {
+                load()
+            }
+        }
+    }
+
     func cleanup() {
         task?.cancel()
         task = nil
@@ -150,7 +186,7 @@ import Observation
         song = nil
         position = 0
         loading = false
-        guard let file = current else { return }
+        guard let file = current else { editing = false; return }
         loading = true
         let job = Task.detached(priority: .userInitiated) { [decoder] in try decoder.decode(file) }
         task = Task { [weak self] in

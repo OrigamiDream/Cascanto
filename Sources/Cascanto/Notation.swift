@@ -54,7 +54,7 @@ struct Rhythm: Sendable {
 }
 
 extension Note {
-    fileprivate var line: Int { track * 16 + Int(channel) }
+    var line: Int { track * 16 + Int(channel) }
 }
 
 struct Head: Sendable {
@@ -277,13 +277,14 @@ struct Notation {
 
     /// Temporal context is local to each instrument. A quick ornament in one
     /// part must never shorten an accompanying chord in another.
-    private func groups(in bar: Measure, upper: Bool) -> [Int: [Attack]] {
+    private func groups(in bar: Measure, upper: Bool, track: Int?) -> [Int: [Attack]] {
         var lines = [Int: [Note]]()
         var otherStaff = [Int: [Int]]()
         song.visit(from: song.map.seconds(bar.start), through: song.map.seconds(bar.end)) { n in
             guard n.tick < bar.end, !releaseTail(n, across: bar.start) else { return }
             let line = n.line
-            if (n.pitch >= options.splitPitch) == upper {
+            if let track, n.track != track { return }
+            if track != nil || (n.pitch >= options.splitPitch) == upper {
                 lines[line, default: []].append(n)
             } else if options.grid == 0, n.tick >= bar.start, otherStaff[line]?.last != n.tick {
                 otherStaff[line, default: []].append(n.tick)
@@ -463,9 +464,9 @@ struct Notation {
         }
     }
 
-    func staff(_ index: Int, upper: Bool) -> [Chord] {
+    func staff(_ index: Int, upper: Bool, track: Int? = nil, fifths: Int? = nil) -> [Chord] {
         let bar = song.measures[index]
-        let groups = groups(in: bar, upper: upper)
+        let groups = groups(in: bar, upper: upper, track: track)
         if groups.isEmpty { return [Chord(tick: bar.start, end: bar.end, rhythm: rhythms[0], wholeRest: true)] }
         var result = [Chord]()
         let times = groups.keys.sorted()
@@ -497,7 +498,7 @@ struct Notation {
                     let stop = fragment.end == limit ? bar.end : fragment.end
                     for unison in notes.values {
                         let n = unison.first
-                        let fifths = options.useKeySignatures ? song.key(n.tick) : 0
+                        let fifths = fifths ?? (options.useKeySignatures ? song.key(n.tick) : 0)
                         let pitch = Pitch.spell(n.pitch, key: fifths, upper: upper)
                         let on = max(n.tick, start)
                         let tail = releaseTail(n, across: bar.end) && stop == bar.end
@@ -531,7 +532,8 @@ struct Notation {
         if trailing > max(1, song.ppq / 64), trailing * 8 > bar.end - (times.last ?? bar.start) {
             rests += parts(cursor, bar.end, measure: bar, rest: true)
         }
-        Self.accidentals(&result, keys: options.useKeySignatures ? song.keys : [])
+        let keys = fifths.map { [KeyChange(tick: bar.start, fifths: $0)] }
+        Self.accidentals(&result, keys: keys ?? (options.useKeySignatures ? song.keys : []))
         return (result + rests).sorted { $0.tick < $1.tick }
     }
 

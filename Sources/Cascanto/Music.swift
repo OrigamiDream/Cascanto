@@ -105,12 +105,15 @@ struct Meter: Equatable, Sendable {
 struct Measure: Sendable {
     let start: Int, end: Int, meter: Meter
 }
-struct Note: Sendable {
-    let tick: Int
+struct Note: Sendable, Equatable, Codable {
+    var tick: Int
     var off: Int
-    let pitch: Int, track: Int
+    var pitch: Int
+    let track: Int
     let channel: UInt8, velocity: UInt8
+    var id = 0
     var start = 0.0, end = 0.0
+    private enum CodingKeys: CodingKey { case tick, off, pitch, track, channel, velocity, id }
 }
 struct Change: Sendable {
     let tick: Int, status: UInt8, a: UInt8, b: UInt8
@@ -128,7 +131,12 @@ struct Song: Sendable {
     let notes: [Note]
     let map: TempoMap
     let measures: [Measure]
-    let written: WrittenScore?
+    private(set) var written: WrittenScore?
+    let revision: UUID
+    let sourceNotes: [Note]
+    private let sourceScore: WrittenScore?
+    private let meters: [Int: Meter]
+    let trackNames: [Int: String], instrumentNames: [Int: String]
     let keys: [KeyChange]
     let markers: [Marker]
     let controls: [Change]
@@ -143,31 +151,62 @@ struct Song: Sendable {
     init(
         id: UUID, ppq: Int, tracks: Int, notes input: [Note], tempos: [Int: Int],
         meters: [Int: Meter], keys: [Int: Int], markers: [Marker], controls: [Change],
-        written: WrittenScore? = nil
+        written: WrittenScore? = nil,
+        trackNames: [Int: String] = [:], instrumentNames: [Int: String] = [:]
+    ) throws {
+        let timeline = TempoMap(tempos, ppq: ppq)
+        var source = input.sorted { $0.tick < $1.tick }
+        for i in source.indices {
+            if i.isMultiple(of: 8192) { try Task.checkCancellation() }
+            source[i].id = i
+            source[i].start = timeline.seconds(source[i].tick)
+            source[i].end = timeline.seconds(source[i].off)
+        }
+        try self.init(
+            id: id, ppq: ppq, tracks: tracks, source: source, timeline: timeline, meters: meters,
+            keys: keys.map { KeyChange(tick: $0.key, fifths: $0.value) }.sorted { $0.tick < $1.tick },
+            markers: markers.sorted { $0.tick < $1.tick }, controls: controls.sorted { $0.tick < $1.tick },
+            written: written, trackNames: trackNames, instrumentNames: instrumentNames, edits: nil)
+    }
+
+    func applying(_ edits: NoteEdits?) throws -> Song {
+        try Song(
+            id: id, ppq: ppq, tracks: trackCount, source: sourceNotes, timeline: map, meters: meters,
+            keys: keys, markers: markers, controls: controls, written: sourceScore,
+            trackNames: trackNames, instrumentNames: instrumentNames, edits: edits)
+    }
+
+    private init(
+        id: UUID, ppq: Int, tracks: Int, source: [Note], timeline: TempoMap, meters: [Int: Meter],
+        keys: [KeyChange], markers: [Marker], controls: [Change], written: WrittenScore?,
+        trackNames: [Int: String], instrumentNames: [Int: String], edits: NoteEdits?
     ) throws {
         self.id = id
         self.written = written
+        sourceScore = written
+        sourceNotes = source
+        revision = edits == nil ? id : UUID()
+        self.trackNames = trackNames
+        self.instrumentNames = instrumentNames
+        self.meters = meters
         self.ppq = ppq
         trackCount = tracks
-        self.keys = keys.map { KeyChange(tick: $0.key, fifths: $0.value) }.sorted { $0.tick < $1.tick }
-        self.markers = markers.sorted { $0.tick < $1.tick }
-        self.controls = controls.sorted { $0.tick < $1.tick }
+        self.keys = keys
+        self.markers = markers
+        self.controls = controls
+        map = timeline
+        let sorted = try edits?.applying(to: source, tracks: tracks, end: written?.measures.last?.end, map: timeline) ?? source
         usesEnsemble =
             controls.contains {
                 ($0.status >> 4 == 12 && $0.a != 0)
                     || ($0.status >> 4 == 11 && ($0.a == 0 || $0.a == 32) && $0.b != 0)
             }
-            || input.contains { $0.channel == 9 }
-        let timeline = TempoMap(tempos, ppq: ppq)
-        map = timeline
-        var sorted = input.sorted { $0.tick < $1.tick }
+            || sorted.contains { $0.channel == 9 }
         var low = 127
         var high = 0
         var lastOff = [Int](repeating: -1, count: 16)
         for i in sorted.indices {
             if i.isMultiple(of: 8192) { try Task.checkCancellation() }
-            sorted[i].start = timeline.seconds(sorted[i].tick)
-            sorted[i].end = timeline.seconds(sorted[i].off)
             low = min(low, sorted[i].pitch)
             high = max(high, sorted[i].pitch)
             let ch = Int(sorted[i].channel)
@@ -219,6 +258,7 @@ struct Song: Sendable {
         measures = written?.measures ?? bars
         try Task.checkCancellation()
         audio = PianoPerformance(notes: sorted, controls: self.controls, map: timeline, duration: duration)
+        if let written, let edits { self.written = try revisedScore(written, edits: edits) }
     }
     func key(_ tick: Int) -> Int { keys[max(0, keys.boundary { $0.tick > tick } - 1)].fifths }
     func bar(_ tick: Int) -> Int { min(measures.count - 1, measures.boundary { $0.end > tick }) }

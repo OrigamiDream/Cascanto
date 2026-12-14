@@ -74,7 +74,7 @@ struct Stage {
         guard split > 0 else { return nil }
         let lead = song.firstBar(options)
         let first = lead + max(0, song.bar(tick) - lead) / options.pageStride * options.pageStride
-        return SystemKey(id: song.id, first: first, width: width, height: split, options: options)
+        return SystemKey(id: song.revision, first: first, width: width, height: split, options: options)
     }
 }
 
@@ -240,17 +240,17 @@ final class Frame {
         }
 
         guard split < h else { return Uniforms(width: w, height: h, strike: h, split: split) }
-        if lastID != song.id || sample == nil { effects = StrikeEffects() }
+        if lastID != song.revision || sample == nil { effects = StrikeEffects() }
         let from = effects.begin(time: time, sample: sample, settings: s)
         let look = s.look
         let keyboard = max(1, min((h - split) * Float(look.keyHeight), w * 0.112))
         let strike = h - keyboard
         let horizon = strike - split
-        if lastWidth != stage.width || lastMode != s.keys || lastID != song.id {
+        if lastWidth != stage.width || lastMode != s.keys || lastID != song.revision {
             layout = PianoLayout(range: s.keys, extent: song.extent, width: w)
             lastWidth = stage.width
             lastMode = s.keys
-            lastID = song.id
+            lastID = song.revision
         }
         let piano = layout!
         let unit = piano.width

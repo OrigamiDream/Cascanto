@@ -48,9 +48,24 @@ struct StandardMIDI: SongDecoding {
     }
     private struct Pending {
         let tick: Int, velocity: UInt8
+        let event: Int
         var next = -1
     }
     func decode(_ file: SongFile) throws -> Song {
+        guard let song = try read(file, capture: nil) else { throw MIDIError.invalid }
+        guard let edits = file.edits else { return song }
+        return try song.applying(edits)
+    }
+
+    // Export needs the exact event pair behind each note, including overlapping
+    // attacks and implicit releases from All Notes Off or the end of a track.
+    enum SourceEvent {
+        case message(tick: Int, bytes: Data)
+        case pair(tick: Int, attack: Int, release: Int?)
+        case end(tick: Int)
+    }
+
+    func read(_ file: SongFile, capture: ((Int, SourceEvent) -> Void)?) throws -> Song? {
         try Task.checkCancellation()
         var r = Reader(bytes: Array(file.data), limit: file.data.count)
         guard try r.number(4) == 0x4D54_6864 else { throw MIDIError.invalid }
@@ -70,6 +85,7 @@ struct StandardMIDI: SongDecoding {
         var notes = [Note]()
         var controls = [Change]()
         var markers = [Marker]()
+        var names = [Int: String](), instruments = [Int: String]()
         for track in 0..<tracks {
             try Task.checkCancellation()
             r.limit = r.bytes.count
@@ -87,13 +103,17 @@ struct StandardMIDI: SongDecoding {
             var tail = head
             var pool = [Pending]()
             var free = -1
-            func finish(_ key: Int) {
+            func finish(_ key: Int, release: Int? = nil) {
                 let index = head[key]
                 guard index >= 0 else { return }
                 let attack = pool[index]
                 head[key] = attack.next
                 pool[index].next = free
                 free = index
+                if let capture {
+                    capture(track, .pair(tick: attack.tick, attack: attack.event, release: release))
+                    return
+                }
                 notes.append(
                     Note(
                         tick: attack.tick, off: max(attack.tick + 1, tick),
@@ -113,13 +133,20 @@ struct StandardMIDI: SongDecoding {
                 }
                 if status == 0xff || status == 0xf0 || status == 0xf7 {
                     running = 0
+                    let eventStart = r.index - 1
                     let type = status == 0xff ? try r.byte() : 0xff
                     let count = try r.variable()
                     let end = try r.end(count)
                     if type == 0x2f {
                         guard count == 0 else { throw MIDIError.invalid }
+                        capture?(track, .end(tick: tick))
                         ended = true
                         break
+                    }
+                    if let capture {
+                        capture(track, .message(tick: tick, bytes: Data(r.bytes[eventStart..<end])))
+                        r.index = end
+                        continue
                     }
                     switch type {
                     case 0x51 where count == 3:
@@ -132,10 +159,14 @@ struct StandardMIDI: SongDecoding {
                     case 0x59 where count >= 2:
                         let fifths = Int(Int8(bitPattern: try r.byte()))
                         if abs(fifths) <= 7 { keys[tick] = fifths }
-                    case 5, 6:
+                    case 3, 4, 5, 6:
                         let data = Data(r.bytes[r.index..<min(end, r.index + 256)])
                         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .shiftJIS)
-                        if let text, !text.isEmpty { markers.append(Marker(tick: tick, name: text)) }
+                        if let text, !text.isEmpty {
+                            if type == 3 { names[track] = text }
+                            else if type == 4 { instruments[track] = text }
+                            else { markers.append(Marker(tick: tick, name: text)) }
+                        }
                     default: break
                     }
                     r.index = end
@@ -147,6 +178,10 @@ struct StandardMIDI: SongDecoding {
                 let a = try r.byte()
                 let b = kind == 12 || kind == 13 ? 0 : try r.byte()
                 guard a < 128, b < 128 else { throw MIDIError.invalid }
+                if let capture {
+                    let bytes = kind == 12 || kind == 13 ? Data([status, a]) : Data([status, a, b])
+                    capture(track, .message(tick: tick, bytes: bytes))
+                }
                 let channel = Int(status & 15)
                 let key = channel * 128 + Int(a)
                 if kind == 9 && b > 0 {
@@ -154,19 +189,19 @@ struct StandardMIDI: SongDecoding {
                     if free >= 0 {
                         index = free
                         free = pool[index].next
-                        pool[index] = Pending(tick: tick, velocity: b)
+                        pool[index] = Pending(tick: tick, velocity: b, event: events - 1)
                     } else {
                         index = pool.count
-                        pool.append(Pending(tick: tick, velocity: b))
+                        pool.append(Pending(tick: tick, velocity: b, event: events - 1))
                     }
                     if head[key] < 0 { head[key] = index } else { pool[tail[key]].next = index }
                     tail[key] = index
                 } else if kind == 8 || kind == 9 {
-                    finish(key)
+                    finish(key, release: events - 1)
                 } else if kind == 11 && (a == 120 || a == 123) {
                     for k in channel * 128..<(channel + 1) * 128 { while head[k] >= 0 { finish(k) } }
-                    controls.append(Change(tick: tick, status: status, a: 64, b: 0))
-                } else if (kind == 11 && [0, 1, 7, 10, 11, 32, 64, 67, 91, 93].contains(a))
+                    if capture == nil { controls.append(Change(tick: tick, status: status, a: 64, b: 0)) }
+                } else if capture == nil, (kind == 11 && [0, 1, 7, 10, 11, 32, 64, 67, 91, 93].contains(a))
                     || kind == 12 || kind == 14
                 {
                     controls.append(Change(tick: tick, status: status, a: a, b: b))
@@ -176,8 +211,10 @@ struct StandardMIDI: SongDecoding {
             for k in head.indices { while head[k] >= 0 { finish(k) } }
             r.index = r.limit
         }
+        guard capture == nil else { return nil }
         return try Song(
             id: file.id, ppq: ppq, tracks: tracks, notes: notes, tempos: tempos,
-            meters: meters, keys: keys, markers: markers, controls: controls)
+            meters: meters, keys: keys, markers: markers, controls: controls,
+            trackNames: names, instrumentNames: instruments)
     }
 }

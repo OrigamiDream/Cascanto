@@ -7,8 +7,12 @@ struct Studio: View {
     var body: some View {
         VStack(spacing: 0) {
             if let song = player.song {
-                Performance(player: player, song: song)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if player.editing {
+                    NoteEditor(player: player, song: song).id(song.id)
+                } else {
+                    Performance(player: player, song: song)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 Transport(player: player, song: song)
             } else if player.loading {
                 ProgressView("Reading \(player.current?.name ?? "song")…")
@@ -89,8 +93,11 @@ struct GettingStarted: View {
                     "play.fill", "Practice at your own pace",
                     "Press Space to play or pause. Use ← and → to move by measure and ⌘− or ⌘= to change speed.")
                 tip(
+                    "pencil", "Edit notes",
+                    "Click Edit, then a track. Double-click to add a note, drag to move it or drag an edge to resize.")
+                tip(
                     "doc", "Save your project",
-                    "Press ⌘S to save your playlist and settings in a .cascanto file. Press ⌘O to open it again.")
+                    "Press ⌘S to save your playlist, edits and settings in a .cascanto file. Press ⌘O to open it again.")
             }
             Button("Got It") { NSApp.stopModal() }
                 .keyboardShortcut(.defaultAction)

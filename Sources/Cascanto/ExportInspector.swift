@@ -154,9 +154,13 @@ struct ExportInspector: View {
                 if session.format == .mp4 {
                     Text(session.includeAudio ? "H.264 video with stereo AAC audio" : "H.264 video without audio")
                 } else if let song = player.song {
-                    Text(
-                        song.written == nil
-                            ? "Exact copy of the original MIDI file." : "Standard MIDI with one track per staff.")
+                    if song.written != nil {
+                        Text("Standard MIDI with one track per staff.")
+                    } else if player.current?.edits != nil {
+                        Text("Standard MIDI with your note edits.")
+                    } else {
+                        Text("Exact copy of the original MIDI file.")
+                    }
                 }
             }
             if let url = session.destination {

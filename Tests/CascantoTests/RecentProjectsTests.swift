@@ -4,7 +4,7 @@ import Testing
 
 @testable import Cascanto
 
-private final class TestDocuments: NSDocumentController {
+final class TestDocuments: NSDocumentController {
     var urls = [URL]()
     var limit = 10
     override var maximumRecentDocumentCount: Int { limit }

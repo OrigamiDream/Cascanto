@@ -73,13 +73,10 @@ final class CascantoDocument: NSDocument {
     }
     private func record(_ old: Project) {
         guard !reverting else { return }
-        undoManager?.registerUndo(withTarget: self) { doc in
-            let reload =
-                old.files.map(\.id) != doc.player.project.files.map(\.id) || old.selected != doc.player.project.selected
-            doc.player.project = old
-            if reload { doc.player.load() }
-        }
-        undoManager?.setActionName("Project Change")
+        let noteEdit = old.selected == player.project.selected && old.files.indices.contains(old.selected)
+            && old.files[old.selected].id == player.current?.id && old.files[old.selected].edits != player.current?.edits
+        undoManager?.registerUndo(withTarget: self) { doc in doc.player.restore(old) }
+        undoManager?.setActionName(noteEdit ? "Note Edit" : "Project Change")
         if undoManager == nil { updateChangeCount(.changeDone) }
     }
     override func close() {
@@ -192,7 +189,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     }
 }
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     let documents: Documents
     // A bare SwiftPM executable has no updatable application bundle.
     private let updates =
@@ -233,6 +230,14 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         }
         if menu.items.isEmpty { menu.addItem(withTitle: "No Recent Projects", action: nil, keyEquivalent: "") }
     }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(command), item.tag == 17 {
+            item.title = player?.editing == true ? "Done Editing Notes" : "Edit Notes"
+            return player?.song != nil
+        }
+        return true
+    }
+
     @objc private func command(_ item: NSMenuItem) {
         guard let p = player else { return }
         switch item.tag {
@@ -252,6 +257,11 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         case 14: p.seek(p.time() + 5)
         case 15: p.showExport(.mp4)
         case 16: p.showExport(.midi)
+        case 17:
+            if p.song != nil {
+                p.editing.toggle()
+                NSApp.keyWindow?.toolbar?.validateVisibleItems()
+            }
         default: break
         }
     }
@@ -313,6 +323,15 @@ final class Documents: NSDocumentController, NSWindowDelegate {
                 action: NSSelectorFromString(name == "Select All" ? "selectAll:" : name.lowercased() + ":"),
                 keyEquivalent: key)
         }
+        edit.addItem(.separator())
+        for (label, command, key) in [
+            ("Add Note at Playhead", #selector(NoteCanvas.insertAtCursor), "n"),
+            ("Delete Note", #selector(NoteCanvas.deleteSelection), ""),
+            ("Select Previous Note", #selector(NoteCanvas.previousNote), "["),
+            ("Select Next Note", #selector(NoteCanvas.nextNote), "]"),
+        ] {
+            edit.addItem(withTitle: label, action: command, keyEquivalent: key).keyEquivalentModifierMask = []
+        }
         let playback = group("Playback", in: menu)
         action(playback, "Play / Pause", 1, " ", [])
         let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
@@ -326,6 +345,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         action(playback, "Faster", 11, "=")
         action(playback, "Slower", 12, "-")
         let view = group("View", in: menu)
+        action(view, "Edit Notes", 17, "e", [.option, .command])
         action(view, "Project Inspector", 6, "i")
         action(view, "Playlist", 7, "j")
         action(view, "Toggle Summary", 8, "b")
@@ -345,27 +365,31 @@ final class Documents: NSDocumentController, NSWindowDelegate {
 
 final class MainMenu: NSMenu {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Even a disabled menu shortcut consumes the key before the editor gets it.
+        // Keep typing, navigation, and note edits in the first responder.
+        let character = event.charactersIgnoringModifiers?.lowercased()
+        let noteCommand = character == "n" || character == "[" || character == "]"
+        let arrow = event.specialKey == .leftArrow || event.specialKey == .rightArrow
         if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-            event.specialKey == .leftArrow || event.specialKey == .rightArrow
-                || event.charactersIgnoringModifiers == " "
-        {
-            let acceptsPlaybackKeys = MainActor.assumeIsolated { [target = event.window] in
+            noteCommand || arrow || character == " " {
+            let eligible = MainActor.assumeIsolated { [target = event.window] in
                 guard let window = target ?? NSApp.keyWindow, window.isKeyWindow,
-                    let studio = window.windowController as? StudioWindow
+                    let studio = window.windowController as? StudioWindow, studio.acceptsPlaybackKeys
                 else { return false }
-                return studio.acceptsPlaybackKeys
+                let canvas = window.firstResponder as? NoteCanvas
+                if noteCommand { return canvas != nil }
+                return !arrow || canvas?.hasSelection != true
             }
-            if !acceptsPlaybackKeys { return false }
+            if !eligible { return false }
         }
         return super.performKeyEquivalent(with: event)
     }
 }
 
-final class StudioWindow: NSWindowController, NSToolbarDelegate {
+final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemValidation {
     private weak var player: Player?
     private let add = NSToolbarItem.Identifier("AddMIDI")
     private let export = NSToolbarItem.Identifier("ExportMovie")
+    private let edit = NSToolbarItem.Identifier("EditNotes")
     private let inspect = NSToolbarItem.Identifier("ShowInspector")
 
     fileprivate var acceptsPlaybackKeys: Bool {
@@ -386,10 +410,10 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate {
         window?.toolbar = toolbar
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, add, export, inspect]
+        [.flexibleSpace, add, export, inspect, .space, edit]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [add, export, inspect, .flexibleSpace, .space]
+        [add, export, edit, inspect, .flexibleSpace, .space]
     }
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -408,6 +432,14 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate {
             item.toolTip = "Export MP4 (⌘E) or MIDI (⇧⌘E)"
             symbol = "square.and.arrow.up"
             item.action = #selector(showExport)
+        case edit:
+            item.possibleLabels = ["Edit", "Done"]
+            item.paletteLabel = "Edit Notes"
+            item.visibilityPriority = .high
+            item.action = #selector(toggleEditing)
+            configureEdit(item)
+            item.target = self
+            return item
         case inspect:
             item.label = "Inspector"
             item.toolTip = "Show or hide project inspector (⌘I)"
@@ -418,6 +450,27 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate {
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.label)
         item.target = self
         return item
+    }
+    private func configureEdit(_ item: NSToolbarItem) {
+        let active = player?.editing == true
+        let label = active ? "Done" : "Edit"
+        guard item.title != label else { return }
+        item.label = label
+        item.title = label
+        item.toolTip = active ? "Return to performance (⌥⌘E)" : "Edit notes (⌥⌘E)"
+        if #available(macOS 26, *) { item.style = active ? .prominent : .plain }
+    }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if item.itemIdentifier == edit {
+            configureEdit(item)
+            return player?.song != nil
+        }
+        return true
+    }
+    @objc private func toggleEditing() {
+        guard let player, player.song != nil else { return }
+        player.editing.toggle()
+        window?.toolbar?.validateVisibleItems()
     }
     @objc private func choose() { player?.chooseFiles() }
     @objc private func showExport() { player?.showExport() }

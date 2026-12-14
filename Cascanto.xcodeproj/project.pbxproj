@@ -41,6 +41,9 @@
 		3571B79C6F75A239DE7C3756 /* Build Metal.swift */ = { isa = PBXBuildFile; fileRef = E97CEA297F386A76791C8927 /* Metal.swift */; };
 		1AE8AFA6E906110151DDD85D /* Build Music.swift */ = { isa = PBXBuildFile; fileRef = 5C7934DBD7A77ADE9A741A49 /* Music.swift */; };
 		C5541B81EF68EE04A0086FEA /* Build Notation.swift */ = { isa = PBXBuildFile; fileRef = 77415BF9410F36158181A9C4 /* Notation.swift */; };
+		198E70BDFD86482682A9ABA1 /* Build NoteCanvas.swift */ = { isa = PBXBuildFile; fileRef = E359966F61574560BB783225 /* NoteCanvas.swift */; };
+		96284C7DAD2D435B8EE2F1D5 /* Build NoteEditor.swift */ = { isa = PBXBuildFile; fileRef = 3A90C115324E40E4A1735451 /* NoteEditor.swift */; };
+		342AA0476BC24721925A9C97 /* Build NoteEditing.swift */ = { isa = PBXBuildFile; fileRef = 480224D8A925413A8A7530CF /* NoteEditing.swift */; };
 		091597B6A16C8CC5BD171553 /* Build PianoMixer.swift */ = { isa = PBXBuildFile; fileRef = 1E685F9C1663AAFB49B60611 /* PianoMixer.swift */; };
 		496087E6066B393DF5E4AA30 /* Build PianoSamples.swift */ = { isa = PBXBuildFile; fileRef = 5B294C224D77F84DA995610F /* PianoSamples.swift */; };
 		7F986AFA7108CC30F38CD9C1 /* Build Player.swift */ = { isa = PBXBuildFile; fileRef = D9971AA8CEDEB53072ACC646 /* Player.swift */; };
@@ -65,6 +68,9 @@
 		E97CEA297F386A76791C8927 /* Metal.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Metal.swift"; sourceTree = "<group>"; };
 		5C7934DBD7A77ADE9A741A49 /* Music.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Music.swift"; sourceTree = "<group>"; };
 		77415BF9410F36158181A9C4 /* Notation.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notation.swift"; sourceTree = "<group>"; };
+		E359966F61574560BB783225 /* NoteCanvas.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteCanvas.swift"; sourceTree = "<group>"; };
+		3A90C115324E40E4A1735451 /* NoteEditor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteEditor.swift"; sourceTree = "<group>"; };
+		480224D8A925413A8A7530CF /* NoteEditing.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteEditing.swift"; sourceTree = "<group>"; };
 		1E685F9C1663AAFB49B60611 /* PianoMixer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PianoMixer.swift"; sourceTree = "<group>"; };
 		5B294C224D77F84DA995610F /* PianoSamples.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PianoSamples.swift"; sourceTree = "<group>"; };
 		D9971AA8CEDEB53072ACC646 /* Player.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Player.swift"; sourceTree = "<group>"; };
@@ -105,6 +111,9 @@
 				E97CEA297F386A76791C8927 /* Metal.swift */,
 				5C7934DBD7A77ADE9A741A49 /* Music.swift */,
 				77415BF9410F36158181A9C4 /* Notation.swift */,
+				E359966F61574560BB783225 /* NoteCanvas.swift */,
+				3A90C115324E40E4A1735451 /* NoteEditor.swift */,
+				480224D8A925413A8A7530CF /* NoteEditing.swift */,
 				1E685F9C1663AAFB49B60611 /* PianoMixer.swift */,
 				5B294C224D77F84DA995610F /* PianoSamples.swift */,
 				D9971AA8CEDEB53072ACC646 /* Player.swift */,
@@ -143,6 +152,9 @@
 				3571B79C6F75A239DE7C3756 /* Build Metal.swift */,
 				1AE8AFA6E906110151DDD85D /* Build Music.swift */,
 				C5541B81EF68EE04A0086FEA /* Build Notation.swift */,
+				198E70BDFD86482682A9ABA1 /* Build NoteCanvas.swift */,
+				96284C7DAD2D435B8EE2F1D5 /* Build NoteEditor.swift */,
+				342AA0476BC24721925A9C97 /* Build NoteEditing.swift */,
 				091597B6A16C8CC5BD171553 /* Build PianoMixer.swift */,
 				496087E6066B393DF5E4AA30 /* Build PianoSamples.swift */,
 				7F986AFA7108CC30F38CD9C1 /* Build Player.swift */,

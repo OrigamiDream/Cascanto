@@ -1,6 +1,6 @@
 import Foundation
 
-/// Preserve imported MIDI verbatim, including events the player doesn't interpret.
+/// Preserve untouched MIDI verbatim. Edits replace the note events only.
 /// Written scores use the performed notes, before the synth applies sustain or volume.
 struct MIDIExport: Sendable {
     let song: Song
@@ -15,7 +15,7 @@ struct MIDIExport: Sendable {
     func encoded() throws -> Data {
         try Task.checkCancellation()
         guard source.id == song.id else { throw MIDIError.invalid }
-        guard let score = song.written else { return source.data }
+        guard let score = song.written else { return try editedMIDI() }
 
         // Format 1 with a conductor track followed by one track per staff.
         var file = Data("MThd".utf8) + Data([0, 0, 0, 6, 0, 1])
@@ -40,11 +40,51 @@ struct MIDIExport: Sendable {
         }
         for (i, note) in song.notes.enumerated() {
             if i.isMultiple(of: 8192) { try Task.checkCancellation() }
-            let pitch = UInt8(note.pitch)
-            tracks[note.track].events.append((note.tick, Data([0x90 | note.channel, pitch, note.velocity])))
-            tracks[note.track].events.append((note.off, Data([0x80 | note.channel, pitch, 0])))
+            tracks[note.track].add(note)
         }
         for i in tracks.indices { try tracks[i].write(to: &file, end: end) }
+        return file
+    }
+
+    private func editedMIDI() throws -> Data {
+        guard let edits = source.edits, !edits.isEmpty else { return source.data }
+        var tracks = Array(repeating: Track(), count: song.trackCount)
+        var ends = Array(repeating: 0, count: tracks.count)
+        var pairs = [(tick: Int, track: Int, attack: Int, release: Int?)]()
+        _ = try StandardMIDI().read(source) { track, event in
+            switch event {
+            case let .message(tick, bytes): tracks[track].events.append((tick, bytes))
+            case let .end(tick): ends[track] = tick
+            case let .pair(tick, attack, release): pairs.append((tick, track, attack, release))
+            }
+        }
+        // Same stable onset order as Song. Leave every other event at its
+        // original tick and in its original order, even within a chord.
+        pairs.sort { $0.tick < $1.tick }
+        guard pairs.count == song.sourceNotes.count else { throw MIDIError.invalid }
+        for id in edits.removed {
+            guard pairs.indices.contains(id) else { throw MIDIError.invalid }
+            let pair = pairs[id]
+            tracks[pair.track].events[pair.attack].bytes = Data()
+            if let release = pair.release { tracks[pair.track].events[release].bytes = Data() }
+        }
+        for note in song.notes where edits.changed[note.id] != nil {
+            if note.id < 0 {
+                tracks[note.track].add(note)
+                continue
+            }
+            let pair = pairs[note.id]
+            let pitch = UInt8(note.pitch)
+            tracks[pair.track].events[pair.attack] = (note.tick, Data([0x90 | note.channel, pitch, note.velocity]))
+            if let release = pair.release {
+                tracks[pair.track].events[release].tick = note.off
+                tracks[pair.track].events[release].bytes[1] = pitch
+            } else {
+                tracks[pair.track].events.append((note.off, Data([0x80 | note.channel, pitch, 0])))
+            }
+        }
+        var file = Data("MThd".utf8) + Data([0, 0, 0, 6]) + source.data[8..<14]
+        for i in tracks.indices { try tracks[i].write(to: &file, end: ends[i]) }
         return file
     }
 
@@ -90,6 +130,12 @@ struct MIDIExport: Sendable {
     private struct Track {
         var events: [(tick: Int, bytes: Data)] = []
 
+        mutating func add(_ note: Note) {
+            let pitch = UInt8(note.pitch)
+            events.append((note.tick, Data([0x90 | note.channel, pitch, note.velocity])))
+            events.append((note.off, Data([0x80 | note.channel, pitch, 0])))
+        }
+
         mutating func text(_ type: UInt8, _ value: String, at tick: Int) {
             var bytes = Data([0xff, type])
             bytes.appendVariable(value.utf8.count)
@@ -99,8 +145,7 @@ struct MIDIExport: Sendable {
 
         mutating func write(to file: inout Data, end: Int) throws {
             try Task.checkCancellation()
-            // Stable sorting keeps controls before notes and, since notes arrive
-            // in onset order, a release before a new attack on the same tick.
+            // Preserve the relative order of events on the same tick.
             events.sort { $0.tick < $1.tick }
             var data = Data()
             var tick = 0
@@ -117,6 +162,7 @@ struct MIDIExport: Sendable {
             }
             for (i, event) in events.enumerated() {
                 if i.isMultiple(of: 8192) { try Task.checkCancellation() }
+                guard !event.bytes.isEmpty else { continue }
                 advance(to: max(0, event.tick))
                 data.append(event.bytes)
             }

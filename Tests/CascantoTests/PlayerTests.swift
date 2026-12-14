@@ -7,10 +7,12 @@ import Testing
 @MainActor private final class TestOutput: PlaybackOutput {
     var volume: Float = 0
     var starts = [Playhead]()
+    var revisions = [UUID]()
     var stops = 0
     func play(_ song: Song, at position: Double, settings: Settings) throws -> Playhead {
         let clock = Playhead(position: position, hostTime: CACurrentMediaTime() + 1, rate: settings.rate)
         starts.append(clock)
+        revisions.append(song.revision)
         return clock
     }
     func stop() { stops += 1 }
@@ -101,6 +103,24 @@ import Testing
         await player.preparing?.value
         #expect(output.starts.count == 1 && player.clock?.position == 4 && player.clock?.rate == 1.5)
         player.cleanup()
+    }
+
+    @Test func playingEditReplacesScheduledAudioAndKeepsThePlayhead() async throws {
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        let file = Example.daybreak.file
+        player.project = Project(files: [file])
+        let song = try SongDecoder().decode(file)
+        player.song = song
+        player.seek(3)
+        player.play()
+        await player.preparing?.value
+        player.editNote(song.notes[0].adjusted(.body, ticks: 0, semitones: 1))
+        await player.preparing?.value
+        let edited = try #require(player.song)
+        #expect(edited.revision != song.revision && output.revisions == [song.revision, edited.revision])
+        #expect(output.stops == 1 && player.playing && output.starts.last?.position == 3)
     }
 
     @Test func newerImportWinsAndRemovalStopsPlayback() async throws {
