@@ -10,8 +10,10 @@ import Testing
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         let split = StaffSplit(frame: host.bounds)
         host.addSubview(split)
-        split.position(0.5)
         let guide = try #require(split.subviews.first { !split.arrangedSubviews.contains($0) })
+        #expect(split.arrangedSubviews[1].frame.maxY == host.bounds.height)
+        #expect(abs(guide.frame.midY - Settings().divider * host.bounds.height) <= 1)
+        split.position(0.5)
         var writes = [Double]()
         split.write = { writes.append($0) }
 

@@ -25,7 +25,6 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         isVertical = false
         dividerStyle = .thin
         arrangesAllSubviews = false
-        delegate = self
         for title in ["Score", "Piano Roll"] {
             let pane = NSView()
             pane.setAccessibilityLabel(title)
@@ -40,6 +39,12 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
                 rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                 owner: guide, userInfo: nil))
         addSubview(guide)
+        delegate = self
+        // A split created at its final size may never receive an initial resize.
+        if bounds.height > 1 {
+            layoutPanes()
+            updateGuide()
+        }
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -75,6 +80,9 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     }
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
         guard arrangedSubviews.count == 2 else { return }
+        layoutPanes()
+    }
+    private func layoutPanes() {
         let top = dividerY
         let bottom = min(bounds.height, top + dividerThickness)
         adjusting = true
@@ -99,15 +107,22 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     ) -> NSRect {
         hitArea(for: drawnRect)
     }
-    func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard arrangedSubviews.count == 2 else { return }
-        let divider = NSRect(x: 0, y: arrangedSubviews[0].frame.maxY, width: bounds.width, height: dividerThickness)
+    private var dividerRect: NSRect {
+        NSRect(x: 0, y: arrangedSubviews[0].frame.maxY, width: bounds.width, height: dividerThickness)
+    }
+    private func updateGuide() {
+        let divider = dividerRect
         let edge = edge(of: divider)
         if guide.rootView.edge != edge { guide.rootView.edge = edge }
         guide.frame = hitArea(for: divider)
+    }
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard arrangedSubviews.count == 2 else { return }
+        updateGuide()
         guard !adjusting, bounds.height > 1 else { return }
+        let divider = dividerRect
         let value: Double
-        switch edge {
+        switch edge(of: divider) {
         case .top: value = 0
         case .bottom: value = 1
         case nil:
