@@ -110,28 +110,33 @@ extension Note {
 extension Song {
     var editEnd: Int? { written?.measures.last?.end }
 
-    /// Take the median at the closest attack time on this instrument. Include
-    /// both sides of an exact tie, and never let the note being matched vote.
+    /// Match the local dynamics of surviving imported notes. Each chord has
+    /// one vote, regardless of how many keys sound together.
     func nearbyVelocity(at tick: Int, line: Int, excluding id: Int? = nil) -> UInt8? {
         var upper = notes.boundary { $0.tick >= tick }
         var lower = upper - 1
-        var closest = Int.max
-        var velocities = [Int]()
+        var byTick = [Int: [Int]]()
+        var limit = Int.max
         while lower >= 0 || upper < notes.count {
             let before = lower >= 0 ? tick - notes[lower].tick : Int.max
             let after = upper < notes.count ? notes[upper].tick - tick : Int.max
             let distance = min(before, after)
-            if distance > closest { break }
+            if distance > limit { break }
             let note = before < after ? notes[lower] : notes[upper]
             if before < after { lower -= 1 } else { upper += 1 }
-            guard note.line == line, note.id != id else { continue }
-            closest = distance
-            velocities.append(Int(note.velocity))
+            guard note.id >= 0, note.id != id, note.line == line else { continue }
+            // Search four quarter notes in either direction. Across a longer
+            // rest keep just the nearest attack. Finish any ties at the cutoff.
+            if byTick.isEmpty { limit = max(ppq * 4, distance) }
+            byTick[note.tick, default: []].append(Int(note.velocity))
+            if byTick.count == 5 { limit = distance }
         }
-        guard !velocities.isEmpty else { return nil }
-        velocities.sort()
-        let middle = velocities.count / 2
-        return UInt8((velocities[(velocities.count - 1) / 2] + velocities[middle] + 1) / 2)
+        guard !byTick.isEmpty else { return nil }
+        func median(_ values: [Int]) -> Int {
+            let sorted = values.sorted()
+            return (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2] + 1) / 2
+        }
+        return UInt8(median(byTick.values.map(median)))
     }
 
     /// A written ornament can produce several piano-roll notes. Transcribe

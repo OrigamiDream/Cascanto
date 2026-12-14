@@ -4,7 +4,7 @@ import Testing
 @testable import Cascanto
 
 struct NoteEditingTests {
-    @Test func nearestVelocityStaysOnTheSameTrackAndChannel() throws {
+    @Test func nearbyVelocityCountsChordsOnceAndStaysOnTheSameTrackAndChannel() throws {
         let events: [UInt8] = [
             1, 0x90, 50, 115, 3, 0x80, 50, 0,
             5, 0x91, 60, 25, 1, 0x81, 60, 0,
@@ -14,16 +14,54 @@ struct NoteEditingTests {
         ]
         let other: [UInt8] = [6, 0x90, 40, 12, 2, 0x80, 40, 0, 0, 255, 47, 0]
         let song = try SongDecoder().decode(SongFile(name: "Chords", data: Data(smf([events, other]))))
-        #expect(song.nearbyVelocity(at: 0, line: 0) == 115)
-        #expect(song.nearbyVelocity(at: 6, line: 0) == 98)
-        #expect(song.nearbyVelocity(at: 9, line: 0) == 94)
-        #expect(song.nearbyVelocity(at: 11, line: 0) == 94)
-        #expect(song.nearbyVelocity(at: 12, line: 0) == 94)
+        // The single note at 115 and the chord with median 94 have equal weight.
+        for tick in [0, 6, 9, 11, 12] {
+            #expect(song.nearbyVelocity(at: tick, line: 0) == 105)
+        }
         #expect(song.nearbyVelocity(at: 11, line: 1) == 25)
         #expect(song.nearbyVelocity(at: 1, line: 16) == 12)
         #expect(song.nearbyVelocity(at: 1, line: 2) == nil)
         #expect(song.nearbyVelocity(at: 1, line: 0, excluding: 0) == 94)
         #expect(song.nearbyVelocity(at: 6, line: 16, excluding: 1) == nil)
+    }
+
+    @Test func nearbyVelocityIgnoresInsertedAndDeletedNotesAfterReopening() throws {
+        var events = [UInt8]()
+        for velocity: UInt8 in [111, 117, 112, 1, 119, 119, 80] {
+            events += [90, 0x90, 60, velocity, 10, 0x80, 60, 0]
+        }
+        events += [0, 255, 47, 0]
+        var file = SongFile(name: "Melody", data: Data(smf([events])))
+        let original = try SongDecoder().decode(file)
+        var edits = NoteEdits()
+        edits.delete(original.notes[3])
+        for tick in 380...400 {
+            let note = Note(tick: tick, off: tick + 1, pitch: 62, track: 0, channel: 0, velocity: 80, id: edits.nextID)
+            edits.put(note, in: original)
+        }
+        file.edits = edits
+        let saved = try Project.read(Project(files: [file]).encoded())
+        let song = try SongDecoder().decode(saved.files[0])
+        // The closest five original starts have velocities 111, 117, 112, 119, 119.
+        #expect(song.nearbyVelocity(at: 380, line: 0) == 117)
+        #expect(song.nearbyVelocity(at: 380, line: 0, excluding: -1) == 117)
+        for note in original.notes { edits.delete(note) }
+        let onlyInsertions = try original.applying(edits)
+        #expect(onlyInsertions.nearbyVelocity(at: 380, line: 0) == nil)
+    }
+
+    @Test func nearbyVelocityIncludesTiesAndKeepsDistantPhrasesSeparate() throws {
+        let attacks: [(Int, UInt8)] = [(70, 10), (80, 20), (90, 30), (110, 90), (120, 100), (130, 110), (600, 55)]
+        let notes = attacks.map { tick, velocity in
+            Note(tick: tick, off: tick + 1, pitch: 60, track: 0, channel: 0, velocity: velocity)
+        }
+        let song = try Song(
+            id: UUID(), ppq: 96, tracks: 1, notes: notes, tempos: [0: 500000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        #expect(song.nearbyVelocity(at: 100, line: 0) == 60)
+        #expect(song.nearbyVelocity(at: 101, line: 0) == 90)
+        #expect(song.nearbyVelocity(at: 600, line: 0) == 55)
+        #expect(song.nearbyVelocity(at: 1200, line: 0) == 55)
     }
 
     @MainActor @Test func velocityOnlyEditsSurvivePlaybackSaveAndExportWithoutChangingReleases() throws {

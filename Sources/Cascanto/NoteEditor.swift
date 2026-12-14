@@ -134,7 +134,7 @@ struct NoteEditor: View {
             if let fixed = preferences.fixedNoteVelocity {
                 VelocityControl(value: fixed) { preferences.fixedNoteVelocity = $0 }
             } else {
-                Text("Uses the closest notes on the same track and channel, or 80 on an empty track.")
+                Text("Uses nearby original notes on this track and channel, or 80 if none remain.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Text("Applies to new notes in all projects. Pasted notes keep their velocity.")
