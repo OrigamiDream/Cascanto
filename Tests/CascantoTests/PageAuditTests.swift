@@ -65,7 +65,7 @@ struct PageAuditTests {
             let last = Double(barEndTick)
             let origin = image.cursor(first)
             barlineGapPixels = image.axis.gap * image.scale
-            let boundaries = image.anchors.dropFirst().dropLast()
+            let boundaries = image.anchors.dropFirst()
             let gaps = boundaries.reduce(0.0) { $0 + $1.jump }
             let velocity = (image.cursor(last) - origin - gaps) / (last - first)
             func expectedX(_ tick: Double) -> Double {

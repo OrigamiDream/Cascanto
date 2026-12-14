@@ -21,7 +21,7 @@ struct MovieExportTests {
             notes: [
                 Note(tick: 0, off: 1000, pitch: 60, track: 0, channel: 0, velocity: 90),
                 Note(tick: 900, off: 950, pitch: 76, track: 0, channel: 0, velocity: 95),
-            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+            ], tempos: [0: 500_000], meters: [0: Meter(count: 2)], keys: [0: 0], markers: [], controls: [])
         var settings = Settings()
         settings.rate = 2
         settings.look.trailLength = 1.5
@@ -59,7 +59,7 @@ struct MovieExportTests {
         let audio = try #require(sounds.first)
         let duration = try await asset.load(.duration)
         // The last trail ends at 1.5 + 1.1 / 1.5 + 1.5 seconds, after the
-        // requested 3 seconds. Frame 90 is the first clear frame.
+        // requested 3⅓ seconds. Frame 90 is the first clear frame.
         #expect(abs(duration.seconds - 91.0 / 24) < 0.002)
         let size = try await track.load(.naturalSize)
         #expect(size == CGSize(width: 640, height: 360))
@@ -95,7 +95,7 @@ struct MovieExportTests {
             #expect((green < 155) == (40..<44).contains(frame))
             // Sparks above the last key are still visible at the requested
             // cutoff and gone by the end of the extended movie.
-            if frame == 72 || frame == 90 {
+            if frame == 80 || frame == 90 {
                 let x = Int(piano[76].middle)
                 var red: UInt8 = 0
                 for row in 200..<300 {
@@ -103,7 +103,7 @@ struct MovieExportTests {
                         red = max(red, base[row * stride + column * 4 + 2])
                     }
                 }
-                #expect((red > 45) == (frame == 72))
+                #expect((red > 45) == (frame == 80))
             }
             frame += 1
         }
@@ -152,7 +152,8 @@ struct MovieExportTests {
         let size = try await track.load(.naturalSize)
         #expect(size == CGSize(width: 360, height: 640))
         let duration = try await asset.load(.duration)
-        #expect(abs(duration.seconds - 113.0 / 25) < 0.002)
+        // Two full 2/4 bars, including the final rest, plus the 1 s and 2 s margins.
+        #expect(abs(duration.seconds - 5) < 0.002)
     }
 
     @Test func cancellingDuringEncodingPreservesDestination() async throws {

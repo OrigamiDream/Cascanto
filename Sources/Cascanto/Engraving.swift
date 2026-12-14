@@ -195,7 +195,11 @@ struct ScoreAxis: Sendable {
             let x = offset + Double(boundary.tick - first) * scale
             starts.append(Anchor(tick: boundary.tick, x: x, jump: jump))
         }
-        starts.append(Anchor(tick: last.end, x: offset + Double(last.end - first) * scale, jump: 0))
+        // At the end there is no next downbeat. Cross only the space up
+        // to the barline so the playhead finishes on the printed rule.
+        let closingGap = padding - inset
+        let end = offset + Double(last.end - first) * scale + closingGap
+        starts.append(Anchor(tick: last.end, x: end, jump: closingGap))
         anchors = starts
     }
 

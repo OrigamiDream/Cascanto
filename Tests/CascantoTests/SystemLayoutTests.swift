@@ -95,7 +95,9 @@ struct SystemLayoutTests {
                 #expect(abs(extra) < 1e-9)
             }
             #expect(abs(page.cursor(3840) - page.cursor(3839) - axis.unitsPerTick - axis.gap) < 1e-9)
-            let right = page.cursor(5760) + axis.gap - axis.leading + axis.trailingBar
+            let end = page.cursor(song.map.tick(song.duration))
+            #expect(abs(end - axis.barline(at: 5760)) < 1e-9)
+            let right = end + axis.trailingBar
             #expect(abs(right - (Double(key.width) / page.scale - 0.5)) < 1e-9)
         }
     }

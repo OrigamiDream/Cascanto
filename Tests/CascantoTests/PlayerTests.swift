@@ -41,6 +41,28 @@ import Testing
         #expect(player.time(clock.hostTime + 1) == 1)
     }
 
+    @Test func playbackFollowsTheTempoThroughTheFinalRests() async throws {
+        // In 4/4 the last eighth note ends halfway through beat three.
+        // The tempo drops from 120 to 60 BPM for the silent fourth beat.
+        let track: [UInt8] = [
+            48, 0x90, 60, 80, 12, 0x80, 60, 0,
+            12, 0xff, 0x51, 3, 0x0f, 0x42, 0x40, 0, 0xff, 47, 0,
+        ]
+        let file = SongFile(name: "Final rests", data: Data(smf([track], ppq: 24)))
+        let song = try StandardMIDI().decode(file)
+        let player = Player(output: TestOutput())
+        defer { player.cleanup() }
+        player.song = song
+        player.play()
+        await player.preparing?.value
+        let clock = try #require(player.clock)
+        #expect(song.lastNoteEnd == 1.25)
+        #expect(song.audio.strikes.first?.end == 1.25)
+        #expect(player.time(clock.hostTime + 2) == 2)
+        #expect(player.time(clock.hostTime + 3) == 2.5)
+        #expect(song.map.tick(player.duration) == 96)
+    }
+
     @Test func presentationClockWaitsForTheDeviceAndIgnoresSmallJitter() {
         var progress = DeviceProgress(origin: 10)
         #expect(progress.update(host: 9.9, presentationOrigin: 10, delivered: 0.1) == 0)

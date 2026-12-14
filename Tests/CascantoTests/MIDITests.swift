@@ -98,10 +98,18 @@ struct MIDITests {
         ]
         let song = try decodeSMF(smf([track]))
         #expect(song.notes.first?.off == 20)
-        #expect(song.duration == song.map.seconds(50))
+        #expect(song.audio.strikes.first?.end == song.map.seconds(50))
+        #expect(song.duration == song.map.seconds(1920))
         var count = 0
         song.visit(from: song.map.seconds(20), through: song.duration) { _ in count += 1 }
         #expect(count == 0)
+    }
+
+    @Test func missingPedalUpDoesNotSustainThroughInferredRests() throws {
+        let track: [UInt8] = [0, 0xb0, 64, 127, 0, 0x90, 60, 72, 24, 0x80, 60, 0, 0, 0xff, 47, 0]
+        let song = try decodeSMF(smf([track], ppq: 24))
+        #expect(song.audio.strikes.first?.end == 0.5)
+        #expect(song.duration == 2)
     }
 
     @Test func intervalPruningIsExactAtBoundariesAndAfterSeeking() {

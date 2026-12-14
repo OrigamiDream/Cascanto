@@ -121,7 +121,7 @@ struct RenderingTests {
         let note = Note(tick: 0, off: 125, pitch: 60, track: 0, channel: 0, velocity: 90)
         let song = try Song(
             id: UUID(), ppq: 500, tracks: 1, notes: [note], tempos: [0: 500_000],
-            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+            meters: [0: Meter(count: 1, unit: 16)], keys: [0: 0], markers: [], controls: [])
         let stage = Stage(width: 1200, height: 800, divider: 0.5)
         let frame = Frame()
         var settings = Settings()

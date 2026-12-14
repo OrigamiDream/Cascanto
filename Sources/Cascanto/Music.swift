@@ -234,7 +234,7 @@ struct Song: Sendable {
         // Engraved scores have explicit pickup bars, rests and final barlines.
         // An articulation can release the last note well before the score ends.
         finalTick = max(finalTick, written?.measures.last?.end ?? 0)
-        duration = max(timeline.seconds(finalTick), 0.001)
+        let performanceDuration = max(timeline.seconds(finalTick), 0.001)
         var bars = [Measure]()
         let changes = meters.keys.sorted()
         for (i, origin) in changes.enumerated() {
@@ -256,8 +256,11 @@ struct Song: Sendable {
             }
         }
         measures = written?.measures ?? bars
+        // Play through the rests in the last inferred MIDI bar. Keep the
+        // original cutoff for a sustain pedal with no matching pedal-up.
+        duration = max(performanceDuration, timeline.seconds(measures.last?.end ?? 0))
         try Task.checkCancellation()
-        audio = PianoPerformance(notes: sorted, controls: self.controls, map: timeline, duration: duration)
+        audio = PianoPerformance(notes: sorted, controls: self.controls, map: timeline, duration: performanceDuration)
         if let written, let edits { self.written = try revisedScore(written, edits: edits) }
     }
     func key(_ tick: Int) -> Int { keys[max(0, keys.boundary { $0.tick > tick } - 1)].fifths }
