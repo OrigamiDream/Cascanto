@@ -45,6 +45,11 @@ struct NoteEditingTests {
         // The closest five original starts have velocities 111, 117, 112, 119, 119.
         #expect(song.nearbyVelocity(at: 380, line: 0) == 117)
         #expect(song.nearbyVelocity(at: 380, line: 0, excluding: -1) == 117)
+        let added = song.notes.filter { $0.id < 0 }
+        let matched = song.matchingVelocities(for: added)
+        #expect(matched.first?.velocity == 117)
+        #expect(zip(matched, added).allSatisfy { $0.sameNotation(as: $1) && $0.id == $1.id })
+        #expect(matched == song.matchingVelocities(for: added.reversed()).reversed())
         for note in original.notes { edits.delete(note) }
         let onlyInsertions = try original.applying(edits)
         #expect(onlyInsertions.nearbyVelocity(at: 380, line: 0) == nil)
@@ -134,7 +139,7 @@ struct NoteEditingTests {
         tools.expanded = 0
         let i = 253
         let target = original.notes[i]
-        tools.selection = target.id
+        tools.select([target.id])
         for grid in [16, 256, 0] {
             canvas.update(song: original, position: 0, zoom: 4096, grid: grid)
         }
@@ -164,6 +169,21 @@ struct NoteEditingTests {
         canvas.adjustSelection(steps: 1)
         let stepped = try #require(player.song?.notes.first { $0.id == target.id })
         #expect(stepped.tick == moved.tick + 240 && stepped.off == moved.off + 240)
+    }
+
+    @Test func groupEditsRespectTheMostRestrictiveNoteWithoutDistortingIntervals() {
+        let notes = [
+            Note(tick: 3, off: 7, pitch: 1, track: 1, channel: 1, velocity: 90),
+            Note(tick: 17, off: 49, pitch: 125, track: 1, channel: 1, velocity: 111, id: -1),
+        ]
+        let earlier = notes.adjusted(.body, ticks: -10, semitones: -12)
+        #expect(earlier.map(\.tick) == [0, 14] && earlier.map(\.pitch) == [0, 124])
+        let later = notes.adjusted(.body, ticks: 10, semitones: 12, end: 50)
+        #expect(later.map(\.off) == [8, 50] && later.map(\.pitch) == [3, 127])
+        #expect(notes.adjusted(.left, ticks: 100).map(\.tick) == [6, 20])
+        #expect(notes.adjusted(.right, ticks: -100).map(\.off) == [4, 46])
+        #expect(notes.adjusted(.right, ticks: 100, end: 51).map(\.off) == [9, 51])
+        #expect(later.map(\.velocity) == [90, 111] && later.map(\.id) == [0, -1])
     }
 
     @Test func movingAndResizingRespectBoundariesAndKeepPerformanceData() {

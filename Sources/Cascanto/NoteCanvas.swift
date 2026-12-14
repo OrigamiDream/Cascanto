@@ -64,6 +64,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var grid: Int
     private var position: Double
     private var drag: Drag?
+    private var marquee: Marquee?
+    private var selectedPitches = Set<Int>()
     private var seeking = false
     private var focusedTrack = 0
     private var trackElements = [Int: EditorElement]()
@@ -82,8 +84,18 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private struct Drag {
         let start: NSPoint
         let handle: Note.Handle
-        let original: Note
-        var preview: Note
+        let original: [Note]
+        var preview: [Note]
+        let click: Set<Int>
+        var moved = false
+    }
+
+    private struct Marquee {
+        let start: NSPoint
+        let previous: Set<Int>
+        let primary: Int?
+        let adding: Bool
+        var rect = NSRect.zero
     }
 
     init(player: Player, song: Song, tools: EditorTools, pasteboard: NSPasteboard = .general) {
@@ -101,7 +113,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         setAccessibilityRole(.group)
         setAccessibilityLabel("Track editor")
         setAccessibilityHelp(
-            "Choose a track with the arrow keys and press Return. Use the left and right brackets to select notes.")
+            "Press Return to open a track. Drag a rectangle or Shift-click to select notes. Press Command-A to select the track."
+        )
         addGestureRecognizer(NSMagnificationGestureRecognizer(target: self, action: #selector(zoomTimeline)))
         addTrackingArea(
             NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
@@ -142,6 +155,13 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private var selection: Note? { tools.selected(in: song, edits: player.current?.edits) }
     var hasSelection: Bool { selection != nil }
+
+    private var selectedNotes: [Note] {
+        guard tools.selectedIDs.count > 1 else { return selection.map { [$0] } ?? [] }
+        // Retain the file's stable order for simultaneous attacks on the clipboard.
+        let ids = tools.selectedIDs
+        return song.notes.filter { ids.contains($0.id) }
+    }
     private var scale: Double { zoom / Double(song.ppq) }
     private var step: Double { grid == 0 ? 1 : max(1, Double(song.ppq * 4) / Double(grid)) }
     private func x(_ tick: Int) -> Double { sidebar + 10 + Double(tick) * scale }
@@ -282,7 +302,9 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         if self.song.revision != song.revision {
             self.song = song
             drag = nil
+            marquee = nil
             loadTracks()
+            refreshSelectedPitches()
             resize()
         }
         if self.grid != grid {
@@ -300,7 +322,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         if self.position != position {
             invalidatePlayhead()
             self.position = position
-            if drag == nil && pinch == nil && motion == nil { reveal(playhead) }
+            if drag == nil && marquee == nil && pinch == nil && motion == nil { reveal(playhead) }
             invalidatePlayhead()
         }
     }
@@ -321,7 +343,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let oldY = y(i) - visibleRect.minY
         // Preserve the requested magnification across rapid track changes.
         if tools.expanded == nil { overviewZoom = tools.zoom } else { rollZoom = tools.zoom }
-        tools.selection = nil
+        drag = nil
+        marquee = nil
+        tools.select()
+        selectedPitches.removeAll()
         tools.expanded = collapse ? nil : i
         tools.zoom = collapse ? overviewZoom : max(rollZoom, overviewZoom)
         let end = destination(zoom: tools.zoom, centeredAt: anchor.tick)
@@ -332,7 +357,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     @objc private func zoomTimeline(_ gesture: NSMagnificationGestureRecognizer) {
         // Use the original viewport offset throughout the pinch. Recomputing
         // it after each scroll would accumulate pixel rounding at high zoom.
-        if gesture.state == .began, drag == nil, !seeking {
+        if gesture.state == .began, drag == nil, marquee == nil, !seeking {
             finishMotion(anchoredAt: gesture.location(in: self).x)
             pinch = zoomAnchor(at: gesture.location(in: self).x)
         }
@@ -350,6 +375,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard marquee == nil else { return }
         finishMotion()
         let point = convert(event.locationInWindow, from: nil)
         if inRoll(point), abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
@@ -388,7 +414,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let end = Int(ceil(tick(p.x + 1)))
         song.visit(from: song.map.seconds(start), through: song.map.seconds(end)) { note in
             guard note.line == lanes[lane].id, noteRect(note).insetBy(dx: 0, dy: -1).contains(p) else { return }
-            if hit == nil || hit?.id != tools.selection { hit = note }
+            if let previous = hit, tools.selectedIDs.contains(previous.id), !tools.selectedIDs.contains(note.id) {
+                return
+            }
+            if hit?.id != tools.selection || hit == nil { hit = note }
         }
         guard let note = hit else { return nil }
         let rect = noteRect(note)
@@ -407,6 +436,61 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         } else {
             NSCursor.arrow.set()
         }
+    }
+
+    // The playhead repaints frequently. Resolve the selected keys only when
+    // the selection or performance changes, including undo and redo.
+    private func refreshSelectedPitches() {
+        let edits = player.current?.edits
+        selectedPitches = Set(tools.selectedIDs.compactMap { tools.note($0, in: song, edits: edits)?.pitch })
+    }
+
+    private func changeSelection(_ ids: Set<Int> = [], primary: Int? = nil) {
+        tools.select(ids, primary: primary)
+        refreshSelectedPitches()
+        needsDisplay = true
+        noteFocusRingMaskChanged()
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+    }
+
+    private func beginDrag(_ note: Note, handle: Note.Handle, event: NSEvent) {
+        let old = tools.selectedIDs
+        let shift = event.modifierFlags.contains(.shift)
+        // Keep a group intact while dragging any member. A click without a drag
+        // can still isolate that member or Shift-toggle it out of the selection.
+        let ids = shift || old.contains(note.id) ? old.union([note.id]) : [note.id]
+        let click = shift ? old.symmetricDifference([note.id]) : [note.id]
+        changeSelection(ids, primary: note.id)
+        let notes = selectedNotes
+        drag = Drag(
+            start: convert(event.locationInWindow, from: nil), handle: handle,
+            original: notes, preview: notes, click: click)
+    }
+
+    private func updateMarquee(to point: NSPoint) {
+        guard var box = marquee, let i = tools.expanded else { return }
+        let x = min(visibleRect.maxX, max(left, point.x))
+        let y = min(visibleRect.maxY, rollY + rollHeight, max(rollY, visibleRect.minY + ruler, point.y))
+        let rect = NSRect(
+            x: min(box.start.x, x), y: min(box.start.y, y),
+            width: max(1, abs(x - box.start.x)), height: max(1, abs(y - box.start.y)))
+        box.rect = rect
+        marquee = box
+        var ids = box.adding ? box.previous : []
+        var first: Int?
+        // Query only the swept time interval, including sustains and very short
+        // notes drawn at the minimum visible width.
+        let from = song.map.seconds(Int(tick(rect.minX - 5)))
+        let through = song.map.seconds(Int(ceil(tick(rect.maxX))))
+        song.visit(from: from, through: through) { note in
+            guard note.line == lanes[i].id, noteRect(note).intersects(rect) else { return }
+            ids.insert(note.id)
+            if first == nil { first = note.id }
+        }
+        if ids != tools.selectedIDs {
+            changeSelection(ids, primary: first ?? box.primary)
+        }
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -430,20 +514,21 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             focusedTrack = tools.expanded ?? focusedTrack
             if let (note, handle) = hit(p) {
                 finishMotion(anchoredAt: p.x)
-                tools.selection = note.id
-                drag = Drag(
-                    start: convert(event.locationInWindow, from: nil), handle: handle, original: note, preview: note)
+                beginDrag(note, handle: handle, event: event)
             } else if p.x >= left {
-                tools.selection = nil
+                let time = tick(p.x)
+                let key = pitch(at: p.y)
+                finishMotion(anchoredAt: p.x)
                 if event.clickCount == 2 {
-                    let time = tick(p.x)
-                    let key = pitch(at: p.y)
-                    finishMotion(anchoredAt: p.x)
                     insert(tick: time, pitch: key, fine: event.modifierFlags.contains(.option))
+                } else {
+                    let adding = event.modifierFlags.contains(.shift)
+                    marquee = Marquee(
+                        start: convert(event.locationInWindow, from: nil),
+                        previous: tools.selectedIDs, primary: tools.selection, adding: adding)
+                    if !adding { changeSelection() }
                 }
             }
-            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-            needsDisplay = true
         } else if let track = lanes.indices.first(where: { p.y >= y($0) && p.y < y($0) + trackHeight }) {
             toggleTrack(track, at: p)
         }
@@ -459,12 +544,20 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             seek(p)
             return
         }
+        if marquee != nil {
+            updateMarquee(to: p)
+            return
+        }
         guard var drag else { return }
         let interval = event.modifierFlags.contains(.option) ? 1 : step
         // Quantize only the displacement. Even with Snap on, a vertical
         // drag preserves the imported attack, and a move preserves its gate.
         var dx = p.x - drag.start.x
         var dy = drag.start.y - p.y
+        // A small amount of pointer movement during a click can represent
+        // dozens of MIDI ticks at overview zoom. Wait for an intentional drag.
+        guard drag.moved || max(abs(dx), abs(dy)) >= 2 else { return }
+        drag.moved = true
         if drag.handle == .body && event.modifierFlags.contains(.shift) {
             if abs(dx) < abs(dy) { dx = 0 } else { dy = 0 }
         }
@@ -482,17 +575,28 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             seeking = false
             player.scrub(false)
         }
+        if let box = marquee {
+            if !box.rect.isEmpty { updateMarquee(to: convert(event.locationInWindow, from: nil)) }
+            marquee = nil
+            needsDisplay = true
+        }
         if let drag {
             self.drag = nil
-            if drag.preview != drag.original { commit(drag.preview) }
+            if drag.preview != drag.original {
+                commit(drag.preview)
+            } else if !drag.moved {
+                changeSelection(drag.click, primary: tools.selection)
+            }
             needsDisplay = true
         }
     }
 
     private func commit(_ note: Note) { commit([note]) }
 
-    private func commit(_ notes: [Note]) {
-        guard let note = notes.first, player.song?.id == song.id else { return }
+    private func commit(_ notes: [Note], selectAll: Bool = true) {
+        guard let first = notes.first, player.song?.id == song.id else { return }
+        let note = notes.first { $0.id == tools.selection } ?? first
+        let keepViewport = selection.map { $0.id == note.id && $0.sameNotation(as: note) } ?? false
         finishMotion()
         defer {
             noteFocusRingMaskChanged()
@@ -500,8 +604,9 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         }
         player.editNotes(notes)
         guard player.song?.revision != song.revision else { return }
-        tools.selection = note.id
+        changeSelection(selectAll ? Set(notes.map(\.id)) : [first.id], primary: note.id)
         if let revised = player.song { update(song: revised, position: player.position, zoom: zoom, grid: grid) }
+        if keepViewport { return }
         if keyY(note.pitch) < rollY { topPitch = Double(note.pitch) }
         if keyY(note.pitch) + row > rollY + rollHeight {
             topPitch = clampPitch(Double(note.pitch) + floor(rollHeight / row) - 1)
@@ -538,30 +643,56 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     func setVelocity(_ value: Int) {
-        guard var note = selection, (1...127).contains(value), note.velocity != UInt8(value) else { return }
-        note.velocity = UInt8(value)
-        commit(note)
+        guard (1...127).contains(value) else { return }
+        commit(
+            selectedNotes.map { note in
+                var result = note
+                result.velocity = UInt8(value)
+                return result
+            })
     }
 
-    var matchingVelocity: UInt8? {
-        guard let note = selection else { return nil }
-        return song.nearbyVelocity(at: note.tick, line: note.line, excluding: note.id)
+    func shiftVelocity(by delta: Int) {
+        let notes = selectedNotes
+        guard let low = notes.map(\.velocity).min(), let high = notes.map(\.velocity).max() else { return }
+        let amount = min(127 - Int(high), max(1 - Int(low), delta))
+        guard amount != 0 else { return }
+        commit(
+            notes.map { note in
+                var result = note
+                result.velocity = UInt8(Int(note.velocity) + amount)
+                return result
+            })
+    }
+
+    var canMatchVelocity: Bool {
+        guard let note = selection else { return false }
+        let excluded = tools.selectedIDs.count == 1 ? note.id : nil
+        return song.nearbyVelocity(at: note.tick, line: note.line, excluding: excluded) != nil
     }
 
     @objc func matchVelocity() {
-        if let velocity = matchingVelocity { setVelocity(Int(velocity)) }
+        commit(song.matchingVelocities(for: selectedNotes))
     }
 
     @objc func deleteSelection() {
-        guard let note = selection, player.song?.id == song.id else { return }
+        let notes = selectedNotes
+        guard !notes.isEmpty, player.song?.id == song.id else { return }
         finishMotion()
-        player.editNote(note, deleting: true)
-        tools.selection = nil
-        if let revised = player.song { update(song: revised, position: player.position, zoom: zoom, grid: grid) }
-        noteFocusRingMaskChanged()
+        player.editNotes([], removing: notes)
+        guard let revised = player.song, revised.revision != song.revision else { return }
+        changeSelection()
+        update(song: revised, position: player.position, zoom: zoom, grid: grid)
         NSAccessibility.post(element: self, notification: .layoutChanged)
-        needsDisplay = true
         window?.makeFirstResponder(self)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard let index = tools.expanded else { return }
+        finishMotion()
+        let line = lanes[index].id
+        let notes = song.notes.filter { $0.line == line }
+        changeSelection(Set(notes.map(\.id)), primary: tools.selection ?? notes.first?.id)
     }
 
     private func accessibilityRect(_ rect: NSRect) -> NSRect {
@@ -607,7 +738,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
                 item.setAccessibilityLabel(
                     "\(note.pitchName), bar \(index + 1), beat \(beat), duration \(note.durationLabel(in: song)), velocity \(note.velocity)"
                 )
-                item.setAccessibilitySelected(tools.selection == note.id)
+                item.setAccessibilitySelected(tools.selectedIDs.contains(note.id))
                 item.setAccessibilityFrameInParentSpace(accessibilityRect(frame))
                 item.press = { [weak self] in self?.select(note) }
                 visible[note.id] = item
@@ -619,9 +750,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     func adjustSelection(_ handle: Note.Handle = .body, steps: Int = 0, semitones: Int = 0, fine: Bool = false) {
-        guard let note = selection else { return }
         let ticks = steps * (fine ? 1 : Int(step.rounded()))
-        commit(note.adjusted(handle, ticks: ticks, semitones: semitones, end: song.editEnd))
+        commit(selectedNotes.adjusted(handle, ticks: ticks, semitones: semitones, end: song.editEnd))
     }
 
     @objc func previousNote() { selectNeighbor(backward: true) }
@@ -654,14 +784,11 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private func select(_ note: Note) {
         finishMotion()
         window?.makeFirstResponder(self)
-        tools.selection = note.id
+        changeSelection([note.id])
         reveal(x(note.tick))
         if keyY(note.pitch) < rollY || keyY(note.pitch) + row > rollY + rollHeight {
             topPitch = clampPitch(Double(note.pitch) + floor(rollHeight / row / 2))
         }
-        noteFocusRingMaskChanged()
-        needsDisplay = true
-        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -676,10 +803,13 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             if tools.choosingVelocity || tools.adjustingNote {
                 tools.choosingVelocity = false
                 tools.adjustingNote = false
+            } else if let box = marquee {
+                marquee = nil
+                changeSelection(box.previous, primary: box.primary)
             } else if drag != nil {
                 drag = nil
             } else if hasSelection {
-                tools.selection = nil
+                changeSelection()
             } else if let i = tools.expanded {
                 toggleTrack(i, at: visibleRect.origin)
             } else {
@@ -775,7 +905,7 @@ extension NoteCanvas {
     @objc func newNoteVelocity() { tools.choosingVelocity = true }
 
     private func splitPoint(_ sender: Any?) -> Int? {
-        guard let note = selection, note.off - note.tick >= 2 else { return nil }
+        guard tools.selectedIDs.count == 1, let note = selection, note.off - note.tick >= 2 else { return nil }
         if let clicked = target(sender).tick {
             return max(note.tick + 1, min(note.off - 1, Int(clicked.rounded())))
         }
@@ -785,7 +915,7 @@ extension NoteCanvas {
 
     @objc func splitNote(_ sender: Any?) {
         guard let point = splitPoint(sender), let pair = selection?.split(at: point, nextID: nextID) else { return }
-        commit([pair.left, pair.right])
+        commit([pair.left, pair.right], selectAll: false)
     }
 
     private func copyNotes(_ notes: [Note]) -> Bool {
@@ -798,11 +928,11 @@ extension NoteCanvas {
     }
 
     @objc(copy:) func copySelection(_ sender: Any?) {
-        if let note = selection { _ = copyNotes([note]) }
+        _ = copyNotes(selectedNotes)
     }
 
     @objc(cut:) func cutSelection(_ sender: Any?) {
-        if let note = selection, copyNotes([note]) { deleteSelection() }
+        if copyNotes(selectedNotes) { deleteSelection() }
     }
 
     @objc func copyTrackNotes(_ sender: Any?) {
@@ -822,10 +952,11 @@ extension NoteCanvas {
     }
 
     @objc func duplicateNote() {
-        guard let note = selection, let index = tools.expanded else { return }
+        let notes = selectedNotes
+        guard let end = notes.map(\.off).max(), let index = tools.expanded else { return }
         do {
-            let copies = try NoteClip([note], ppq: song.ppq).notes(
-                at: note.off, in: song, lane: lanes[index], firstID: nextID)
+            let copies = try NoteClip(notes, ppq: song.ppq).notes(
+                at: end, in: song, lane: lanes[index], firstID: nextID)
             commit(copies)
         } catch { player.message = error.localizedDescription }
     }
@@ -833,15 +964,25 @@ extension NoteCanvas {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard !lanes.isEmpty, player.song?.id == song.id else { return false }
         switch item.action {
-        case #selector(copySelection(_:)), #selector(cutSelection(_:)), #selector(deleteSelection),
-            #selector(adjustNote):
+        case #selector(copySelection(_:)), #selector(cutSelection(_:)): return hasSelection
+        case #selector(deleteSelection):
+            item.title = tools.selectedIDs.count > 1 ? "Delete Notes" : "Delete Note"
+            return hasSelection
+        case #selector(adjustNote):
+            item.title = tools.selectedIDs.count > 1 ? "Adjust Notes…" : "Adjust Note…"
             return hasSelection
         case #selector(pasteNotes(_:)): return clipboard.canPaste
-        case #selector(matchVelocity): return matchingVelocity != nil
+        case #selector(matchVelocity): return canMatchVelocity
         case #selector(splitNote(_:)): return splitPoint(item) != nil
+        case #selector(selectAll(_:)):
+            guard let index = tools.expanded else { return false }
+            return lanes[index].start != Int.max
         case #selector(duplicateNote):
-            guard let note = selection else { return false }
-            return note.off - note.tick <= (song.editEnd ?? Int.max) - note.off
+            item.title = tools.selectedIDs.count > 1 ? "Duplicate Notes" : "Duplicate Note"
+            guard let limit = song.editEnd else { return hasSelection }
+            let notes = selectedNotes
+            guard let first = notes.first, let end = notes.map(\.off).max() else { return false }
+            return end - first.tick <= limit - end
         case #selector(selectFirstNote(_:)), #selector(copyTrackNotes(_:)):
             return lanes[target(item).lane].start != Int.max
         case #selector(toggleFocusedTrack(_:)):
@@ -865,10 +1006,11 @@ extension NoteCanvas {
         let note = hit(point)?.0
         window?.makeFirstResponder(self)
         focusedTrack = index
-        tools.selection = note?.id
-        noteFocusRingMaskChanged()
-        needsDisplay = true
-        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        if let note {
+            changeSelection(tools.selectedIDs.contains(note.id) ? tools.selectedIDs : [note.id], primary: note.id)
+        } else {
+            changeSelection()
+        }
         let here = point.x >= left
         let time = here ? tick(point.x) : nil
         let key = roll ? pitch(at: point.y) : nil
@@ -899,6 +1041,7 @@ extension NoteCanvas {
         } else {
             add("Expand Track", #selector(toggleFocusedTrack(_:)))
             add("Select First Note", #selector(selectFirstNote(_:)))
+            if tools.expanded == index { add("Select All Notes", #selector(selectAll(_:))) }
             menu.addItem(.separator())
             add(here ? "Add Note Here" : "Add Note at Playhead", #selector(insertAtCursor(_:)))
             add("Copy Track Notes", #selector(copyTrackNotes(_:)))
@@ -1001,6 +1144,16 @@ extension NoteCanvas {
         clipped(timeline.intersection(dirty)) {
             drawRuler(timeline, rolls: rolls)
             clipped(music.intersection(dirty)) { drawNotes(music, rolls: rolls, dirty: dirty) }
+            if let box = marquee, !box.rect.isEmpty, let i = tools.expanded, let roll = rolls[i] {
+                clipped(roll.intersection(music)) {
+                    let accent = NSColor.controlAccentColor
+                    fill(box.rect, accent.withAlphaComponent(highContrast ? 0.24 : 0.12))
+                    accent.setStroke()
+                    let outline = NSBezierPath(rect: box.rect)
+                    outline.lineWidth = highContrast ? 2 : 1
+                    outline.stroke()
+                }
+            }
             drawCursor(view)
         }
         let count = lanes.count == 1 ? "1 track" : "\(lanes.count) tracks"
@@ -1059,7 +1212,7 @@ extension NoteCanvas {
         let row = keys.row
         fill(roll, Self.background)
         let origin = roll.minX
-        let selected = index == tools.expanded ? (drag?.preview.pitch ?? selection?.pitch) : nil
+        let selected = index == tools.expanded ? (drag.map { Set($0.preview.map(\.pitch)) } ?? selectedPitches) : []
         let white = NSColor(white: 0.91, alpha: 1)
         let black = NSColor(white: 0.13, alpha: 1)
         fill(NSRect(x: origin, y: roll.minY, width: sidebar, height: roll.height), white)
@@ -1069,18 +1222,18 @@ extension NoteCanvas {
             let sharp = PianoLayout.black(pitch)
             let line = NSRect(x: left, y: y, width: roll.width - sidebar, height: row)
             if sharp { fill(line, Self.ink.withAlphaComponent(highContrast ? 0.16 : 0.065)) }
-            if pitch == selected { fill(line, color(index).withAlphaComponent(0.14)) }
+            if selected.contains(pitch) { fill(line, color(index).withAlphaComponent(0.14)) }
             let c = pitch.isMultiple(of: 12)
             fill(
                 NSRect(x: left, y: y + row - 1, width: line.width, height: 1),
                 c ? Self.rule : Self.ink.withAlphaComponent(highContrast ? 0.18 : 0.06))
             if sharp {
                 let key = NSRect(x: origin - 3, y: y + 0.5, width: sidebar * 0.64, height: row - 1)
-                fill(key, pitch == selected ? color(index) : black, radius: 3)
+                fill(key, selected.contains(pitch) ? color(index) : black, radius: 3)
             } else {
                 let top = PianoLayout.black(pitch + 1) ? y - row / 2 : y
                 let bottom = PianoLayout.black(pitch - 1) ? y + row * 1.5 : y + row
-                if pitch == selected {
+                if selected.contains(pitch) {
                     fill(NSRect(x: origin, y: y, width: sidebar, height: row), color(index))
                 }
                 let inset = PianoLayout.black(pitch - 1) ? sidebar * 0.64 - 3 : 0
@@ -1154,6 +1307,8 @@ extension NoteCanvas {
     private func drawNotes(_ rect: NSRect, rolls: [Int: NSRect], dirty: NSRect) {
         let first = Int(tick(max(rect.minX, dirty.minX) - 5))
         let last = Int(ceil(tick(min(rect.maxX, dirty.maxX))))
+        let ids = tools.selectedIDs
+        var selected = [Note]()
         song.visit(from: song.map.seconds(first), through: song.map.seconds(last)) { note in
             guard let i = laneIndex[note.line] else { return }
             let lane = lanes[i]
@@ -1165,15 +1320,25 @@ extension NoteCanvas {
             let block = NSRect(
                 x: x(note.tick), y: pos.rounded(), width: max(1.5, x(note.off) - x(note.tick) - 1), height: h)
             if block.intersects(dirty) { fill(block, color(i), radius: 1) }
-            if let roll = rolls[i], let keys = geometry.rolls[i], note.id != tools.selection {
+            guard let roll = rolls[i], let keys = geometry.rolls[i] else { return }
+            if ids.contains(note.id) {
+                if drag == nil { selected.append(note) }
+            } else {
                 let frame = noteRect(note, keys: keys, top: roll.minY)
                 if frame.intersects(roll) {
                     clipped(roll) { drawNote(note, at: frame, color(i), selected: false) }
                 }
             }
         }
-        if let i = tools.expanded, let roll = rolls[i], let note = drag?.preview ?? selection {
-            clipped(roll) { drawNote(note, at: noteRect(note), color(i), selected: true) }
+        if let i = tools.expanded, let roll = rolls[i] {
+            clipped(roll.intersection(dirty)) {
+                for note in drag?.preview ?? selected {
+                    let frame = noteRect(note)
+                    if frame.intersects(roll) && frame.intersects(dirty) {
+                        drawNote(note, at: frame, color(i), selected: true)
+                    }
+                }
+            }
         }
     }
 

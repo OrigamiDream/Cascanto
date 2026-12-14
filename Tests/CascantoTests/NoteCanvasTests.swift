@@ -78,6 +78,152 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(player.position == 2 && player.current?.edits == nil && player.song?.notes == song.notes)
     }
 
+    @Test func marqueeShiftClickAndGroupCommandsUseOneEditPerGesture() throws {
+        _ = NSApplication.shared
+        // Uneven gates and off-grid attacks. Channel 2 overlaps the first key.
+        let events: [UInt8] = [
+            7, 0x90, 60, 65, 0, 0x91, 60, 11, 42, 0x80, 60, 0, 0, 0x81, 60, 0,
+            54, 0x90, 64, 92, 63, 0x80, 64, 0,
+            33, 0x90, 61, 79, 52, 0x80, 61, 0, 0, 255, 47, 0,
+        ]
+        let file = SongFile(name: "Selection", data: Data(smf([events], ppq: 96)))
+        let song = try SongDecoder().decode(file)
+        let original = song.notes.filter { $0.line == 0 }
+        let other = song.notes.filter { $0.line != 0 }
+        let player = Player()
+        player.project = Project(files: [file])
+        player.song = song
+        player.editing = true
+        let tools = EditorTools()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let canvas = NoteCanvas(player: player, song: song, tools: tools, pasteboard: board)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        canvas.toggleFocusedTrack(nil)
+        var changes = 0
+        player.changed = { _ in changes += 1 }
+
+        func buttons() throws -> [NSAccessibilityElement] {
+            try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+                .filter { $0.accessibilityRole() == .button }
+        }
+        func frame(_ index: Int) throws -> NSRect {
+            let elements = try buttons()
+            try #require(elements.indices.contains(index))
+            return canvas.convert(window.convertFromScreen(elements[index].accessibilityFrame()), from: nil)
+        }
+        func event(_ type: NSEvent.EventType, _ p: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: canvas.convert(p, to: nil),
+                    modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        func click(_ index: Int, _ flags: NSEvent.ModifierFlags = []) throws {
+            let rect = try frame(index)
+            let p = NSPoint(x: rect.midX, y: rect.midY)
+            canvas.mouseDown(with: try event(.leftMouseDown, p, flags))
+            canvas.mouseUp(with: try event(.leftMouseUp, p, flags))
+        }
+        func sweep(_ start: NSPoint, _ end: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws {
+            canvas.mouseDown(with: try event(.leftMouseDown, start, flags))
+            canvas.mouseDragged(with: try event(.leftMouseDragged, end, flags))
+            canvas.mouseUp(with: try event(.leftMouseUp, end, flags))
+        }
+        func selected() throws -> [Note] {
+            try #require(player.song).notes.filter { tools.selectedIDs.contains($0.id) }
+        }
+        let first = try frame(0)
+        let second = try frame(1)
+        let bounds = first.union(second).insetBy(dx: -3, dy: -3)
+        let a = NSPoint(x: bounds.minX, y: bounds.minY)
+        let b = NSPoint(x: bounds.maxX, y: bounds.maxY)
+        try sweep(b, a)
+        #expect(try selected() == Array(original.prefix(2)))
+        #expect(try buttons().map { $0.isAccessibilitySelected() } == [true, true, false])
+        try click(2, .shift)
+        #expect(try selected() == original)
+        // One point of drift during a Shift-click must not move the chord.
+        let toggle = NSPoint(x: first.midX, y: first.midY)
+        try sweep(toggle, NSPoint(x: toggle.x + 1, y: toggle.y), .shift)
+        #expect(try selected() == Array(original.suffix(2)))
+        try click(2)
+        #expect(try selected() == [original[2]])
+        try sweep(a, b, .shift)
+        #expect(try selected() == original)
+        try click(2, .shift)
+        canvas.mouseDown(with: try event(.leftMouseDown, a))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, b))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, NSPoint(x: a.x + 1, y: a.y + 1)))
+        #expect(!canvas.hasSelection)
+        canvas.keyDown(
+            with: try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)))
+        canvas.mouseUp(with: try event(.leftMouseUp, a))
+        #expect(try selected() == Array(original.prefix(2)))
+        #expect(changes == 0 && player.current?.edits == nil)
+
+        let start = NSPoint(x: second.midX, y: second.midY)
+        let end = NSPoint(x: start.x + 22, y: start.y - 22)
+        canvas.mouseDown(with: try event(.leftMouseDown, start))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, end))
+        #expect(player.song?.notes == song.notes)
+        canvas.mouseUp(with: try event(.leftMouseUp, end))
+        #expect(changes == 1)
+        #expect(try selected().map(\.tick) == [31, 127])
+        #expect(try selected().map(\.off) == [73, 190])
+        #expect(try selected().map(\.pitch) == [61, 65])
+        let moved = try frame(0)
+        try sweep(NSPoint(x: moved.maxX - 2, y: moved.midY), NSPoint(x: moved.maxX + 9, y: moved.midY))
+        #expect(changes == 2)
+        #expect(try selected().map(\.tick) == [31, 127])
+        #expect(try selected().map(\.off) == [85, 202])
+        canvas.adjustSelection(.left, steps: 1)
+        #expect(try selected().map(\.tick) == [32, 128])
+        #expect(try selected().map(\.off) == [85, 202])
+        canvas.shiftVelocity(by: 50)
+        #expect(try selected().map(\.velocity) == [100, 127])
+        #expect(changes == 4)
+        let next = try frame(1)
+        let menu = try #require(canvas.menu(for: event(.rightMouseDown, NSPoint(x: next.midX, y: next.midY))))
+        #expect(menu.item(withTitle: "Adjust Notes…") != nil && menu.item(withTitle: "Delete Notes") != nil)
+        #expect(tools.selectedIDs.count == 2 && menu.item(withTitle: "Split Here") == nil)
+        canvas.copySelection(nil)
+        player.seek(song.map.seconds(300))
+        canvas.pasteNotes(nil)
+        let pasted = try selected()
+        #expect(changes == 5 && pasted.allSatisfy { $0.id < 0 })
+        #expect(pasted.map(\.tick) == [300, 396] && pasted.map(\.off) == [353, 470])
+        #expect(pasted.map(\.velocity) == [100, 127])
+        canvas.setVelocity(100)
+        #expect(try selected().map(\.velocity) == [100, 100])
+        canvas.duplicateNote()
+        #expect(try selected().map(\.tick) == [470, 566])
+        #expect(changes == 7)
+        canvas.cutSelection(nil)
+        #expect(!canvas.hasSelection && changes == 8)
+        let before = player.project
+        canvas.selectAll(nil)
+        #expect(tools.selectedIDs.count == 5)
+        canvas.deleteSelection()
+        #expect(changes == 9 && player.song?.notes == other && !canvas.hasSelection)
+        player.restore(before)
+        let restored = try #require(player.song)
+        #expect(restored.notes.count == song.notes.count + 2)
+        let reopened = try SongDecoder().decode(Project.read(before.encoded()).files[0])
+        #expect(reopened.notes == restored.notes && reopened.notes.contains(original[2]))
+    }
+
     @Test func noteAndTrackContextMenusUseTheClickedPositionAndPrivateClipboard() throws {
         _ = NSApplication.shared
         let source = Example.daybreak.file
@@ -205,10 +351,13 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(copies.map(\.off) == original.map { $0.off + 61 })
         #expect(copies.map(\.velocity) == original.map(\.velocity))
         let firstCopy = try selected()
+        #expect(tools.selectedIDs == Set(copies.map(\.id)))
         let splitItem = NSMenuItem(
             title: "Split Note at Playhead", action: #selector(NoteCanvas.splitNote(_:)), keyEquivalent: "t")
         #expect(!canvas.validateMenuItem(splitItem))
         player.seek(song.map.seconds(firstCopy.tick + 1))
+        #expect(!canvas.validateMenuItem(splitItem))
+        tools.select([firstCopy.id])
         #expect(canvas.validateMenuItem(splitItem))
         canvas.splitNote(splitItem)
         #expect(try selected().off == firstCopy.tick + 1)
@@ -319,6 +468,21 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(player.song?.notes == song.notes && player.current?.edits == nil && player.position == 2)
         manager.redo()
         #expect(player.song?.notes == revised.notes && player.position == 2)
+
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: revised, tools: tools)
+        canvas.fit(to: NSSize(width: 960, height: 640))
+        canvas.toggleFocusedTrack(nil)
+        canvas.selectAll(nil)
+        let count = tools.selectedIDs.count
+        try #require(count > 1)
+        canvas.deleteSelection()
+        for _ in 0..<100 where manager.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(player.song?.notes.count == revised.notes.count - count)
+        manager.undo()
+        #expect(player.song?.notes == revised.notes && player.position == 2)
+        manager.redo()
+        #expect(player.song?.notes.count == revised.notes.count - count)
         #expect(NSApp.sendAction(action, to: edit.target, from: edit))
         #expect(!player.editing && controller.validateToolbarItem(edit) && edit.title == "Edit")
     }

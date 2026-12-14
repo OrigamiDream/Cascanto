@@ -142,14 +142,14 @@ import Observation
         }
     }
     func editNote(_ note: Note, deleting: Bool = false) {
-        editNotes(deleting ? [] : [note], removing: deleting ? note : nil)
+        editNotes(deleting ? [] : [note], removing: deleting ? [note] : [])
     }
 
-    // A split or a pasted passage is one undo step and one playback restart.
-    func editNotes(_ notes: [Note], removing: Note? = nil) {
+    // Commit the whole gesture as one undo step and one playback restart.
+    func editNotes(_ notes: [Note], removing: [Note] = []) {
         guard let song, let current, song.id == current.id else { return }
         var changes = current.edits ?? NoteEdits()
-        if let removing { changes.delete(removing) }
+        for note in removing { changes.delete(note) }
         for note in notes { changes.put(note, in: song) }
         let edits = changes.isEmpty ? nil : changes
         guard edits != current.edits else { return }
@@ -192,7 +192,10 @@ import Observation
         song = nil
         position = 0
         loading = false
-        guard let file = current else { editing = false; return }
+        guard let file = current else {
+            editing = false
+            return
+        }
         loading = true
         let job = Task.detached(priority: .userInitiated) { [decoder] in try decoder.decode(file) }
         task = Task { [weak self] in

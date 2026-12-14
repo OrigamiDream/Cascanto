@@ -76,20 +76,7 @@ extension Note {
     }
 
     func adjusted(_ handle: Handle, ticks: Int, semitones: Int = 0, end: Int? = nil) -> Note {
-        var n = self
-        let limit = end ?? Int.max / 1024
-        switch handle {
-        case .body:
-            let delta = min(limit - off, max(-tick, ticks))
-            n.tick += delta
-            n.off += delta
-            n.pitch = min(127, max(0, pitch + semitones))
-        case .left:
-            n.tick = min(off - 1, max(0, tick + ticks))
-        case .right:
-            n.off = max(tick + 1, min(limit, off + ticks))
-        }
-        return n
+        [self].adjusted(handle, ticks: ticks, semitones: semitones, end: end)[0]
     }
 
     func durationLabel(in song: Song) -> String {
@@ -107,12 +94,58 @@ extension Note {
     }
 }
 
+extension Array where Element == Note {
+    /// Limit the displacement once for the entire selection so chords keep their
+    /// intervals, off-grid attacks keep their spacing, and every gate stays positive.
+    func adjusted(_ handle: Note.Handle, ticks: Int, semitones: Int = 0, end: Int? = nil) -> [Note] {
+        let limit = end ?? Int.max / 1024
+        var delta = ticks
+        var transpose = semitones
+        for note in self {
+            switch handle {
+            case .body:
+                delta = Swift.min(limit - note.off, Swift.max(-note.tick, delta))
+                transpose = Swift.min(127 - note.pitch, Swift.max(-note.pitch, transpose))
+            case .left:
+                delta = Swift.min(note.off - note.tick - 1, Swift.max(-note.tick, delta))
+            case .right:
+                delta = Swift.min(limit - note.off, Swift.max(note.tick - note.off + 1, delta))
+            }
+        }
+        return map { note in
+            var result = note
+            if handle != .right { result.tick += delta }
+            if handle != .left { result.off += delta }
+            if handle == .body { result.pitch += transpose }
+            return result
+        }
+    }
+}
+
 extension Song {
     var editEnd: Int? { written?.measures.last?.end }
 
     /// Match the local dynamics of surviving imported notes. Each chord has
     /// one vote, regardless of how many keys sound together.
     func nearbyVelocity(at tick: Int, line: Int, excluding id: Int? = nil) -> UInt8? {
+        nearbyVelocity(at: tick, line: line, excluding: id, in: notes)
+    }
+
+    /// All matches use the same pre-edit performance. Index the originals in
+    /// this lane once so a long run of pasted notes never votes for itself.
+    func matchingVelocities(for selection: [Note]) -> [Note] {
+        guard let first = selection.first else { return [] }
+        let candidates = selection.count == 1 ? notes : notes.filter { $0.line == first.line && $0.id >= 0 }
+        return selection.map { note in
+            var result = note
+            result.velocity =
+                nearbyVelocity(at: note.tick, line: note.line, excluding: note.id, in: candidates)
+                ?? note.velocity
+            return result
+        }
+    }
+
+    private func nearbyVelocity(at tick: Int, line: Int, excluding id: Int?, in notes: [Note]) -> UInt8? {
         var upper = notes.boundary { $0.tick >= tick }
         var lower = upper - 1
         var byTick = [Int: [Int]]()
