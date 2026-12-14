@@ -1,5 +1,46 @@
 import AppKit
 
+import struct SwiftUI.UnitCurve
+
+/// A closing piano roll keeps its own pitch range until its last row disappears.
+/// During a track switch both keyboards can be partially visible.
+struct EditorLayout {
+    struct Roll {
+        var height: Double
+        var row: Double
+        var topPitch: Double
+        var disclosure = 1.0
+
+        func keyOffset(_ pitch: Int) -> Double { (topPitch - Double(pitch)) * row }
+    }
+
+    var zoom: Double
+    var trackHeight = 88.0
+    var rolls = [Int: Roll]()
+
+    func offset(of track: Int) -> Double {
+        var offset = Double(track) * trackHeight
+        for (index, roll) in rolls where index < track { offset += roll.height }
+        return offset
+    }
+
+    func interpolated(to target: Self, progress: Double) -> Self {
+        guard progress > 0 else { return self }
+        guard progress < 1 else { return target }
+        func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * progress }
+        var result = Self(zoom: mix(zoom, target.zoom), trackHeight: mix(trackHeight, target.trackHeight))
+        for index in Set(rolls.keys).union(target.rolls.keys) {
+            let start = rolls[index]
+            let end = target.rolls[index]
+            guard var roll = end ?? start else { continue }
+            roll.height = mix(start?.height ?? 0, end?.height ?? 0)
+            roll.disclosure = mix(start?.disclosure ?? 0, end?.disclosure ?? 0)
+            result.rolls[index] = roll
+        }
+        return result
+    }
+}
+
 /// One document view for the ruler, track overviews and piano roll. All three
 /// use the same tick axis, including during zoom, scrolling and tempo changes.
 final class NoteCanvas: NSView, NSMenuItemValidation {
@@ -10,10 +51,16 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var lanes = [EditorTrack]()
     private var laneIndex = [Int: Int]()
     private let sidebar = 184.0, ruler = 32.0
-    private var row = 22.0
-    private var trackHeight = 88.0, rollHeight = 0.0
-    private var topPitch = 72.0
-    private var zoom: Double
+    private var geometry: EditorLayout
+    private var zoom: Double { geometry.zoom }
+    private var trackHeight: Double { geometry.trackHeight }
+    private var activeRoll: EditorLayout.Roll? { geometry.rolls[tools.expanded ?? -1] }
+    private var rollHeight: Double { activeRoll?.height ?? 0 }
+    private var row: Double { activeRoll?.row ?? 22 }
+    private var topPitch: Double {
+        get { activeRoll?.topPitch ?? 72 }
+        set { if let i = tools.expanded { geometry.rolls[i]?.topPitch = newValue } }
+    }
     private var grid: Int
     private var position: Double
     private var drag: Drag?
@@ -45,7 +92,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         self.tools = tools
         clipboard = NoteClipboard(pasteboard: pasteboard)
         position = player.position
-        zoom = tools.zoom
+        geometry = EditorLayout(zoom: tools.zoom)
         grid = tools.grid
         super.init(frame: .zero)
         loadTracks()
@@ -74,6 +121,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { finishMotion() }
         guard let window, window.firstResponder === window else { return }
         window.makeFirstResponder(self)
     }
@@ -100,10 +148,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private func tick(_ x: Double) -> Double { max(0, (x - sidebar - 10) / scale) }
     private var playhead: Double { sidebar + 10 + song.map.tick(position) * scale }
     private var left: Double { visibleRect.minX + sidebar }
-    private var rollY: Double { ruler + Double((tools.expanded ?? -1) + 1) * trackHeight }
-    private func y(_ index: Int) -> Double {
-        ruler + Double(index) * trackHeight + (index > (tools.expanded ?? Int.max) ? rollHeight : 0)
-    }
+    private var rollY: Double { y(tools.expanded ?? -1) + trackHeight }
+    private func y(_ index: Int) -> Double { ruler + geometry.offset(of: index) }
     private func pitch(at y: Double) -> Int { min(127, max(0, Int(ceil(topPitch - (y - rollY) / row)))) }
     private func keyY(_ pitch: Int) -> Double { rollY + (topPitch - Double(pitch)) * row }
 
@@ -115,21 +161,105 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         if initial { reveal(playhead) }
     }
 
-    private func resize() {
+    private func destination(zoom: Double, centeredAt tick: Double? = nil) -> EditorLayout {
         let available = viewport.height - ruler
-        trackHeight = tools.expanded == nil ? min(118, max(76, available / Double(max(1, lanes.count)))) : 70
-        rollHeight =
-            tools.expanded == nil ? 0 : min(560, max(174, available - trackHeight * min(2.5, Double(lanes.count))))
-        if let i = tools.expanded {
-            let span = max(1, lanes[i].high - lanes[i].low + 1)
-            row = min(22, max(20, floor(rollHeight / Double(span))))
+        let count = Double(max(1, lanes.count))
+        guard let i = tools.expanded else {
+            return EditorLayout(zoom: zoom, trackHeight: min(118, max(76, available / count)))
         }
-        topPitch = clampPitch(topPitch)
+        let trackHeight = 70.0
+        let height = min(560, max(174, available - trackHeight * min(2.5, count)))
+        let lane = lanes[i]
+        let span = max(1, lane.high - lane.low + 1)
+        let row = min(22, max(20, floor(height / Double(span))))
+        var top = geometry.rolls[i]?.topPitch ?? 72
+        if let tick, geometry.rolls[i] == nil {
+            var center = lane.high < lane.low ? 60 : (lane.low + lane.high) / 2
+            // Keep the clicked passage visible even on a track spanning many octaves.
+            if Double(span) * row > height {
+                let time = song.map.seconds(Int(tick))
+                song.visit(from: time, through: time) { if $0.line == lane.id { center = $0.pitch } }
+            }
+            top = Double(center) + floor(height / row / 2)
+        }
+        let keys = EditorLayout.Roll(height: height, row: row, topPitch: min(127, max(height / row - 1, top)))
+        return EditorLayout(zoom: zoom, trackHeight: trackHeight, rolls: [i: keys])
+    }
+
+    private func resize() {
+        finishMotion()
+        geometry = destination(zoom: zoom)
+        sizeDocument()
+    }
+
+    private func sizeDocument() {
         let end = song.measures.last?.end ?? 0
         let width = x(end) + (song.editEnd == nil ? max(4 * zoom, 64) : 16)
-        let height = ruler + trackHeight * Double(lanes.count) + rollHeight
+        let height = ruler + geometry.offset(of: lanes.count)
         setFrameSize(NSSize(width: max(viewport.width, width), height: max(viewport.height, height)))
         needsDisplay = true
+    }
+
+    // Interpolate the view's actual geometry. Drawing, hit testing and accessibility
+    // then share a single timeline, even while the playhead advances.
+    private struct Motion {
+        let start: EditorLayout, end: EditorLayout
+        let fromY: Double, toY: Double
+        var anchor: ZoomAnchor
+        let duration: Double
+        let began = CACurrentMediaTime()
+    }
+
+    private var motion: Motion?
+    private var frameLink: CADisplayLink?
+    var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        didSet { if reduceMotion { finishMotion() } }
+    }
+
+    private func transition(to end: EditorLayout, anchor: ZoomAnchor, y: Double, duration: Double) {
+        let maxY = ruler + end.offset(of: lanes.count) - viewport.height
+        motion = Motion(
+            start: geometry, end: end, fromY: visibleRect.minY, toY: max(0, min(y, maxY)),
+            anchor: anchor, duration: duration)
+        guard !reduceMotion, window?.isVisible == true, !inLiveResize else {
+            finishMotion()
+            return
+        }
+        if frameLink == nil {
+            let link = displayLink(target: self, selector: #selector(advanceMotion))
+            frameLink = link
+            link.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc private func advanceMotion(_ link: CADisplayLink) {
+        guard let motion else { return }
+        let time = (link.targetTimestamp - motion.began) / motion.duration
+        guard time < 1 else {
+            finishMotion()
+            return
+        }
+        apply(motion, progress: UnitCurve.easeInOut.value(at: max(0, time)))
+    }
+
+    private func apply(_ move: Motion, progress: Double) {
+        geometry = move.start.interpolated(to: move.end, progress: progress)
+        sizeDocument()
+        scrollTo(
+            x: x(0) + move.anchor.tick * scale - move.anchor.offset,
+            y: move.fromY + (move.toY - move.fromY) * progress)
+        noteFocusRingMaskChanged()
+    }
+
+    private func finishMotion(anchoredAt point: Double? = nil) {
+        guard var motion else { return }
+        // A direct edit takes over at the beat the user actually clicked.
+        if let point { motion.anchor = zoomAnchor(at: point) }
+        frameLink?.invalidate()
+        frameLink = nil
+        self.motion = nil
+        apply(motion, progress: 1)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     private func clampPitch(_ pitch: Double) -> Double {
@@ -159,14 +289,18 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             self.grid = grid
             needsDisplay = true
         }
-        if self.zoom != zoom {
+        if (motion?.end.zoom ?? self.zoom) != zoom {
             let anchor = selection.map { x($0.tick) } ?? playhead
-            setZoom(zoom, around: zoomAnchor(at: anchor <= visibleRect.maxX ? anchor : left))
+            var target = motion?.end ?? geometry
+            target.zoom = zoom
+            transition(
+                to: target, anchor: zoomAnchor(at: anchor <= visibleRect.maxX ? anchor : left),
+                y: motion?.toY ?? visibleRect.minY, duration: 0.16)
         }
         if self.position != position {
             invalidatePlayhead()
             self.position = position
-            if drag == nil && pinch == nil { reveal(playhead) }
+            if drag == nil && pinch == nil && motion == nil { reveal(playhead) }
             invalidatePlayhead()
         }
     }
@@ -180,44 +314,26 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         return ZoomAnchor(zoom: zoom, tick: tick(anchor), offset: anchor - visibleRect.minX)
     }
 
-    private func setZoom(_ value: Double, around anchor: ZoomAnchor) {
-        guard zoom != value else { return }
-        zoom = value
-        resize()
-        scrollTo(x: x(0) + anchor.tick * scale - anchor.offset, y: visibleRect.minY)
-    }
-
     private func toggleTrack(_ i: Int, at point: NSPoint) {
         focusedTrack = i
         let collapse = tools.expanded == i
-        let anchor = point.x > left ? point.x : min(visibleRect.maxX, max(left + 10, playhead))
-        let offset = anchor - visibleRect.minX
-        let at = tick(anchor)
+        let anchor = zoomAnchor(at: point.x > left ? point.x : min(visibleRect.maxX, max(left + 10, playhead)))
         let oldY = y(i) - visibleRect.minY
-        if tools.expanded == nil { overviewZoom = zoom } else { rollZoom = zoom }
+        // Preserve the requested magnification across rapid track changes.
+        if tools.expanded == nil { overviewZoom = tools.zoom } else { rollZoom = tools.zoom }
         tools.selection = nil
         tools.expanded = collapse ? nil : i
-        zoom = collapse ? overviewZoom : max(rollZoom, overviewZoom)
-        tools.zoom = zoom
-        resize()
-        let lane = lanes[i]
-        var center = lane.high < lane.low ? 60 : (lane.low + lane.high) / 2
-        // Keep the clicked passage visible even on a track spanning many octaves.
-        if !collapse && Double(lane.high - lane.low + 1) * row > rollHeight {
-            let time = song.map.seconds(Int(at))
-            song.visit(from: time, through: time) { if $0.line == lane.id { center = $0.pitch } }
-        }
-        topPitch = clampPitch(Double(center) + floor(rollHeight / row / 2))
-        let target = collapse ? y(i) - oldY : y(i) - ruler
-        scrollTo(x: sidebar + 10 + at * scale - offset, y: target)
-        noteFocusRingMaskChanged()
-        NSAccessibility.post(element: self, notification: .layoutChanged)
+        tools.zoom = collapse ? overviewZoom : max(rollZoom, overviewZoom)
+        let end = destination(zoom: tools.zoom, centeredAt: anchor.tick)
+        let target = end.offset(of: i) + (collapse ? ruler - oldY : 0)
+        transition(to: end, anchor: anchor, y: target, duration: 0.24)
     }
 
     @objc private func zoomTimeline(_ gesture: NSMagnificationGestureRecognizer) {
         // Use the original viewport offset throughout the pinch. Recomputing
         // it after each scroll would accumulate pixel rounding at high zoom.
         if gesture.state == .began, drag == nil, !seeking {
+            finishMotion(anchoredAt: gesture.location(in: self).x)
             pinch = zoomAnchor(at: gesture.location(in: self).x)
         }
         guard let anchor = pinch else { return }
@@ -226,11 +342,15 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let range = EditorTools.zoomRange
         let factor = cancelled ? 1 : 1 + gesture.magnification
         let value = max(range.lowerBound, min(range.upperBound, anchor.zoom * factor))
-        setZoom(value, around: anchor)
+        guard zoom != value else { return }
+        geometry.zoom = value
         tools.zoom = value
+        sizeDocument()
+        scrollTo(x: x(0) + anchor.tick * scale - anchor.offset, y: visibleRect.minY)
     }
 
     override func scrollWheel(with event: NSEvent) {
+        finishMotion()
         let point = convert(event.locationInWindow, from: nil)
         if inRoll(point), abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
             !event.modifierFlags.contains(.shift)
@@ -251,7 +371,14 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     private func noteRect(_ note: Note) -> NSRect {
-        NSRect(x: x(note.tick), y: keyY(note.pitch) + 1, width: max(4, x(note.off) - x(note.tick) - 1), height: row - 2)
+        guard let activeRoll else { return .zero }
+        return noteRect(note, keys: activeRoll, top: rollY)
+    }
+
+    private func noteRect(_ note: Note, keys: EditorLayout.Roll, top: Double) -> NSRect {
+        NSRect(
+            x: x(note.tick), y: top + keys.keyOffset(note.pitch) + 1,
+            width: max(4, x(note.off) - x(note.tick) - 1), height: keys.row - 2)
     }
 
     private func hit(_ p: NSPoint) -> (Note, Note.Handle)? {
@@ -295,18 +422,24 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
                 seeking = true
                 player.scrub(true)
                 seek(p)
+                finishMotion(anchoredAt: p.x)
             }
             return
         }
         if inRoll(p) {
             focusedTrack = tools.expanded ?? focusedTrack
             if let (note, handle) = hit(p) {
+                finishMotion(anchoredAt: p.x)
                 tools.selection = note.id
-                drag = Drag(start: p, handle: handle, original: note, preview: note)
+                drag = Drag(
+                    start: convert(event.locationInWindow, from: nil), handle: handle, original: note, preview: note)
             } else if p.x >= left {
                 tools.selection = nil
                 if event.clickCount == 2 {
-                    insert(tick: tick(p.x), pitch: pitch(at: p.y), fine: event.modifierFlags.contains(.option))
+                    let time = tick(p.x)
+                    let key = pitch(at: p.y)
+                    finishMotion(anchoredAt: p.x)
+                    insert(tick: time, pitch: key, fine: event.modifierFlags.contains(.option))
                 }
             }
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
@@ -360,6 +493,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private func commit(_ notes: [Note]) {
         guard let note = notes.first, player.song?.id == song.id else { return }
+        finishMotion()
         defer {
             noteFocusRingMaskChanged()
             NSAccessibility.post(element: self, notification: .valueChanged)
@@ -420,6 +554,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     @objc func deleteSelection() {
         guard let note = selection, player.song?.id == song.id else { return }
+        finishMotion()
         player.editNote(note, deleting: true)
         tools.selection = nil
         if let revised = player.song { update(song: revised, position: player.position, zoom: zoom, grid: grid) }
@@ -517,6 +652,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     private func select(_ note: Note) {
+        finishMotion()
         window?.makeFirstResponder(self)
         tools.selection = note.id
         reveal(x(note.tick))
@@ -557,6 +693,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         case 123...126:
             let direction = event.keyCode == 123 || event.keyCode == 125 ? -1 : 1
             if !hasSelection, event.keyCode >= 125 {
+                finishMotion()
                 focusedTrack = min(lanes.count - 1, max(0, focusedTrack - direction))
                 let top = y(focusedTrack)
                 if top < visibleRect.minY + ruler || top + trackHeight > visibleRect.maxY {
@@ -610,6 +747,7 @@ extension NoteCanvas {
         window?.makeFirstResponder(self)
         focusedTrack = target.lane
         if tools.expanded != target.lane { toggleTrack(target.lane, at: target.point) }
+        finishMotion()
     }
 
     private var cursorTick: Double { song.map.tick(player.time()) }
@@ -732,9 +870,12 @@ extension NoteCanvas {
         needsDisplay = true
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         let here = point.x >= left
+        let time = here ? tick(point.x) : nil
+        let key = roll ? pitch(at: point.y) : nil
+        finishMotion(anchoredAt: here ? point.x : nil)
         let target = Target(
-            lane: index, point: point, tick: here ? tick(point.x) : nil,
-            pitch: roll ? pitch(at: point.y) : nil, fine: event.modifierFlags.contains(.option))
+            lane: index, point: convert(event.locationInWindow, from: nil), tick: time,
+            pitch: key, fine: event.modifierFlags.contains(.option))
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -823,29 +964,32 @@ extension NoteCanvas {
         let top = view.minY + ruler
         let body = NSRect(x: view.minX, y: top, width: view.width, height: max(0, view.height - ruler))
         let music = NSRect(x: left, y: top, width: max(0, view.width - sidebar), height: body.height)
-        let roll = NSRect(x: view.minX, y: rollY, width: view.width, height: rollHeight)
+        let rolls = Dictionary(
+            uniqueKeysWithValues: geometry.rolls.map { index, keys in
+                (index, NSRect(x: view.minX, y: y(index) + trackHeight, width: view.width, height: keys.height))
+            })
         let header = NSRect(x: view.minX, y: view.minY, width: view.width, height: ruler)
         fill(dirty, Self.background)
         fill(header, Self.panel)
         fill(NSRect(x: view.minX, y: top, width: sidebar, height: body.height), Self.panel)
         clipped(body.intersection(dirty)) {
-            if let i = tools.expanded {
+            for (i, roll) in rolls {
                 clipped(roll.intersection(body)) { drawKeyboard(i, roll) }
             }
             for (i, lane) in lanes.enumerated() {
                 let frame = NSRect(x: view.minX, y: y(i), width: view.width, height: trackHeight)
                 guard frame.intersects(dirty) else { continue }
-                let active = tools.expanded == i
+                let disclosure = geometry.rolls[i]?.disclosure ?? 0
                 let tint = color(i)
-                if active { fill(frame, tint.withAlphaComponent(0.12)) }
-                if frame.minX + sidebar > dirty.minX { drawLabel(i, lane, frame, active) }
+                if disclosure > 0 { fill(frame, tint.withAlphaComponent(0.12 * disclosure)) }
+                if frame.minX + sidebar > dirty.minX { drawLabel(i, lane, frame, disclosure) }
                 fill(NSRect(x: frame.minX, y: frame.maxY - 1, width: frame.width, height: 1), Self.rule)
                 if lane.end > lane.start {
                     clipped(music) {
                         let region = NSRect(
                             x: x(lane.start), y: frame.minY + 7, width: max(4, x(lane.end) - x(lane.start)),
                             height: trackHeight - 14)
-                        fill(region, tint.withAlphaComponent(active ? 0.22 : 0.14), radius: 6)
+                        fill(region, tint.withAlphaComponent(0.14 + disclosure * 0.08), radius: 6)
                         fill(
                             NSRect(x: region.minX + 3, y: region.minY, width: max(0, region.width - 6), height: 2),
                             tint.withAlphaComponent(0.65))
@@ -855,8 +999,8 @@ extension NoteCanvas {
         }
         let timeline = NSRect(x: left, y: view.minY, width: music.width, height: view.height)
         clipped(timeline.intersection(dirty)) {
-            drawRuler(timeline, roll: roll)
-            clipped(music.intersection(dirty)) { drawNotes(music, roll: roll, dirty: dirty) }
+            drawRuler(timeline, rolls: rolls)
+            clipped(music.intersection(dirty)) { drawNotes(music, rolls: rolls, dirty: dirty) }
             drawCursor(view)
         }
         let count = lanes.count == 1 ? "1 track" : "\(lanes.count) tracks"
@@ -867,7 +1011,7 @@ extension NoteCanvas {
         fill(NSRect(x: view.minX, y: top - 1, width: view.width, height: 1), Self.rule)
     }
 
-    private func drawLabel(_ index: Int, _ lane: EditorTrack, _ frame: NSRect, _ active: Bool) {
+    private func drawLabel(_ index: Int, _ lane: EditorTrack, _ frame: NSRect, _ progress: Double) {
         let x = frame.minX
         let mid = frame.midY
         let tint = color(index)
@@ -891,28 +1035,36 @@ extension NoteCanvas {
         }
         text(lane.name, x: x + 70, y: mid - 9, width: sidebar - 82, size: 13, weight: .semibold)
         text(lane.instrument, x: x + 70, y: mid + 9, width: sidebar - 82, size: 11, color: Self.muted)
-        let chevron = active ? "chevron.down" : "chevron.right"
         let disclosure = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
             .applying(.init(paletteColors: [Self.muted]))
-        if let icon = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)?.withSymbolConfiguration(
-            disclosure)
+        if let icon = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(
+                disclosure)
         {
-            let center = NSPoint(x: x + 15 - icon.size.width / 2, y: mid - icon.size.height / 2)
+            NSGraphicsContext.saveGraphicsState()
+            let transform = NSAffineTransform()
+            transform.translateX(by: x + 15, yBy: mid)
+            transform.rotate(byDegrees: 90 * progress)
+            transform.concat()
+            let origin = NSPoint(x: -icon.size.width / 2, y: -icon.size.height / 2)
             icon.draw(
-                in: NSRect(origin: center, size: icon.size), from: .zero, operation: .sourceOver, fraction: 1,
+                in: NSRect(origin: origin, size: icon.size), from: .zero, operation: .sourceOver, fraction: 1,
                 respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
         }
     }
 
     private func drawKeyboard(_ index: Int, _ roll: NSRect) {
+        guard let keys = geometry.rolls[index] else { return }
+        let row = keys.row
         fill(roll, Self.background)
         let origin = roll.minX
-        let selected = drag?.preview.pitch ?? selection?.pitch
+        let selected = index == tools.expanded ? (drag?.preview.pitch ?? selection?.pitch) : nil
         let white = NSColor(white: 0.91, alpha: 1)
         let black = NSColor(white: 0.13, alpha: 1)
         fill(NSRect(x: origin, y: roll.minY, width: sidebar, height: roll.height), white)
         for pitch in 0...127 {
-            let y = keyY(pitch)
+            let y = roll.minY + keys.keyOffset(pitch)
             guard y + row >= roll.minY, y <= roll.maxY else { continue }
             let sharp = PianoLayout.black(pitch)
             let line = NSRect(x: left, y: y, width: roll.width - sidebar, height: row)
@@ -943,11 +1095,11 @@ extension NoteCanvas {
             }
         }
         let height = roll.height * roll.height / (128 * row)
-        let offset = (127 - topPitch) / 128 * roll.height
+        let offset = (127 - keys.topPitch) / 128 * roll.height
         fill(NSRect(x: origin + 3, y: roll.minY + offset, width: 4, height: height), NSColor.systemGray, radius: 2)
     }
 
-    private func drawRuler(_ rect: NSRect, roll: NSRect) {
+    private func drawRuler(_ rect: NSRect, rolls: [Int: NSRect]) {
         let first = Int(tick(rect.minX))
         let last = Int(ceil(tick(rect.maxX)))
         let top = rect.minY + ruler
@@ -968,13 +1120,13 @@ extension NoteCanvas {
             for t in stride(from: bar.start + beat, to: bar.end, by: beat) where Double(beat) * scale >= 7 {
                 fill(NSRect(x: x(t).rounded(), y: top - 5, width: 1, height: rect.height), Self.rule)
             }
-            if grid > 0, step * scale >= 5, roll.height > 0 {
+            for roll in rolls.values where grid > 0 && step * scale >= 5 {
                 clipped(roll.intersection(NSRect(x: left, y: top, width: rect.width, height: rect.height))) {
                     for t in stride(from: Double(bar.start) + step, to: Double(bar.end), by: step) {
                         let tick = Int(t.rounded())
                         if (tick - bar.start) % beat != 0 {
                             fill(
-                                NSRect(x: x(tick).rounded(), y: roll.minY, width: 1, height: rollHeight),
+                                NSRect(x: x(tick).rounded(), y: roll.minY, width: 1, height: roll.height),
                                 Self.ink.withAlphaComponent(highContrast ? 0.15 : 0.06))
                         }
                     }
@@ -999,7 +1151,7 @@ extension NoteCanvas {
         }
     }
 
-    private func drawNotes(_ rect: NSRect, roll: NSRect, dirty: NSRect) {
+    private func drawNotes(_ rect: NSRect, rolls: [Int: NSRect], dirty: NSRect) {
         let first = Int(tick(max(rect.minX, dirty.minX) - 5))
         let last = Int(ceil(tick(min(rect.maxX, dirty.maxX))))
         song.visit(from: song.map.seconds(first), through: song.map.seconds(last)) { note in
@@ -1013,17 +1165,19 @@ extension NoteCanvas {
             let block = NSRect(
                 x: x(note.tick), y: pos.rounded(), width: max(1.5, x(note.off) - x(note.tick) - 1), height: h)
             if block.intersects(dirty) { fill(block, color(i), radius: 1) }
-            if i == tools.expanded, note.id != tools.selection, noteRect(note).intersects(roll) {
-                clipped(roll) { drawNote(note, color(i), selected: false) }
+            if let roll = rolls[i], let keys = geometry.rolls[i], note.id != tools.selection {
+                let frame = noteRect(note, keys: keys, top: roll.minY)
+                if frame.intersects(roll) {
+                    clipped(roll) { drawNote(note, at: frame, color(i), selected: false) }
+                }
             }
         }
-        if let i = tools.expanded, let note = drag?.preview ?? selection {
-            clipped(roll) { drawNote(note, color(i), selected: true) }
+        if let i = tools.expanded, let roll = rolls[i], let note = drag?.preview ?? selection {
+            clipped(roll) { drawNote(note, at: noteRect(note), color(i), selected: true) }
         }
     }
 
-    private func drawNote(_ note: Note, _ tint: NSColor, selected: Bool) {
-        let rect = noteRect(note)
+    private func drawNote(_ note: Note, at rect: NSRect, _ tint: NSColor, selected: Bool) {
         let border = selected ? 2.0 : 1.0
         let base = tint.blended(withFraction: highContrast ? 0.7 : 0.48, of: Self.background) ?? Self.background
         fill(rect, selected || highContrast ? Self.ink : tint, radius: 4)

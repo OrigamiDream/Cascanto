@@ -4,15 +4,24 @@ import UniformTypeIdentifiers
 struct Studio: View {
     @Bindable var player: Player
     @State private var over = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(spacing: 0) {
             if let song = player.song {
-                if player.editing {
-                    NoteEditor(player: player, song: song).id(song.id)
-                } else {
-                    Performance(player: player, song: song)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    if player.editing {
+                        NoteEditor(player: player, song: song).id(song.id)
+                            .transition(.opacity.combined(with: .offset(y: 12)))
+                            .zIndex(1)
+                    } else {
+                        Performance(player: player, song: song)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.opacity)
+                    }
                 }
+                .clipped()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.editing)
                 Transport(player: player, song: song)
             } else if player.loading {
                 ProgressView("Reading \(player.current?.name ?? "song")…")
@@ -97,7 +106,8 @@ struct GettingStarted: View {
                     "Click Edit, then a track. Double-click to add a note, drag to move it or drag an edge to resize.")
                 tip(
                     "doc", "Save your project",
-                    "Press ⌘S to save your playlist, edits and settings in a .cascanto file. Press ⌘O to open it again.")
+                    "Press ⌘S to save your playlist, edits and settings in a .cascanto file. Press ⌘O to open it again."
+                )
             }
             Button("Got It") { NSApp.stopModal() }
                 .keyboardShortcut(.defaultAction)

@@ -14,6 +14,70 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
 }
 
 @MainActor struct NoteCanvasTests {
+    @Test func trackTransitionsKeepRollsAttachedToTheirHeadersAndCanReverse() throws {
+        let overview = EditorLayout(zoom: 40, trackHeight: 90)
+        let high = EditorLayout.Roll(height: 420, row: 22, topPitch: 84)
+        let low = EditorLayout.Roll(height: 420, row: 20, topPitch: 48)
+        let first = EditorLayout(zoom: 88, trackHeight: 70, rolls: [0: high])
+        let second = EditorLayout(zoom: 88, trackHeight: 70, rolls: [1: low])
+        let opening = overview.interpolated(to: first, progress: 0.5)
+        #expect(opening.zoom == 64 && opening.trackHeight == 80)
+        #expect(opening.offset(of: 1) == 80 + 210)
+        let switching = first.interpolated(to: second, progress: 0.25)
+        #expect(switching.offset(of: 1) == 70 + 315)
+        #expect(switching.offset(of: 2) == 140 + 420)
+        #expect(switching.rolls[0]?.keyOffset(80) == 88)
+        #expect(switching.rolls[1]?.keyOffset(44) == 80)
+        let reversed = switching.interpolated(to: first, progress: 0.5)
+        #expect(reversed.rolls[0]?.disclosure == 0.875)
+        #expect(reversed.rolls[1]?.disclosure == 0.125)
+        #expect(reversed.offset(of: 2) == switching.offset(of: 2))
+        let closed = reversed.interpolated(to: overview, progress: 1)
+        #expect(closed.zoom == 40 && closed.rolls.isEmpty && closed.offset(of: 2) == 180)
+    }
+
+    @Test func reduceMotionSettlesPendingTrackAndZoomChangesImmediately() throws {
+        _ = NSApplication.shared
+        let player = Player()
+        let source = Example.daybreak.file
+        let song = try SongDecoder().decode(source)
+        player.project = Project(files: [source])
+        player.song = song
+        player.editing = true
+        player.seek(2)
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 640), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        // Order an invisible window without making it key. All assertions run
+        // synchronously, before the first display callback can fire.
+        window.alphaValue = 0
+        window.orderBack(nil)
+        canvas.reduceMotion = false
+        let overview = canvas.frame.width
+        canvas.toggleFocusedTrack(nil)
+        #expect(tools.expanded == 0 && canvas.frame.width == overview)
+        canvas.reduceMotion = true
+        let expanded = canvas.frame.width
+        #expect(expanded > overview)
+        canvas.reduceMotion = false
+        tools.zoom *= 1.5
+        canvas.update(song: song, position: player.position, zoom: tools.zoom, grid: tools.grid)
+        #expect(canvas.frame.width == expanded)
+        canvas.reduceMotion = true
+        #expect(canvas.frame.width > expanded)
+        canvas.toggleFocusedTrack(nil)
+        #expect(tools.expanded == nil && canvas.frame.width == overview)
+        #expect(player.position == 2 && player.current?.edits == nil && player.song?.notes == song.notes)
+    }
+
     @Test func noteAndTrackContextMenusUseTheClickedPositionAndPrivateClipboard() throws {
         _ = NSApplication.shared
         let source = Example.daybreak.file

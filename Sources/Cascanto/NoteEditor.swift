@@ -28,47 +28,14 @@ struct NoteEditor: View {
     let song: Song
     @State private var tools = EditorTools()
     @State private var showHelp = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                if tools.expanded != nil {
-                    tool("Add Note", image: "plus") { tools.canvas?.insertAtCursor() }
-                        .help("Add a note at the playhead (N)")
-                    tool("Delete Note", image: "trash") { tools.canvas?.deleteSelection() }
-                        .disabled(tools.selected(in: song, edits: player.current?.edits) == nil)
-                        .help("Delete selected note (Delete)")
-                    Divider().frame(height: 16)
-                }
-                if let note = tools.selected(in: song, edits: player.current?.edits) {
-                    Button {
-                        tools.adjustingNote.toggle()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(note.pitchName).fontWeight(.semibold).fixedSize()
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 6) {
-                                    Text(note.durationLabel(in: song)).foregroundStyle(.secondary)
-                                    Text("Velocity \(note.velocity)")
-                                }
-                                Text("Velocity \(note.velocity)")
-                                Text("\(note.velocity)")
-                            }.monospacedDigit()
-                            Image(systemName: "slider.horizontal.3")
-                        }.frame(minHeight: 28).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(
-                        "Adjust \(note.pitchName), \(note.durationLabel(in: song)), velocity \(note.velocity)"
-                    )
-                    .help("Adjust pitch, position, duration, and velocity")
-                    .popover(isPresented: $tools.adjustingNote) { noteControls(note) }
-                } else {
-                    Text(
-                        tools.expanded == nil
-                            ? "Click a track to edit its notes" : "Double-click the grid to add a note"
-                    )
-                    .foregroundStyle(.secondary)
-                }
+                noteActions
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: tools.expanded != nil)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: tools.selection != nil)
                 Spacer(minLength: 0)
                 Button {
                     tools.choosingVelocity.toggle()
@@ -112,6 +79,49 @@ struct NoteEditor: View {
                 player: player, song: song, tools: tools, position: player.position, zoom: tools.zoom, grid: tools.grid
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var noteActions: some View {
+        HStack(spacing: 6) {
+            if tools.expanded != nil {
+                tool("Add Note", image: "plus") { tools.canvas?.insertAtCursor() }
+                    .help("Add a note at the playhead (N)")
+                tool("Delete Note", image: "trash") { tools.canvas?.deleteSelection() }
+                    .disabled(tools.selected(in: song, edits: player.current?.edits) == nil)
+                    .help("Delete selected note (Delete)")
+                Divider().frame(height: 16)
+            }
+            if let note = tools.selected(in: song, edits: player.current?.edits) {
+                Button {
+                    tools.adjustingNote.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(note.pitchName).fontWeight(.semibold).fixedSize()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text(note.durationLabel(in: song)).foregroundStyle(.secondary)
+                                Text("Velocity \(note.velocity)")
+                            }
+                            Text("Velocity \(note.velocity)")
+                            Text("\(note.velocity)")
+                        }.monospacedDigit()
+                        Image(systemName: "slider.horizontal.3")
+                    }.frame(minHeight: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel(
+                    "Adjust \(note.pitchName), \(note.durationLabel(in: song)), velocity \(note.velocity)"
+                )
+                .help("Adjust pitch, position, duration, and velocity")
+                .popover(isPresented: $tools.adjustingNote) { noteControls(note) }
+            } else {
+                Text(
+                    tools.expanded == nil
+                        ? "Click a track to edit its notes" : "Double-click the grid to add a note"
+                )
+                .foregroundStyle(.secondary)
+                .contentTransition(.opacity)
+            }
         }
     }
 
@@ -258,6 +268,7 @@ private struct Timeline: NSViewRepresentable {
     }
 
     func updateNSView(_ view: EditorScrollView, context: Context) {
+        view.canvas?.reduceMotion = context.environment.accessibilityReduceMotion
         view.canvas?.update(song: song, position: position, zoom: zoom, grid: grid)
     }
 }
