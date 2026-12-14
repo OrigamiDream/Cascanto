@@ -198,7 +198,8 @@ final class Frame {
     private(set) var animating = false
     private var effects = StrikeEffects()
     private var keys = [Vec](repeating: .zero, count: 128)
-    private var bars = [Instance]()
+    private var whiteBars = [Instance]()
+    private var blackBars = [Instance]()
     private var layout: PianoLayout?
     private var lastWidth = 0, lastMode = KeyRange.piano, lastID: UUID?
     @inline(__always) private func add(
@@ -211,7 +212,8 @@ final class Frame {
         stage: Stage, song: Song, time: Double, settings s: Settings, page: SystemImage?, sample: PlaybackSample? = nil
     ) -> Uniforms {
         items.removeAll(keepingCapacity: true)
-        bars.removeAll(keepingCapacity: true)
+        whiteBars.removeAll(keepingCapacity: true)
+        blackBars.removeAll(keepingCapacity: true)
         animating = false
         let w = Float(stage.width)
         let h = Float(stage.height)
@@ -316,13 +318,14 @@ final class Frame {
             }
             guard bottom > split else { return }
             let intensity = (key.black ? 0.70 : 0.96) * (0.68 + 0.38 * force)
-            bars.append(
-                Instance(
-                    rect: Vec(x, top, bw, bh), color: color, edge: edge,
-                    params: Vec(look.facets ? 4 : 5, intensity, Float(look.edgeWidth) * w / 1500, Float(look.rounding)))
-            )
+            let bar = Instance(
+                rect: Vec(x, top, bw, bh), color: color, edge: edge,
+                params: Vec(look.facets ? 4 : 5, intensity, Float(look.edgeWidth) * w / 1500, Float(look.rounding)))
+            if key.black { blackBars.append(bar) } else { whiteBars.append(bar) }
         }
-        items.append(contentsOf: bars)
+        // Match the keyboard's stacking order while preserving onset order within each layer.
+        items.append(contentsOf: whiteBars)
+        items.append(contentsOf: blackBars)
         for trail in effects.trails where piano.pitches.contains(trail.pitch) {
             let t = Float((effects.now - trail.birth) / look.trailLength)
             drawTrail(trail, age: t, piano: piano, strike: strike, horizon: horizon, glow: glow)

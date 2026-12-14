@@ -45,6 +45,23 @@ struct RenderingTests {
         #expect(PianoLayout(range: .fit, extent: 127...127, width: 1200).pitches.contains(127))
     }
 
+    @Test func blackKeyBarsDrawAboveBothWhiteNeighbors() throws {
+        let notes = [63, 62, 61, 60].enumerated().map { index, pitch in
+            Note(tick: index * 120, off: 960, pitch: pitch, track: 0, channel: 0, velocity: 90)
+        }
+        let song = try Song(
+            id: UUID(), ppq: 480, tracks: 1, notes: notes, tempos: [0: 500_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let stage = Stage(width: 1040, height: 800, divider: 0)
+        let settings = Settings()
+        let piano = PianoLayout(range: settings.keys, extent: song.extent, width: Float(stage.width))
+        let frame = Frame()
+        _ = frame.make(stage: stage, song: song, time: 0.5, settings: settings, page: nil)
+        let bars = frame.items.filter { $0.params.x == 4 || $0.params.x == 5 }
+        let centers = bars.map { $0.rect.x + $0.rect.z / 2 }
+        #expect(centers == [62, 60, 63, 61].map { piano[$0].middle })
+    }
+
     @Test func smoothMotionOriginalGatesAndStyleChanges() throws {
         let song = try TestSongs.score()
         let frame = Frame()
