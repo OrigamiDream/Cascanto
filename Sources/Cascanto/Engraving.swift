@@ -272,7 +272,6 @@ private final class Paper {
     private let key: SystemKey, ctx: CGContext, font: CTFont
     private let masks: NoteheadMasks
     private let w: Double, h: Double, scale: Double, labelY: Double
-    private let staffRight: Double
     private let boundaries: [ScoreBoundary], axis: ScoreAxis
     private let signatures: [[ScoreBoundary]]
     private let isWritten: Bool
@@ -325,8 +324,6 @@ private final class Paper {
         axis = ScoreAxis(
             measures: measures, bars: bars, boundaries: boundaries,
             pageWidth: Double(key.width) * vertical / Double(key.height), minimumWidth: Double(bars) * 28.5 + extra)
-        // Only the staff lines continue past the inset barline when more music follows.
-        staffRight = measures.endIndex < song.measures.endIndex ? axis.width : axis.barline(at: measures.last!.end)
         let s = Double(key.width) / axis.width
         guard let provider = CGDataProvider(url: Assets.root.appendingPathComponent("Bravura.otf") as CFURL),
             let face = CGFont(provider)
@@ -368,7 +365,8 @@ private final class Paper {
         ctx.strokePath()
     }
     private func staffLines(from left: Double, mid: Double) {
-        for j in -2...2 { line(left, mid + Double(j), staffRight, mid + Double(j)) }
+        // The final double barline ends the music, but the staff continues to the page edge.
+        for j in -2...2 { line(left, mid + Double(j), w, mid + Double(j)) }
     }
     private func path(_ code: Int) -> CGPath {
         if let cached = glyphs[code] { return cached }

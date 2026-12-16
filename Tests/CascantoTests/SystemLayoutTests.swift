@@ -22,7 +22,7 @@ struct SystemLayoutTests {
         }
     }
 
-    @Test func onlyContinuingPagesExtendTheStaffLinesToTheEdge() throws {
+    @Test func staffLinesReachTheEdgeEvenPastTheFinalDoubleBarline() throws {
         let daybreak = try StandardMIDI().decode(Example.daybreak.file)
         let bar = """
             <Measure><voice><Chord><durationType>whole</durationType>
@@ -38,10 +38,13 @@ struct SystemLayoutTests {
                     func ink(_ row: Int) -> Bool { page.pixels[4 * (row * key.width + x)] < 200 }
                     return (1..<key.height).filter { ink($0) && !ink($0 - 1) }.count
                 }
-                #expect(crossings(at: key.width - 1) == (first == 0 ? lines : 0))
-                if first == song.measures.count - 1 {
-                    let end = page.cursor(Double(song.measures[first].end)) * page.scale
-                    #expect(crossings(at: Int(end) + 5) == 0)
+                #expect(crossings(at: key.width - 1) == lines)
+                if first + key.options.bars >= song.measures.count {
+                    let final = try #require(song.measures.last)
+                    let end = page.cursor(Double(final.end)) * page.scale
+                    #expect(crossings(at: Int(end)) == 1)
+                    // The remaining space contains only staff lines, with no extra measures.
+                    #expect(((Int(end) + 5)..<key.width).allSatisfy { crossings(at: $0) == lines })
                 }
             }
         }
