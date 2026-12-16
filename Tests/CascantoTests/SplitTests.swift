@@ -110,6 +110,90 @@ import Testing
     }
 
     @Test(arguments: [0.0, 1.0])
+    func reopeningKeepsOneScoreLayoutAndCommitsOnRelease(edge: Double) {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        split.reduceMotion = false
+        split.position(edge)
+        var writes = [Double]()
+        var starts = 0
+        split.write = { writes.append($0) }
+        split.startFrames = { starts += 1 }
+
+        split.beginDrag()
+        let preview = split.pageFraction
+        #expect(preview > 0)
+        for frame in 0..<60 {
+            let distance = 72 + Double(frame) * 4
+            let y = edge == 0 ? distance : 600 - distance
+            split.setPosition(y - split.dividerThickness / 2, ofDividerAt: 0)
+            split.position(edge)  // The player refreshes with the original document value.
+            split.advanceSnap(at: Double(frame) / 120)
+            #expect(split.pageFraction == preview)
+        }
+        #expect(starts == 1)
+        #expect(writes.isEmpty)
+        #expect(split.tracking && !split.animating)
+        let visible = split.displayedFraction
+        #expect(abs(visible - 0.5) < 0.02)
+
+        // Holding still should give a sharp score before releasing the mouse.
+        split.advanceSnap(at: 0.65)
+        #expect(split.pageFraction == visible)
+        #expect(writes.isEmpty)
+        split.endDrag()
+        #expect(!split.tracking)
+        #expect(writes == [visible])
+        #expect(split.pageFraction == visible)
+    }
+
+    @Test func quickReleaseKeepsTheSpringAndReturningToTheOriginDoesNotEditTheProject() {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        split.reduceMotion = false
+        split.startFrames = {}
+        var writes = [Double]()
+        split.write = { writes.append($0) }
+        split.position(0)
+        split.beginDrag()
+        split.setPosition(120, ofDividerAt: 0)
+        split.setPosition(30, ofDividerAt: 0)
+        split.endDrag()
+        split.advanceSnap(at: 0)
+        #expect(writes.isEmpty)
+        #expect(split.pageFraction == 0)
+
+        split.beginDrag()
+        split.setPosition(240 - split.dividerThickness / 2, ofDividerAt: 0)
+        split.advanceSnap(at: 1)
+        split.advanceSnap(at: 1.05)
+        let midway = split.displayedFraction
+        split.endDrag()
+        #expect(writes == [0.4])
+        #expect(midway > 0 && midway < 0.4)
+        #expect(split.animating && split.displayedFraction == midway)
+        split.advanceSnap(at: 1.6)
+        #expect(split.displayedFraction == 0.4)
+        #expect(!split.animating && writes.count == 1)
+    }
+
+    @Test func closingDragRetainsThePageUntilTheScoreDisappears() {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        split.reduceMotion = false
+        split.startFrames = {}
+        split.position(0.5)
+        split.beginDrag()
+        split.setPosition(75, ofDividerAt: 0)
+        split.setPosition(48, ofDividerAt: 0)
+        split.endDrag()
+        #expect(split.pageFraction == 0.5)
+        split.advanceSnap(at: 0)
+        split.advanceSnap(at: 0.6)
+        #expect(split.pageFraction == 0)
+    }
+
+    @Test(arguments: [0.0, 1.0])
     func edgeRemainsDraggableAfterCollapseResizeAndRestore(end: Double) throws {
         _ = NSApplication.shared
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))

@@ -8,15 +8,17 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     var startFrames: (() -> Void)?
     var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-    // The document stores the destination. Only the display and hit target follow the spring.
+    // The spring moves the display and hit target independently of the drag destination.
     private struct Snap {
         static let spring = Spring(duration: 0.28, bounce: 0)
         let start: Double
+        let page: Double
         var began: CFTimeInterval?
         var current: Double
 
-        init(from start: Double) {
+        init(from start: Double, page: Double) {
             self.start = start
+            self.page = page
             current = start
         }
 
@@ -30,9 +32,20 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     private var snap: Snap?
     var animating: Bool { snap != nil }
     var displayedFraction: Double { snap?.current ?? fraction }
-    // Engrave for the destination, retaining the starting page as the score closes.
-    var pageFraction: Double { fraction == 0 ? snap?.start ?? 0 : fraction }
-    private var tracking = false
+
+    // Keep the moving divider local to this view. A project edit also invalidates
+    // the whole studio and registers undo, so commit just once on mouse-up.
+    private struct Drag {
+        let origin: Double
+        var page: Double
+        var stationarySince: CFTimeInterval?
+    }
+    private var drag: Drag?
+    var tracking: Bool { drag != nil }
+    var pageFraction: Double {
+        if let drag { return drag.page }
+        return fraction == 0 ? snap?.page ?? 0 : fraction
+    }
     private let guide = DividerGuide(rootView: DividerFeedback())
     private let edgeHeight: CGFloat = 24
     private var fraction = Settings().divider
@@ -93,6 +106,8 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         max(0, min(bounds.height - dividerThickness, displayedFraction * bounds.height - dividerThickness / 2))
     }
     func position(_ newValue: Double) {
+        // Playback can refresh SwiftUI with the pre-drag document value.
+        guard newValue != drag?.origin else { return }
         if newValue != fraction || reduceMotion { finishSnap() }
         fraction = newValue
         applyPosition()
@@ -135,10 +150,9 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
             if target != fraction {
                 // Retarget from the visible position on reversal. While pulling away,
                 // keep following the pointer without restarting the spring each event.
-                if atEdge || fromEdge { snap = Snap(from: displayedFraction) }
-                fraction = target
-                write?(target)
-                startFrames()
+                if atEdge || fromEdge { snap = Snap(from: displayedFraction, page: pageFraction) }
+                move(to: target)
+                if !tracking { startFrames() }
             }
             return dividerRect.minY
         }
@@ -146,6 +160,15 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         return proposedPosition
     }
     func advanceSnap(at now: CFTimeInterval) {
+        // The current and next systems share a stable layout while the pointer
+        // moves. Refresh at the exact height if the user pauses before release.
+        if let drag, fraction > 0, fraction != drag.page {
+            if let since = drag.stationarySince {
+                if now - since >= 0.08 { self.drag?.page = fraction }
+            } else {
+                self.drag?.stationarySince = now
+            }
+        }
         guard animating else { return }
         snap?.advance(toward: fraction, at: now)
         if abs(displayedFraction - fraction) * bounds.height < 0.5 || reduceMotion { finishSnap() }
@@ -185,18 +208,36 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
             guard abs(value - fraction) * bounds.height > 0.65 else { return }
         }
         guard value != fraction else { return }
+        move(to: value)
+    }
+    private func move(to value: Double) {
         fraction = value
-        write?(value)
+        if tracking {
+            drag?.stationarySince = nil
+        } else {
+            write?(value)
+        }
+    }
+    func beginDrag() {
+        // When the score is hidden, prepare a page on grab so it is ready
+        // by the time the pointer crosses the ten-percent threshold.
+        drag = Drag(origin: fraction, page: fraction == 0 ? Settings().divider : fraction)
+        guide.rootView.dragging = true
+        startFrames?()
+    }
+    func endDrag() {
+        guard let origin = drag?.origin else { return }
+        drag = nil
+        guide.rootView.dragging = animating
+        if fraction != origin { write?(fraction) }
     }
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
             write?(Settings().divider)
         } else {
-            tracking = true
-            guide.rootView.dragging = true
+            beginDrag()
             super.mouseDown(with: event)
-            tracking = false
-            guide.rootView.dragging = animating
+            endDrag()
         }
     }
 }
