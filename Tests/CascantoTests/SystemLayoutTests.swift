@@ -4,6 +4,49 @@ import Testing
 @testable import Cascanto
 
 struct SystemLayoutTests {
+    @Test func pianoBraceAndLastBarlineHaveMatchingMargins() throws {
+        let song = try StandardMIDI().decode(Example.daybreak.file)
+        for (width, height) in [(960, 540), (2716, 720)] {
+            let key = SystemKey(id: song.id, first: 0, width: width, height: height, options: ScoreOptions(bars: 5))
+            let page = try Engraver().render(song: song, key: key)
+            func hasInk(_ column: Int) -> Bool {
+                (0..<height).contains { page.pixels[4 * ($0 * width + column)] < 200 }
+            }
+            let left = try #require((0..<width).first(where: hasInk))
+            // Between the two staves, the last ink is the barline even on a continuing page.
+            let right = try #require((0..<width).last { page.pixels[4 * (height / 2 * width + $0)] < 200 })
+            let margin = Double(width) * 0.01
+            #expect(abs(Double(left) - margin) < 3)
+            #expect(abs(Double(width - 1 - right) - margin) < 3)
+            #expect(abs(page.cursor(Double(song.measures[4].end)) * page.scale - (Double(width) - margin)) < 1e-9)
+        }
+    }
+
+    @Test func onlyContinuingPagesExtendTheStaffLinesToTheEdge() throws {
+        let daybreak = try StandardMIDI().decode(Example.daybreak.file)
+        let bar = """
+            <Measure><voice><Chord><durationType>whole</durationType>
+            <Note><pitch>60</pitch></Note></Chord></voice></Measure>
+            """
+        let xml = "<museScore version=\"4.70\"><Score><Staff>\(bar)\(bar)\(bar)</Staff></Score></museScore>"
+        let written = try SongDecoder().decode(SongFile(name: "Staff", data: Data(xml.utf8), format: .mscx))
+        for (song, lines) in [(daybreak, 10), (written, 5)] {
+            for first in [0, song.measures.count - 2, song.measures.count - 1] {
+                let key = SystemKey(id: song.id, first: first, width: 1200, height: 400, options: ScoreOptions(bars: 2))
+                let page = try Engraver().render(song: song, key: key)
+                func crossings(at x: Int) -> Int {
+                    func ink(_ row: Int) -> Bool { page.pixels[4 * (row * key.width + x)] < 200 }
+                    return (1..<key.height).filter { ink($0) && !ink($0 - 1) }.count
+                }
+                #expect(crossings(at: key.width - 1) == (first == 0 ? lines : 0))
+                if first == song.measures.count - 1 {
+                    let end = page.cursor(Double(song.measures[first].end)) * page.scale
+                    #expect(crossings(at: Int(end) + 5) == 0)
+                }
+            }
+        }
+    }
+
     @Test func referenceTurnsKeepOneMeasureInView() throws {
         let song = try TestSongs.score()
         let stage = Stage(width: 1920, height: 1200, divider: 0.52)
@@ -97,8 +140,9 @@ struct SystemLayoutTests {
             #expect(abs(page.cursor(3840) - page.cursor(3839) - axis.unitsPerTick - axis.gap) < 1e-9)
             let end = page.cursor(song.map.tick(song.duration))
             #expect(abs(end - axis.barline(at: 5760)) < 1e-9)
-            let right = end + axis.trailingBar
-            #expect(abs(right - (Double(key.width) / page.scale - 0.5)) < 1e-9)
+            // The partial final page keeps the same grid without printing a fourth measure.
+            let right = end + 1920 * axis.unitsPerTick + axis.gap
+            #expect(abs(right * page.scale - Double(key.width) * 0.99) < 1e-9)
         }
     }
 

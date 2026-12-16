@@ -168,9 +168,12 @@ struct Anchor: Sendable {
 struct ScoreAxis: Sendable {
     fileprivate static let boundaryGap = 5.25
     let anchors: [Anchor]
-    let unitsPerTick: Double, gap: Double, leading: Double, trailingBar: Double, width: Double
+    let unitsPerTick: Double, gap: Double, leading: Double, width: Double, margin: Double
+    var rightEdge: Double { width - margin }
 
-    fileprivate init(measures: ArraySlice<Measure>, bars: Int, boundaries: [ScoreBoundary], minimumWidth: Double) {
+    fileprivate init(
+        measures: ArraySlice<Measure>, bars: Int, boundaries: [ScoreBoundary], pageWidth: Double, minimumWidth: Double
+    ) {
         let first = measures.first!.start
         let last = measures.last!
         let ticks = last.end - last.start
@@ -180,14 +183,17 @@ struct ScoreAxis: Sendable {
         let gaps = bars + boundaries.count - measures.count
         let reserved = boundaries.reduce(0.0) { $0 + $1.width } + Double(gaps) * padding
         // Even an unusually dense sequence of changes must leave room for time to advance.
-        width = max(minimumWidth, reserved + Double(bars) * 8 + 0.5)
-        let scale = (width - 0.5 - reserved) / Double(span)
+        let minimumContentWidth = max(minimumWidth, reserved + Double(bars) * 8)
+        // Reserve both margins before fitting the staff so narrow views keep their minimum note spacing.
+        let marginFraction = 0.01
+        width = max(pageWidth, minimumContentWidth / (1 - 2 * marginFraction))
+        margin = width * marginFraction
+        let scale = (width - 2 * margin - reserved) / Double(span)
         unitsPerTick = scale
         gap = padding
         leading = inset
-        trailingBar = Double(ticks) * scale + padding
         var starts = [Anchor]()
-        var offset = inset + boundaries[0].width
+        var offset = margin + inset + boundaries[0].width
         starts.append(Anchor(tick: first, x: offset, jump: 0))
         for boundary in boundaries.dropFirst() {
             let jump = padding + boundary.width
@@ -266,6 +272,7 @@ private final class Paper {
     private let key: SystemKey, ctx: CGContext, font: CTFont
     private let masks: NoteheadMasks
     private let w: Double, h: Double, scale: Double, labelY: Double
+    private let staffRight: Double
     private let boundaries: [ScoreBoundary], axis: ScoreAxis
     private let signatures: [[ScoreBoundary]]
     private let isWritten: Bool
@@ -315,8 +322,11 @@ private final class Paper {
         // Keep enough room for a run of sixteenths even when clef changes
         // occupy much of the system. All beats still use one linear scale.
         let extra = isWritten ? boundaries.reduce(0.0) { $0 + $1.width + ScoreAxis.boundaryGap } : 13
-        let minimumWidth = max(Double(key.width) * vertical / Double(key.height), Double(bars) * 28.5 + extra)
-        axis = ScoreAxis(measures: measures, bars: bars, boundaries: boundaries, minimumWidth: minimumWidth)
+        axis = ScoreAxis(
+            measures: measures, bars: bars, boundaries: boundaries,
+            pageWidth: Double(key.width) * vertical / Double(key.height), minimumWidth: Double(bars) * 28.5 + extra)
+        // Only the staff lines continue past the inset barline when more music follows.
+        staffRight = measures.endIndex < song.measures.endIndex ? axis.width : axis.barline(at: measures.last!.end)
         let s = Double(key.width) / axis.width
         guard let provider = CGDataProvider(url: Assets.root.appendingPathComponent("Bravura.otf") as CFURL),
             let face = CGFont(provider)
@@ -357,6 +367,9 @@ private final class Paper {
         ctx.addLine(to: CGPoint(x: u, y: v))
         ctx.strokePath()
     }
+    private func staffLines(from left: Double, mid: Double) {
+        for j in -2...2 { line(left, mid + Double(j), staffRight, mid + Double(j)) }
+    }
     private func path(_ code: Int) -> CGPath {
         if let cached = glyphs[code] { return cached }
         var ch = UniChar(code)
@@ -396,7 +409,7 @@ private final class Paper {
         ctx.textMatrix = .identity
         let width = right || centered || fit ? CTLineGetTypographicBounds(l, nil, nil, nil) : 0
         var offset = centered ? -width / 2 : right ? -width : 0
-        if fit { offset = max(0.5 - x, min(offset, w - x - width - 0.5)) }
+        if fit { offset = max(axis.margin - x, min(offset, axis.rightEdge - x - width)) }
         ctx.textPosition = CGPoint(x: offset, y: 0)
         CTLineDraw(l, ctx)
         ctx.restoreGState()
@@ -464,14 +477,13 @@ private final class Paper {
         let lower = h / 2 + 8.05
         let top = upper - 2
         let bottom = lower + 2
-        let left = 2.5
-        let right = w - 0.5
+        let left = axis.margin + 2
         let first = key.first
         let last = min(first + options.bars, song.measures.count)
         drawBrace(left, top, bottom)
         line(left, top, left, bottom, 0.15)
         for mid in [upper, lower] {
-            for j in -2...2 { line(left, mid + Double(j), right, mid + Double(j)) }
+            staffLines(from: left, mid: mid)
             glyph(mid == upper ? 0xe050 : 0xe062, left + 2.1, mid + (mid == upper ? 1 : -1))
         }
         for (boundary, anchor) in zip(boundaries, axis.anchors) where !boundary.symbols.isEmpty {
@@ -513,7 +525,7 @@ private final class Paper {
                     guard rounded != lastBPM, u - tempoX >= 5.4 else { return }
                     tempoX = u
                     lastBPM = rounded
-                    text(String(format: "%.2f", bpm), u, labelY, 1.36)
+                    text(String(format: "%.2f", bpm), u, labelY, 1.36, fit: true)
                 }
                 if ts[t - 1].tick == m.start || (i == first && options.skipLead && i == song.firstBar(options)) {
                     tempo(ts[t - 1].bpm, point(m.start))
@@ -524,7 +536,7 @@ private final class Paper {
                 }
                 let mark = song.markers.boundary { $0.tick >= m.start }
                 for item in song.markers.dropFirst(mark).prefix(while: { $0.tick < m.end }) {
-                    text(String(item.name.prefix(24)), point(item.tick), h - 1.1, 1.25, italic: true)
+                    text(String(item.name.prefix(24)), point(item.tick), h - 1.1, 1.25, italic: true, fit: true)
                 }
                 let firstControl = song.controls.boundary { $0.tick >= m.start }
                 for item in song.controls.dropFirst(firstControl).prefix(while: { $0.tick < m.end })
@@ -546,15 +558,10 @@ private final class Paper {
             if i == song.measures.count - 1 { line(end - 0.54, top, end - 0.54, bottom) }
         }
         let finalTick = song.measures[last - 1].end
-        var x = axis.barline(at: finalTick)
+        let x = axis.barline(at: finalTick)
         // Only ties that actually leave the system end at its right edge.
         for (target, origin) in pendingTies where target.tick == finalTick {
             tie(origin.x, x - 0.08, origin.y, origin.below, dense: origin.dense)
-        }
-        for _ in last..<(first + options.bars) {
-            for mid in [upper, lower] { glyph(0xe4e3, x + axis.trailingBar / 2, mid - 1) }
-            x += axis.trailingBar
-            line(x, top, x, bottom)
         }
         for item in pedals {
             glyph(item.down ? 0xe650 : 0xe655, item.x, h - 2.9, factor: 0.74)
@@ -782,7 +789,7 @@ private final class Paper {
             var extended = false
             // Compress accidental columns at the edge of a signature or page, never the onset.
             let limit = signatureSpaces.boundary { $0.upperBound > u }
-            let left = limit == 0 ? 0 : signatureSpaces[limit - 1].upperBound
+            let left = limit == 0 ? axis.margin : signatureSpaces[limit - 1].upperBound
             let available = max(0, u - left - 1.90) / Double(max(1, chord.columns - 1))
             let columnStep = min(chord.accidentalFan ? 1.48 : 1.01, available)
             for i in chord.heads.indices {
@@ -1043,8 +1050,7 @@ extension Paper {
         let last = min(first + key.options.bars, score.measures.count)
         let from = score.measures[first].start
         let to = score.measures[last - 1].end
-        let left = 9.5
-        let right = axis.barline(at: to)
+        let left = axis.margin + 9
         let origin = (h - (score.staffOffsets.last ?? 0)) / 2
         let centers = score.staffOffsets.map { origin + $0 }
         staffCenters = centers
@@ -1063,14 +1069,14 @@ extension Paper {
             }
             if first == 0, let composer = score.composer {
                 for (i, row) in composer.split(separator: "\n").prefix(2).enumerated() {
-                    text(String(row.prefix(32)), w - 1, Double(i) * 1.65 + titleY - 1.35, 1.35, right: true)
+                    text(String(row.prefix(32)), axis.rightEdge, Double(i) * 1.65 + titleY - 1.35, 1.35, right: true)
                 }
             }
             if first > 0 { text(String(first + 1), left, top - 2.2, 1.45, italic: true) }
         }
         line(left, top, left, bottom, 0.15)
         for (staff, mid) in centers.enumerated() {
-            for j in -2...2 { line(left, mid + Double(j), right, mid + Double(j)) }
+            staffLines(from: left, mid: mid)
             let part = score.staves[staff]
             if staff == 0 || part.part != score.staves[staff - 1].part {
                 let end = score.staves.lastIndex { $0.part == part.part } ?? staff
@@ -1301,7 +1307,7 @@ extension Paper {
                 text("= \(Int(tempo.bpm.rounded()))", x + 0.9, top - 6.55, 1.72)
             }
             for item in song.markers where (from..<to).contains(item.tick) {
-                text(String(item.name.prefix(24)), point(item.tick), labelY, 1.25, italic: true)
+                text(String(item.name.prefix(24)), point(item.tick), labelY, 1.25, italic: true, fit: true)
             }
         }
     }
