@@ -180,14 +180,12 @@ struct Performance: View {
     }
 
     var body: some View {
-        ZStack {
-            Display(
-                player: player, song: song, clock: player.clock,
-                position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings)
-            )
-            .accessibilityLabel(player.settings.performanceLabel)
-            Split(fraction: $player.settings.divider)
-        }.clipped()
+        Display(
+            player: player, song: song, clock: player.clock,
+            position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings)
+        )
+        .accessibilityLabel(player.settings.performanceLabel)
+        .clipped()
     }
 }
 

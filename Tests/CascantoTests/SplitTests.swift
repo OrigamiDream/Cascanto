@@ -4,6 +4,96 @@ import Testing
 @testable import Cascanto
 
 @MainActor struct SplitTests {
+    @Test(arguments: [400.0, 1000.0])
+    func dividerSnapsOnlyOutsideTenToNinetyPercent(height: Double) {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: height))
+        split.reduceMotion = true
+        split.startFrames = { Issue.record("Reduce Motion should skip the spring") }
+        var writes = [Double]()
+        split.write = { writes.append($0) }
+
+        for percent in [9, 10, 91, 90] {
+            let center = height * Double(percent) / 100
+            split.setPosition(center - split.dividerThickness / 2, ofDividerAt: 0)
+        }
+        #expect(writes == [0, 0.1, 1, 0.9])
+
+        // Saved layouts and the inspector can still set a narrow pane.
+        split.position(0.05)
+        #expect(abs(split.arrangedSubviews[0].frame.height - height * 0.05) <= 1)
+        split.position(0.95)
+        #expect(abs(split.arrangedSubviews[1].frame.height - height * 0.05) <= 1)
+        #expect(writes.count == 4)
+    }
+
+    @Test(arguments: [0.0, 1.0])
+    func snapMovesThePanesAndHandleWithoutWritingIntermediatePositions(end: Double) throws {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        let guide = try #require(split.subviews.first { !split.arrangedSubviews.contains($0) })
+        split.reduceMotion = false
+        split.startFrames = {}
+        var writes = [Double]()
+        split.write = { writes.append($0) }
+        let start = end == 0 ? 0.12 : 0.88
+        split.position(start)
+        split.setPosition(end == 0 ? 54 : 546, ofDividerAt: 0)
+        #expect(split.animating)
+        #expect(split.displayedFraction == start)
+        #expect(writes == [end])
+
+        split.advanceSnap(at: 0)
+        split.position(end)  // SwiftUI echoes the document's new setting.
+        var remaining = abs(start - end)
+        for time in [0.04, 0.08, 0.12, 0.18, 0.24] {
+            split.setPosition(end == 0 ? 35 : 565, ofDividerAt: 0)
+            split.advanceSnap(at: time)
+            let distance = abs(split.displayedFraction - end)
+            #expect(distance > 0 && distance < remaining)
+            remaining = distance
+            let y = split.displayedFraction * split.bounds.height
+            #expect(abs(split.arrangedSubviews[0].frame.maxY + split.dividerThickness / 2 - y) <= 1)
+            #expect(abs(guide.frame.midY - min(588, max(12, y))) <= 1)
+            #expect(split.pageFraction == (end == 0 ? start : end))
+        }
+        split.advanceSnap(at: 0.5)
+        #expect(!split.animating)
+        #expect(split.displayedFraction == end)
+        #expect(split.pageFraction == end)
+        #expect(split.arrangedSubviews[end == 0 ? 0 : 1].frame.height == 0)
+        #expect(writes == [end])
+    }
+
+    @Test func reversingASnapStartsAtTheVisibleDividerAndFollowsThePointer() {
+        _ = NSApplication.shared
+        let split = StaffSplit(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        split.reduceMotion = false
+        split.startFrames = {}
+        split.position(0.12)
+        split.setPosition(48, ofDividerAt: 0)
+        split.advanceSnap(at: 0)
+        split.advanceSnap(at: 0.08)
+        let midway = split.displayedFraction
+        #expect(midway > 0 && midway < 0.12)
+        split.setPosition(90, ofDividerAt: 0)
+        #expect(split.displayedFraction == midway)
+        split.advanceSnap(at: 0.09)
+        split.advanceSnap(at: 0.16)
+        #expect(split.displayedFraction > midway)
+        split.setPosition(180 - split.dividerThickness / 2, ofDividerAt: 0)
+        split.advanceSnap(at: 0.6)
+        #expect(split.displayedFraction == 0.3)
+        #expect(!split.animating)
+
+        split.setPosition(550, ofDividerAt: 0)
+        #expect(split.animating)
+        split.position(0.95)  // An inspector change supersedes the drag.
+        split.advanceSnap(at: 1)
+        #expect(!split.animating)
+        #expect(split.displayedFraction == 0.95)
+    }
+
     @Test(arguments: [0.0, 1.0])
     func edgeRemainsDraggableAfterCollapseResizeAndRestore(end: Double) throws {
         _ = NSApplication.shared

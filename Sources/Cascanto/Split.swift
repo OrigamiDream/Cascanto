@@ -3,18 +3,36 @@ import SwiftUI
 
 /// AppKit owns tracking, the cursor and the accessible splitter. The two clear
 /// panes are backed by one Metal drawable so the score and roll present in sync.
-struct Split: NSViewRepresentable {
-    @Binding var fraction: Double
-
-    func makeNSView(context: Context) -> StaffSplit { StaffSplit() }
-    func updateNSView(_ view: StaffSplit, context: Context) {
-        view.write = { fraction = $0 }
-        view.position(fraction)
-    }
-}
-
 final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     var write: ((Double) -> Void)?
+    var startFrames: (() -> Void)?
+    var reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+    // The document stores the destination. Only the display and hit target follow the spring.
+    private struct Snap {
+        static let spring = Spring(duration: 0.28, bounce: 0)
+        let start: Double
+        var began: CFTimeInterval?
+        var current: Double
+
+        init(from start: Double) {
+            self.start = start
+            current = start
+        }
+
+        mutating func advance(toward target: Double, at now: CFTimeInterval) {
+            let firstFrame = began ?? now
+            began = firstFrame
+            current = Self.spring.value(
+                fromValue: start, toValue: target, initialVelocity: 0, time: now - firstFrame)
+        }
+    }
+    private var snap: Snap?
+    var animating: Bool { snap != nil }
+    var displayedFraction: Double { snap?.current ?? fraction }
+    // Engrave for the destination, retaining the starting page as the score closes.
+    var pageFraction: Double { fraction == 0 ? snap?.start ?? 0 : fraction }
+    private var tracking = false
     private let guide = DividerGuide(rootView: DividerFeedback())
     private let edgeHeight: CGFloat = 24
     private var fraction = Settings().divider
@@ -54,8 +72,16 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         if divider.maxY >= bounds.height { return .bottom }
         return nil
     }
+    private func guideEdge(_ divider: NSRect) -> VerticalEdge? {
+        // Keep the capsule inside the view for the last few points of travel.
+        if animating {
+            if divider.midY <= edgeHeight / 2 { return .top }
+            if divider.midY >= bounds.height - edgeHeight / 2 { return .bottom }
+        }
+        return edge(of: divider)
+    }
     private func hitArea(for divider: NSRect) -> NSRect {
-        guard let edge = edge(of: divider) else { return divider.insetBy(dx: 0, dy: -9) }
+        guard let edge = guideEdge(divider) else { return divider.insetBy(dx: 0, dy: -9) }
         // Keep the entire grab area inside the performance, clear of the transport.
         let height = min(edgeHeight, bounds.height)
         return NSRect(x: 0, y: edge == .top ? 0 : bounds.height - height, width: bounds.width, height: height)
@@ -64,14 +90,18 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         if edge(of: rect) == nil { super.drawDivider(in: rect) }
     }
     private var dividerY: CGFloat {
-        max(0, min(bounds.height - dividerThickness, fraction * bounds.height - dividerThickness / 2))
+        max(0, min(bounds.height - dividerThickness, displayedFraction * bounds.height - dividerThickness / 2))
     }
     func position(_ newValue: Double) {
+        if newValue != fraction || reduceMotion { finishSnap() }
         fraction = newValue
+        applyPosition()
+    }
+    private func applyPosition() {
         guard bounds.height > 1, arrangedSubviews.count == 2 else { return }
         let y = dividerY
         // Ignore rounding during live resizing, but always reach the exact edge.
-        let tolerance: CGFloat = newValue == 0 || newValue == 1 ? 0 : 0.6
+        let tolerance: CGFloat = displayedFraction == 0 || displayedFraction == 1 ? 0 : 0.6
         if abs(arrangedSubviews[0].frame.height - y) > tolerance {
             adjusting = true
             setPosition(y, ofDividerAt: 0)
@@ -94,12 +124,37 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         _ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat,
         ofSubviewAt dividerIndex: Int
     ) -> CGFloat {
-        // Snap the last few points of a drag, even when grabbed off center.
-        guard !adjusting else { return proposedPosition }
-        let end = bounds.height - dividerThickness
-        if proposedPosition <= edgeHeight / 2 { return 0 }
-        if proposedPosition >= end - edgeHeight / 2 { return end }
+        guard !adjusting, bounds.height > 1 else { return proposedPosition }
+        // Measure the drag at the divider's center, just like the saved fraction.
+        let center = proposedPosition + dividerThickness / 2
+        let value = center / bounds.height
+        let target = value < 0.1 ? 0 : value > 0.9 ? 1 : value
+        let atEdge = target == 0 || target == 1
+        let fromEdge = fraction == 0 || fraction == 1
+        if let startFrames, !reduceMotion, atEdge || fromEdge || animating {
+            if target != fraction {
+                // Retarget from the visible position on reversal. While pulling away,
+                // keep following the pointer without restarting the spring each event.
+                if atEdge || fromEdge { snap = Snap(from: displayedFraction) }
+                fraction = target
+                write?(target)
+                startFrames()
+            }
+            return dividerRect.minY
+        }
+        if atEdge { return target == 0 ? 0 : bounds.height - dividerThickness }
         return proposedPosition
+    }
+    func advanceSnap(at now: CFTimeInterval) {
+        guard animating else { return }
+        snap?.advance(toward: fraction, at: now)
+        if abs(displayedFraction - fraction) * bounds.height < 0.5 || reduceMotion { finishSnap() }
+        applyPosition()
+    }
+    private func finishSnap() {
+        guard animating else { return }
+        snap = nil
+        guide.rootView.dragging = tracking
     }
     func splitView(
         _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
@@ -112,14 +167,14 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     }
     private func updateGuide() {
         let divider = dividerRect
-        let edge = edge(of: divider)
+        let edge = guideEdge(divider)
         if guide.rootView.edge != edge { guide.rootView.edge = edge }
         guide.frame = hitArea(for: divider)
     }
     func splitViewDidResizeSubviews(_ notification: Notification) {
         guard arrangedSubviews.count == 2 else { return }
         updateGuide()
-        guard !adjusting, bounds.height > 1 else { return }
+        guard !adjusting, !animating, bounds.height > 1 else { return }
         let divider = dividerRect
         let value: Double
         switch edge(of: divider) {
@@ -137,9 +192,11 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         if event.clickCount == 2 {
             write?(Settings().divider)
         } else {
+            tracking = true
             guide.rootView.dragging = true
             super.mouseDown(with: event)
-            guide.rootView.dragging = false
+            tracking = false
+            guide.rootView.dragging = animating
         }
     }
 }
@@ -170,6 +227,7 @@ private struct DividerFeedback: View {
                 .shadow(color: .black.opacity(0.2), radius: edge == nil ? 0 : 2)
             if edge == nil { line }
         }
+        .animation(fade, value: edge)
         .animation(fade, value: dragging)
         .offset(y: visible || edge == nil ? 0 : edge == .top ? -20 : 20)
         .opacity(visible ? 1 : 0)

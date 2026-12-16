@@ -15,14 +15,17 @@ struct Display: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: Screen, context: Context) {
+        view.split.reduceMotion = context.environment.accessibilityReduceMotion
         view.update(song: song, clock: clock, position: position, settings: settings)
     }
     static func dismantleNSView(_ view: Screen, coordinator: ()) { view.shutdown() }
 }
 
-/// MTKView is the single display link for both regions. SwiftUI observes the
+/// Both regions share one display clock. SwiftUI observes the
 /// transport at a lower cadence and never builds views for individual notes.
 @MainActor final class Screen: MTKView, MTKViewDelegate {
+    let split = StaffSplit()
+    private var snapLink: CADisplayLink?
     private weak var player: Player?
     private var stageGPU: MetalStage?
     private var song: Song?
@@ -38,6 +41,11 @@ struct Display: NSViewRepresentable {
 
     func configure(_ player: Player) {
         self.player = player
+        split.frame = bounds
+        split.autoresizingMask = [.width, .height]
+        split.write = { [weak player] in player?.settings.divider = $0 }
+        split.startFrames = { [weak self] in self?.startSnap() }
+        addSubview(split)
         colorPixelFormat = .bgra8Unorm
         isPaused = true
         enableSetNeedsDisplay = false
@@ -62,7 +70,27 @@ struct Display: NSViewRepresentable {
         preferredFramesPerSecond = hz > 0 ? hz : 60
         if isPaused { draw() }
     }
+    // MTKView's usual refresh loop can stop during NSSplitView's mouse tracking.
+    // Temporarily drive both views with one display link in the common run loop modes.
+    private func startSnap() {
+        guard snapLink == nil else { return }
+        isPaused = true
+        let link = displayLink(target: self, selector: #selector(snapFrame))
+        snapLink = link
+        link.add(to: .main, forMode: .common)
+    }
+    @objc private func snapFrame(_ link: CADisplayLink) {
+        split.advanceSnap(at: link.targetTimestamp)
+        if !split.animating {
+            link.invalidate()
+            snapLink = nil
+            isPaused = clock == nil
+        }
+        draw()
+    }
     func shutdown() {
+        snapLink?.invalidate()
+        snapLink = nil
         isPaused = true
         delegate = nil
         clearPages()
@@ -79,6 +107,8 @@ struct Display: NSViewRepresentable {
         self.clock = clock
         self.position = position
         self.settings = settings
+        split.position(settings.divider)
+        guard snapLink == nil else { return }
         if clock != nil { isPaused = false }
         if isPaused { draw() }
     }
@@ -134,8 +164,11 @@ struct Display: NSViewRepresentable {
         guard let song, let stageGPU, drawableSize.width >= 32, drawableSize.height >= 32, window != nil else { return }
         let now = CACurrentMediaTime()
         let time = min(song.duration, clock?.seconds(at: now) ?? position)
-        let stage = Stage(width: Int(drawableSize.width), height: Int(drawableSize.height), divider: settings.divider)
-        let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
+        let stage = Stage(
+            width: Int(drawableSize.width), height: Int(drawableSize.height), divider: split.displayedFraction)
+        // Frame scales the page to each intermediate height without re-engraving it.
+        let layout = Stage(width: stage.width, height: stage.height, divider: split.pageFraction)
+        let key = layout.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
         let image = page(key, song)
         guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else { return }
         pass.colorAttachments[0].loadAction = .dontCare
@@ -149,7 +182,7 @@ struct Display: NSViewRepresentable {
             stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable,
             sample: PlaybackSample(now: now, clock: clock))
         // Submit the first clear frame before putting the display link to sleep.
-        if command != nil && clock == nil { isPaused = !stageGPU.animating }
+        if command != nil && clock == nil && snapLink == nil { isPaused = !stageGPU.animating }
     }
 }
 
