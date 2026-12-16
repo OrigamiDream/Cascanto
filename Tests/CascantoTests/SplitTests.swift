@@ -15,9 +15,24 @@ import Testing
 
         for percent in [9, 10, 91, 90] {
             let center = height * Double(percent) / 100
-            split.setPosition(center - split.dividerThickness / 2, ofDividerAt: 0)
+            let proposed = CGFloat(center) - split.dividerThickness / 2
+            let constrained = split.splitView(split, constrainSplitPosition: proposed, ofSubviewAt: 0)
+            split.setPosition(proposed, ofDividerAt: 0)
+            switch percent {
+            case 9:
+                #expect(constrained == 0 && writes.last == 0)
+            case 91:
+                #expect(constrained == split.bounds.height - split.dividerThickness && writes.last == 1)
+            default:
+                // At exactly 10% and 90% the proposal is unchanged. AppKit can
+                // round the pane frame by half a point on a 1x display.
+                #expect(constrained == proposed)
+                let actual = Double(split.arrangedSubviews[0].frame.maxY + split.dividerThickness / 2)
+                #expect(abs(actual - center) <= 0.5)
+                #expect(writes.last == actual / height)
+            }
         }
-        #expect(writes == [0, 0.1, 1, 0.9])
+        #expect(writes.count == 4)
 
         // Saved layouts and the inspector can still set a narrow pane.
         split.position(0.05)

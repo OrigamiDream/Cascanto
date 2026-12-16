@@ -9,8 +9,10 @@ import Testing
     var starts = [Playhead]()
     var revisions = [UUID]()
     var stops = 0
+    var deviceTime: (@MainActor @Sendable (Double) -> Double)?
     func play(_ song: Song, at position: Double, settings: Settings) throws -> Playhead {
-        let clock = Playhead(position: position, hostTime: CACurrentMediaTime() + 1, rate: settings.rate)
+        let clock = Playhead(
+            position: position, hostTime: CACurrentMediaTime() + 1, rate: settings.rate, deviceTime: deviceTime)
         starts.append(clock)
         revisions.append(song.revision)
         return clock
@@ -127,8 +129,11 @@ import Testing
         player.cleanup()
     }
 
-    @Test func playingEditReplacesScheduledAudioAndKeepsThePlayhead() async throws {
+    @Test(arguments: [0.0, 0.25])
+    func playingEditReplacesScheduledAudioAndKeepsThePlayhead(elapsed: Double) async throws {
         let output = TestOutput()
+        // Control the audio clock independently of how long the main actor takes to resume.
+        output.deviceTime = { _ in elapsed }
         let player = Player(output: output)
         defer { player.cleanup() }
         let file = Example.daybreak.file
@@ -142,7 +147,8 @@ import Testing
         await player.preparing?.value
         let edited = try #require(player.song)
         #expect(edited.revision != song.revision && output.revisions == [song.revision, edited.revision])
-        #expect(output.stops == 1 && player.playing && output.starts.last?.position == 3)
+        #expect(output.stops == 1 && player.playing)
+        #expect(output.starts.map(\.position) == [3, 3 + elapsed])
     }
 
     @Test func newerImportWinsAndRemovalStopsPlayback() async throws {
