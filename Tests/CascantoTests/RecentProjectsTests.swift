@@ -14,148 +14,245 @@ final class TestDocuments: NSDocumentController {
 }
 
 struct RecentProjectsTests {
-    @Test @MainActor func updateRestoresProjectsInOrderAndFollowsFinderMoves() throws {
+    @MainActor private final class Fixture {
         let suite = "CascantoTests.\(UUID().uuidString)"
-        let store = UserDefaults(suiteName: suite)!
-        defer { store.removePersistentDomain(forName: suite) }
-        let folder = URL.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
-        let manager = FileManager.default
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: folder) }
-        let current = folder.appending(component: "Second.cascanto")
-        let legacy = folder.appending(component: "First.miditrail")
-        let moved = folder.appending(component: "First Take.miditrail")
-        let deleted = folder.appending(component: "Deleted.cascanto")
-        let song = folder.appending(component: "Import.mid")
-        for url in [current, legacy, deleted, song] { try Data().write(to: url) }
+        let directory: URL
+        let preferences: UserDefaults
+        var file: URL { directory.appending(component: "Library.plist") }
 
-        let documents = TestDocuments()
-        documents.urls = [current, deleted, song, legacy, current]
-        documents.restoreRecentProjects(from: store, build: "1")
-        #expect(documents.urls == [current, deleted, song, legacy, current])
-        try manager.moveItem(at: legacy, to: moved)
-        try manager.removeItem(at: deleted)
+        init() throws {
+            directory = URL.temporaryDirectory.appending(component: suite, directoryHint: .isDirectory)
+            preferences = UserDefaults(suiteName: suite)!
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
 
-        documents.urls = []
-        documents.restoreRecentProjects(from: UserDefaults(suiteName: suite)!, build: "2")
-        let expected = [current, moved].map(\.standardizedFileURL)
-        #expect(documents.recentDocumentURLs.map(\.standardizedFileURL) == expected)
-        documents.restoreRecentProjects(from: store, build: "2")
-        #expect(documents.recentDocumentURLs.map(\.standardizedFileURL) == expected)
+        func cleanup() {
+            preferences.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
 
-        // Clearing the list outside the app should also clear the backup on relaunch.
-        documents.urls = []
-        documents.restoreRecentProjects(from: store, build: "2")
-        #expect(documents.recentDocumentURLs.isEmpty)
-        documents.restoreRecentProjects(from: store, build: "3")
-        #expect(documents.recentDocumentURLs.isEmpty)
+        func write(_ name: String, data: Data = Data()) throws -> URL {
+            let url = directory.appending(component: name)
+            try data.write(to: url)
+            return url
+        }
+
+        func load(_ urls: [URL] = []) -> RecentLibrary {
+            RecentLibrary(file: file, importing: urls, preferences: preferences)
+        }
     }
 
-    @Test @MainActor func updateRespectsTheRecentLimitAndExplicitRemoval() throws {
-        let suite = "CascantoTests.\(UUID().uuidString)"
-        let store = UserDefaults(suiteName: suite)!
-        defer { store.removePersistentDomain(forName: suite) }
-        let first = URL.temporaryDirectory.appending(component: suite + ".cascanto")
-        let second = first.deletingPathExtension().appendingPathExtension("miditrail")
-        try Data().write(to: first)
-        defer { try? FileManager.default.removeItem(at: first) }
-        try Data().write(to: second)
-        defer { try? FileManager.default.removeItem(at: second) }
+    @Test @MainActor func migrationMergesBookmarksOnceAndFollowsFinderMoves() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let current = try fixture.write("Second.cascanto")
+        let legacy = try fixture.write("First.miditrail")
+        let moved = fixture.directory.appending(component: "First Take.miditrail")
+        let deleted = try fixture.write("Deleted.cascanto")
+        let song = try fixture.write("Import.mid")
+        let bookmarks = try [legacy, current, deleted, song].map { try $0.bookmarkData() }
+        fixture.preferences.set(bookmarks + [Data()], forKey: "recentProjectBookmarks")
+        fixture.preferences.set(CascantoApp.version, forKey: "recentProjectsBuild")
 
+        let library = fixture.load([current, song, current])
+        #expect(library.projects.map(\.id) == [current, legacy, deleted].map(\.standardizedFileURL))
+        let folder = try library.createFolder(named: "Piano", containing: [legacy.standardizedFileURL])
+        try FileManager.default.moveItem(at: legacy, to: moved)
+        try FileManager.default.removeItem(at: deleted)
+        let restored = fixture.load([])
+        #expect(restored.projects.map(\.id) == [current, moved].map(\.standardizedFileURL))
+        #expect(restored.projects.last?.folderID == folder.id)
+        restored.remove(try #require(restored.projects.first))
+        #expect(fixture.load([current]).projects.map(\.id) == [moved.standardizedFileURL])
+        restored.clear()
+        let cleared = fixture.load([current, moved])
+        #expect(cleared.projects.isEmpty && cleared.folders.isEmpty)
+    }
+
+    @Test @MainActor func historySurvivesDisabledAndTruncatedSystemLists() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let documents = TestDocuments()
-        documents.urls = [second, first]
-        documents.restoreRecentProjects(from: store, build: "1")
-        documents.urls = []
+        documents.limit = 0
+        let urls = try (1...60).map { try fixture.write("Song \($0).cascanto") }
+        let library = fixture.load(documents.recentDocumentURLs)
+        for url in urls { library.note(url) }
+        let expected = urls.reversed().map(\.standardizedFileURL)
+        #expect(library.projects.map(\.id) == expected)
+        #expect(fixture.load([]).projects.map(\.id) == expected)
         documents.limit = 1
-        defer { documents.limit = 10 }
-        documents.restoreRecentProjects(from: store, build: "2")
-        #expect(documents.recentDocumentURLs.map(\.standardizedFileURL) == [second.standardizedFileURL])
-        documents.removeRecentProject(try #require(RecentProject.available(in: documents.recentDocumentURLs).first))
-        documents.saveRecentProjects(to: store)
-        documents.restoreRecentProjects(from: store, build: "3")
-        #expect(documents.recentDocumentURLs.isEmpty)
+        documents.urls = [urls[0]]
+        let restored = fixture.load(documents.recentDocumentURLs)
+        #expect(restored.projects.map(\.id) == expected)
+        restored.note(urls[0])
+        restored.note(urls[0])
+        #expect(restored.projects.map(\.id) == [urls[0].standardizedFileURL] + expected.dropLast())
     }
 
-    @Test func onlyAvailableProjectsAppearInRecentOrder() throws {
-        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        let manager = FileManager.default
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: folder) }
-
-        let current = folder.appending(component: "Second Take.CASCANTO")
-        let legacy = folder.appending(component: "First.Take.miditrail")
-        let midi = folder.appending(component: "Import.mid")
-        let missing = folder.appending(component: "Missing.cascanto")
-        let directory = folder.appending(component: "Folder.cascanto", directoryHint: .isDirectory)
-        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
-        try Example.daybreak.file.data.write(to: midi)
-        try Project().encoded().write(to: current)
-        try Project().encoded().write(to: legacy)
-
-        #expect(RecentProject.available(in: []).isEmpty)
-        #expect(RecentProject.available(in: [missing, midi, directory]).isEmpty)
-        let projects = RecentProject.available(in: [current, missing, midi, legacy, directory, current])
-        #expect(projects.map(\.url) == [current, legacy])
-        #expect(projects.map(\.name) == ["Second Take", "First.Take"])
+    @Test @MainActor func foldersPreserveRecencyAcrossMovesRenamesAndRelaunch() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let urls = try (1...6).map { try fixture.write("Song \($0).cascanto") }
+        let ids = urls.map(\.standardizedFileURL)
+        let library = fixture.load(urls)
+        let piano = try library.createFolder(named: "  Piano  ", containing: Set(ids.prefix(5)))
+        let ensemble = try library.createFolder(named: "Duets")
+        #expect(piano.name == "Piano")
+        #expect(throws: CocoaError.self) { try library.createFolder(named: " piano") }
+        #expect(throws: CocoaError.self) { try library.renameFolder(piano, to: " ") }
+        #expect(throws: CocoaError.self) { try library.renameFolder(piano, to: "DUETS") }
+        try library.renameFolder(piano, to: "Solo")
+        library.move([ids[2], ids[5]], to: ensemble.id)
+        library.move([ids[1]], to: nil)
+        library.note(urls[4])
+        let restored = fixture.load()
+        #expect(restored.folders.map(\.name) == ["Solo", "Duets"])
+        #expect(restored.projects.filter { $0.folderID == piano.id }.map(\.id) == [ids[4], ids[0], ids[3]])
+        #expect(restored.projects.filter { $0.folderID == ensemble.id }.map(\.id) == [ids[2], ids[5]])
+        #expect(restored.projects.filter { $0.folderID == nil }.map(\.id) == [ids[1]])
+        restored.ungroup(piano)
+        restored.move([ids[1]], to: piano.id)
+        let ungrouped = fixture.load()
+        #expect(ungrouped.folders.map(\.id) == [ensemble.id])
+        #expect(ungrouped.projects.filter { $0.folderID == nil }.map(\.id) == [ids[4], ids[0], ids[1], ids[3]])
+        #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
-    @Test @MainActor func renameKeepsContentsExtensionAndRecentOrder() throws {
-        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let original = folder.appending(component: "First.Take.miditrail.MIDITRAIL")
+    @Test @MainActor func openingAfterFinderMoveDoesNotLoseFolderOrDuplicateProject() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let original = try fixture.write("Before.cascanto")
+        let other = try fixture.write("Other.cascanto")
+        let library = fixture.load([other, original])
+        let folder = try library.createFolder(named: "Practice", containing: [original.standardizedFileURL])
+        let moved = fixture.directory.appending(component: "After.cascanto")
+        try FileManager.default.moveItem(at: original, to: moved)
+        library.note(moved)
+        #expect(library.projects.map(\.id) == [moved, other].map(\.standardizedFileURL))
+        #expect(fixture.load().projects.first?.folderID == folder.id)
+    }
+
+    @Test @MainActor func unavailableProjectsReturnToTheirFoldersWhenReconnected() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let url = try fixture.write("Offline.cascanto")
+        let library = fixture.load([url])
+        let group = try library.createFolder(named: "Scores", containing: [url.standardizedFileURL])
+        try FileManager.default.removeItem(at: url)
+        let offline = fixture.load()
+        #expect(offline.projects.isEmpty)
+        #expect(offline.folders.map(\.id) == [group.id])
+        _ = try offline.createFolder(named: "Empty")
+        try Data().write(to: url)
+        let restored = fixture.load()
+        #expect(restored.projects.first?.folderID == group.id)
+        #expect(restored.folders.map(\.name) == ["Scores", "Empty"])
+    }
+
+    @Test @MainActor func localDragExcludesTheSelectionAndClippedCards() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let files = try ["One", "Two", "Three"].map { try fixture.write($0 + ".cascanto") }
+        let library = fixture.load(files)
+        let first = try #require(library.projects.first)
+        let ids = Set(library.projects.prefix(2).map(\.id))
+        let folder = UUID()
+        let drag = ProjectDrag()
+        drag.viewport = CGRect(x: 0, y: 60, width: 400, height: 300)
+        drag.frames = [
+            .root: CGRect(x: 10, y: 5, width: 40, height: 40),
+            .newFolder: CGRect(x: 350, y: 5, width: 40, height: 40),
+            .folder(folder): CGRect(x: 0, y: 0, width: 400, height: 120),
+            .project(first.id): CGRect(x: 0, y: 130, width: 400, height: 60),
+            .project(library.projects[1].id): CGRect(x: 0, y: 200, width: 400, height: 60),
+            .project(library.projects[2].id): CGRect(x: 0, y: 270, width: 400, height: 150),
+        ]
+        func point(_ x: CGFloat, _ y: CGFloat) -> ProjectDrag.Target? {
+            drag.update(CGPoint(x: x, y: y), project: first, ids: ids)
+            return drag.target
+        }
+        #expect(point(200, 145) == nil)
+        #expect(point(200, 225) == nil)
+        #expect(point(200, 300) == .project(library.projects[2].id))
+        #expect(point(200, 350) == .project(library.projects[2].id))
+        #expect(drag.scrollStep > 0)
+        #expect(point(200, 380) == nil)
+        #expect(point(200, 70) == .folder(folder))
+        #expect(drag.scrollStep < 0)
+        #expect(point(20, 20) == .root)
+        #expect(point(360, 20) == .newFolder)
+        #expect(point(200, 20) == nil)
+        #expect(point(-1, 90) == nil)
+        #expect(drag.ids == ids && drag.project?.id == first.id)
+        drag.reset()
+        #expect(drag.ids.isEmpty && drag.project == nil && drag.target == nil && drag.scrollStep == 0)
+        #expect(library.projects.map(\.id) == files.map(\.standardizedFileURL))
+    }
+
+    @Test @MainActor func onlyAvailableProjectsAppearInRecentOrder() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let current = try fixture.write("Second Take.CASCANTO", data: Project().encoded())
+        let legacy = try fixture.write("First.Take.miditrail", data: Project().encoded())
+        let midi = try fixture.write("Import.mid", data: Example.daybreak.file.data)
+        let missing = fixture.directory.appending(component: "Missing.cascanto")
+        let directory = fixture.directory.appending(component: "Folder.cascanto", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+
+        let library = fixture.load([current, missing, midi, legacy, directory, current])
+        library.note(midi)
+        library.note(directory)
+        library.note(missing)
+        #expect(library.projects.map(\.url) == [current, legacy])
+        #expect(library.projects.map(\.name) == ["Second Take", "First.Take"])
+    }
+
+    @Test @MainActor func renameKeepsContentsExtensionFolderAndRecentOrder() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let saved = try Project(files: [Example.daybreak.file]).encoded()
-        try saved.write(to: original)
-        let before = folder.appending(component: "Before.cascanto")
-        let after = folder.appending(component: "After.mid")
-        let documents = TestDocuments()
-        documents.urls = [before, original, after]
-        let project = try #require(RecentProject.available(in: documents.recentDocumentURLs).first)
-
-        #expect(try documents.renameRecentProject(project, to: project.name) == original)
-        let renamed = try documents.renameRecentProject(project, to: "  Take.2.miditrail  ")
-        #expect(renamed == folder.appending(component: "Take.2.MIDITRAIL"))
+        let original = try fixture.write("First.Take.miditrail.MIDITRAIL", data: saved)
+        let before = try fixture.write("Before.cascanto")
+        let after = try fixture.write("After.cascanto")
+        let library = fixture.load([before, original, after])
+        let project = try #require(library.projects.dropFirst().first)
+        let folder = try library.createFolder(named: "Takes", containing: [project.id])
+        #expect(try library.rename(project, to: project.name) == original)
+        let renamed = try library.rename(project, to: "  Take.2.miditrail  ")
+        #expect(renamed == fixture.directory.appending(component: "Take.2.MIDITRAIL"))
         #expect(try Data(contentsOf: renamed) == saved)
         #expect(!FileManager.default.fileExists(atPath: original.path))
-        #expect(documents.recentDocumentURLs == [before, renamed, after])
-        #expect(RecentProject.available(in: documents.recentDocumentURLs).map(\.name) == ["Take.2"])
+        let restored = fixture.load()
+        #expect(restored.projects.map(\.url) == [before, renamed, after])
+        #expect(restored.projects[1].folderID == folder.id)
     }
 
     @Test @MainActor func failedRenamePreservesBothFilesAndRecents() throws {
-        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let original = folder.appending(component: "First.cascanto")
-        let taken = folder.appending(component: "Second.cascanto")
-        try Data("first".utf8).write(to: original)
-        try Data("second".utf8).write(to: taken)
-        let documents = TestDocuments()
-        documents.urls = [original, taken]
-        let project = try #require(RecentProject.available(in: documents.recentDocumentURLs).first)
-
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let original = try fixture.write("First.cascanto", data: Data("first".utf8))
+        let taken = try fixture.write("Second.cascanto", data: Data("second".utf8))
+        let library = fixture.load([original, taken])
+        let project = try #require(library.projects.first)
         for name in [" ", ".cascanto", "..", "../Escape", "Nested/Name", "Bad:Name", "Second"] {
-            #expect(throws: CocoaError.self) { try documents.renameRecentProject(project, to: name) }
+            #expect(throws: CocoaError.self) { try library.rename(project, to: name) }
         }
         #expect(try Data(contentsOf: original) == Data("first".utf8))
         #expect(try Data(contentsOf: taken) == Data("second".utf8))
-        #expect(documents.recentDocumentURLs == [original, taken])
+        #expect(library.projects.map(\.url) == [original, taken])
     }
 
     @Test @MainActor func removalOnlyForgetsTheSelectedProject() throws {
-        let url = URL.temporaryDirectory.appending(component: UUID().uuidString + ".cascanto")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
         let saved = try Project().encoded()
-        try saved.write(to: url)
-        let before = URL.temporaryDirectory.appending(component: "Before.cascanto")
-        let after = URL.temporaryDirectory.appending(component: "After.miditrail")
-        let documents = TestDocuments()
-        documents.urls = [before, url, after, url]
-        let project = try #require(RecentProject.available(in: [url]).first)
-        documents.removeRecentProject(project)
-        #expect(documents.recentDocumentURLs == [before, after])
-        documents.urls = [url]
-        documents.removeRecentProject(project)
-        #expect(documents.recentDocumentURLs.isEmpty)
+        let url = try fixture.write("First.cascanto", data: saved)
+        let before = try fixture.write("Before.cascanto")
+        let after = try fixture.write("After.miditrail")
+        let library = fixture.load([before, url, after, url])
+        let project = try #require(library.projects.dropFirst().first)
+        library.remove(project)
+        #expect(fixture.load().projects.map(\.url) == [before, after])
         #expect(try Data(contentsOf: url) == saved)
     }
 

@@ -50,6 +50,8 @@
 		7F986AFA7108CC30F38CD9C1 /* Build Player.swift */ = { isa = PBXBuildFile; fileRef = D9971AA8CEDEB53072ACC646 /* Player.swift */; };
 		A1E6BD5BBCE12AAC56238DF8 /* Build Project.swift */ = { isa = PBXBuildFile; fileRef = C4D26EEB1999F8C68124B3A2 /* Project.swift */; };
 		F50CF5E888984EC0A777F090 /* Build ProjectFolder.swift */ = { isa = PBXBuildFile; fileRef = 10A44EB28BC04D7F835DB34C /* ProjectFolder.swift */; };
+		85200D9CB2B44EBAA26FE0AD /* Build RecentLibrary.swift */ = { isa = PBXBuildFile; fileRef = DB8183145725400FB0A202A7 /* RecentLibrary.swift */; };
+		1E09574D90914709ACF91F9D /* Build RecentArtwork.swift */ = { isa = PBXBuildFile; fileRef = F71ACD76CE774266AA0DC632 /* RecentArtwork.swift */; };
 		F53AA240E20B2E1FF028BD9D /* Build RecentProjects.swift */ = { isa = PBXBuildFile; fileRef = C4178B1532934497E55E01DC /* RecentProjects.swift */; };
 		8D2582F71D7D7B69946AAE40 /* Build Split.swift */ = { isa = PBXBuildFile; fileRef = CC09F57B5F14DD09C786F5E9 /* Split.swift */; };
 		1823630521FACC4F4C194346 /* Build Studio.swift */ = { isa = PBXBuildFile; fileRef = A4DA2F77F377620BB0BC5E4C /* Studio.swift */; };
@@ -78,6 +80,8 @@
 		D9971AA8CEDEB53072ACC646 /* Player.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Player.swift"; sourceTree = "<group>"; };
 		C4D26EEB1999F8C68124B3A2 /* Project.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Project.swift"; sourceTree = "<group>"; };
 		10A44EB28BC04D7F835DB34C /* ProjectFolder.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProjectFolder.swift"; sourceTree = "<group>"; };
+		DB8183145725400FB0A202A7 /* RecentLibrary.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecentLibrary.swift"; sourceTree = "<group>"; };
+		F71ACD76CE774266AA0DC632 /* RecentArtwork.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecentArtwork.swift"; sourceTree = "<group>"; };
 		C4178B1532934497E55E01DC /* RecentProjects.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecentProjects.swift"; sourceTree = "<group>"; };
 		CC09F57B5F14DD09C786F5E9 /* Split.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Split.swift"; sourceTree = "<group>"; };
 		A4DA2F77F377620BB0BC5E4C /* Studio.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Studio.swift"; sourceTree = "<group>"; };
@@ -125,6 +129,8 @@
 				CC3013DC24114C5A85D430ED /* SoundFont3.swift */,
 				C4D26EEB1999F8C68124B3A2 /* Project.swift */,
 				10A44EB28BC04D7F835DB34C /* ProjectFolder.swift */,
+				DB8183145725400FB0A202A7 /* RecentLibrary.swift */,
+				F71ACD76CE774266AA0DC632 /* RecentArtwork.swift */,
 				C4178B1532934497E55E01DC /* RecentProjects.swift */,
 				CC09F57B5F14DD09C786F5E9 /* Split.swift */,
 				A4DA2F77F377620BB0BC5E4C /* Studio.swift */,
@@ -167,6 +173,8 @@
 				9CB6FBF4553D434F8E9EB9A0 /* Build SoundFont3.swift */,
 				A1E6BD5BBCE12AAC56238DF8 /* Build Project.swift */,
 				F50CF5E888984EC0A777F090 /* Build ProjectFolder.swift */,
+				85200D9CB2B44EBAA26FE0AD /* Build RecentLibrary.swift */,
+				1E09574D90914709ACF91F9D /* Build RecentArtwork.swift */,
 				F53AA240E20B2E1FF028BD9D /* Build RecentProjects.swift */,
 				8D2582F71D7D7B69946AAE40 /* Build Split.swift */,
 				1823630521FACC4F4C194346 /* Build Studio.swift */,

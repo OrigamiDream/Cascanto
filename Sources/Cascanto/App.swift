@@ -20,7 +20,7 @@ enum CascantoApp {
         let app = NSApplication.shared
         let documents = Documents()
         // Restore before Finder can open a project and change the recent list.
-        documents.restoreRecentProjects()
+        _ = documents.recents
         let delegate = AppDelegate(documents)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -90,14 +90,44 @@ final class CascantoDocument: NSDocument {
 final class Documents: NSDocumentController, NSWindowDelegate {
     private var browser: NSWindow?
 
+    lazy var recents = RecentLibrary(importing: recentDocumentURLs)
+
     override func noteNewRecentDocumentURL(_ url: URL) {
         super.noteNewRecentDocumentURL(url)
-        saveRecentProjects()
+        recents.note(url)
+    }
+
+    override func noteNewRecentDocument(_ document: NSDocument) {
+        super.noteNewRecentDocument(document)
+        if !document.isDraft, let url = document.fileURL { recents.note(url) }
     }
 
     override func clearRecentDocuments(_ sender: Any?) {
         super.clearRecentDocuments(sender)
-        saveRecentProjects()
+        recents.clear()
+    }
+
+    func renameRecentProject(_ project: RecentProject, to name: String) throws {
+        // Capture the system list before its bookmarks follow the move.
+        let urls = recentDocumentURLs
+        let destination = try recents.rename(project, to: name)
+        if destination != project.url {
+            updateSystemRecents(urls.map { $0.standardizedFileURL == project.id ? destination : $0 })
+        }
+    }
+
+    func removeRecentProject(_ project: RecentProject) {
+        recents.remove(project)
+        updateSystemRecents(recentDocumentURLs.filter { $0.standardizedFileURL != project.id })
+    }
+
+    private func updateSystemRecents(_ urls: [URL]) {
+        guard urls != recentDocumentURLs else { return }
+        // AppKit only exposes Clear All. Rebuild its list without replaying
+        // those operations into the independent library.
+        super.clearRecentDocuments(nil)
+        _ = recentDocumentURLs
+        for url in urls.reversed() { super.noteNewRecentDocumentURL(url) }
     }
 
     override var defaultType: String? { CascantoDocument.typeName }
@@ -107,13 +137,13 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         return try super.typeForContents(of: url)
     }
 
-    func showStartWindow() {
+    func showStartWindow(openUntitledIfEmpty: Bool = true) {
+        recents.refresh()
         if let browser {
             browser.makeKeyAndOrderFront(nil)
             return
         }
-        let projects = RecentProject.available(in: recentDocumentURLs)
-        guard !projects.isEmpty else {
+        if openUntitledIfEmpty && recents.projects.isEmpty && recents.folders.isEmpty {
             if Preferences.shared.showExample {
                 create([Example.daybreak.file], isExample: true)
             } else {
@@ -121,7 +151,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
             }
             return
         }
-        let view = RecentProjects(projects: projects, documents: self)
+        let view = RecentProjects(documents: self)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: view.initialSize),
             styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -167,7 +197,10 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         } else {
             super.openDocument(withContentsOf: url, display: displayDocument) {
                 [weak self] document, alreadyOpen, error in
-                if displayDocument, document != nil { self?.browser?.close() }
+                if displayDocument, document != nil {
+                    self?.recents.note(url)
+                    self?.browser?.close()
+                }
                 completionHandler(document, alreadyOpen, error)
             }
         }
@@ -218,12 +251,15 @@ final class Documents: NSDocumentController, NSWindowDelegate {
     @objc private func sample(_ item: NSMenuItem) {
         if let example = item.representedObject as? Example { documents.create([example.file], isExample: true) }
     }
+    @objc private func showRecents() { documents.showStartWindow(openUntitledIfEmpty: false) }
     @objc private func recent(_ item: NSMenuItem) {
         if let url = item.representedObject as? URL { documents.open(url) }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        for url in documents.recentDocumentURLs {
+        documents.recents.refresh()
+        for project in documents.recents.projects {
+            let url = project.url
             let item = menu.addItem(withTitle: url.lastPathComponent, action: #selector(recent), keyEquivalent: "")
             item.target = self
             item.representedObject = url
@@ -294,6 +330,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         file.addItem(withTitle: "Open Song or Project…", action: #selector(Documents.choose), keyEquivalent: "o")
             .target = documents
         group("Open Recent", in: file).delegate = self
+        file.addItem(withTitle: "Show Recent Projects", action: #selector(showRecents), keyEquivalent: "").target = self
         let samples = group("Examples", in: file)
         for example in Example.allCases {
             let item = samples.addItem(withTitle: example.rawValue, action: #selector(sample), keyEquivalent: "")
