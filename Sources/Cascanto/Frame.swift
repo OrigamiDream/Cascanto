@@ -15,7 +15,7 @@ struct PianoLayout {
     }
     let pitches: ClosedRange<Int>, width: Float
     private let keys: [Key]
-    init(range: KeyRange, extent: ClosedRange<Int>, width screen: Float) {
+    static func pitchRange(_ range: KeyRange, extent: ClosedRange<Int>) -> ClosedRange<Int> {
         var low = 21
         var high = 108
         switch range {
@@ -38,7 +38,10 @@ struct PianoLayout {
             low = 0
             high = 127
         }
-        pitches = low...high
+        return low...high
+    }
+    init(range: KeyRange, extent: ClosedRange<Int>, width screen: Float) {
+        pitches = Self.pitchRange(range, extent: extent)
         let count = pitches.filter { !Self.black($0) }.count
         let step = screen / Float(count)
         width = step

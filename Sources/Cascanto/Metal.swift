@@ -146,6 +146,90 @@ final class MetalStage {
 actor ProjectPreviewRenderer {
     private lazy var renderer = MTLCreateSystemDefaultDevice().flatMap { try? MetalStage(device: $0) }
 
+    // Slide over the sorted attacks without rescanning dense passages or
+    // allocating a timeline for songs with long rests.
+    private struct Activity {
+        private let notes: [Note]
+        let pitches: ClosedRange<Int>
+        private var first = 0, limit = 0
+        private var lastStart = 0.0
+        private var energy = [Int](repeating: 0, count: 128)
+        private var total = 0, count = 0
+
+        init(song: Song, settings: Settings) {
+            notes = song.notes
+            pitches = settings.divider < 1 ? PianoLayout.pitchRange(settings.keys, extent: song.extent) : 0...127
+        }
+
+        private mutating func update(_ note: Note, by sign: Int) {
+            // Up to 255 points per note for attack, velocity and length.
+            // Cap each key so repeated notes don't drown out a wider phrase.
+            let length = Int((min(0.25, note.end - note.start) * 256).rounded())
+            let old = energy[note.pitch]
+            let new = old + sign * (64 + Int(note.velocity) + length)
+            energy[note.pitch] = new
+            total += min(new, 512) - min(old, 512)
+            count += sign
+        }
+
+        mutating func score(in span: Range<Double>) throws -> Double {
+            while limit < notes.count, notes[limit].start < span.upperBound {
+                if limit.isMultiple(of: 8192) { try Task.checkCancellation() }
+                let note = notes[limit]
+                if pitches.contains(note.pitch) {
+                    update(note, by: 1)
+                    lastStart = note.start
+                }
+                limit += 1
+            }
+            while first < limit {
+                if first.isMultiple(of: 8192) { try Task.checkCancellation() }
+                let note = notes[first]
+                if pitches.contains(note.pitch) {
+                    if note.start >= span.lowerBound { break }
+                    update(note, by: -1)
+                }
+                first += 1
+            }
+            // An entire keyboard struck at once washes out a thumbnail.
+            // Let the score peak at a full chord plus a fast run of notes.
+            guard count > 0 else { return 0 }
+            let duration = lastStart - notes[first].start
+            let density = Double(count) / (12 + 100 * duration)
+            return Double(total) / (1 + density * density)
+        }
+    }
+
+    static func highlight(in song: Song, settings: Settings) throws -> Note? {
+        guard let first = song.notes.first, let last = song.notes.last else { return nil }
+        let horizon = settings.divider < 1 ? settings.fallTime : 1
+        var attack = Activity(song: song, settings: settings)
+        var upcoming = attack
+        var phrase = attack
+        var best = first
+        var bestScore = 0.0
+        var lastTick = -1
+        for (index, note) in song.notes.enumerated() {
+            if index.isMultiple(of: 8192) { try Task.checkCancellation() }
+            guard note.tick != lastTick, attack.pitches.contains(note.pitch) else { continue }
+            lastTick = note.tick
+            let time = note.start
+            // Land on a real chord, with notes about to fall and activity
+            // on either side even when the visible roll is very short.
+            let strike = try attack.score(in: time..<time.nextUp)
+            let visible = try upcoming.score(in: time..<(time + horizon))
+            let surrounding = try phrase.score(in: (time - 1)..<(time + 1))
+            // Prefer an interior repeat when passages are similarly strong.
+            let progress = (time - first.start) / max(1, last.start - first.start)
+            let score = (2 * strike + 2 * visible + surrounding) * (1 - 0.2 * abs(progress - 0.5))
+            if score > bestScore {
+                bestScore = score
+                best = note
+            }
+        }
+        return best
+    }
+
     func image(for url: URL) throws -> CGImage? {
         try Task.checkCancellation()
         let project = try Project.read(Data(contentsOf: url, options: .mappedIfSafe))
@@ -153,11 +237,11 @@ actor ProjectPreviewRenderer {
         let song = try SongDecoder().decode(project.files[project.selected])
         let settings = project.settings
         let stage = Stage(width: 768, height: 432, divider: settings.divider)
-        let first = song.notes.first
-        let key = stage.key(song: song, tick: first?.tick ?? 0, options: settings.score)
+        let highlight = try Self.highlight(in: song, settings: settings)
+        let key = stage.key(song: song, tick: highlight?.tick ?? 0, options: settings.score)
         let page = try key.map { try renderer.upload(Engraver().render(song: song, key: $0)) }
         try Task.checkCancellation()
-        return try renderer.still(stage: stage, song: song, time: first?.start ?? 0, settings: settings, page: page)
+        return try renderer.still(stage: stage, song: song, time: highlight?.start ?? 0, settings: settings, page: page)
     }
 
     func rollPresets() throws -> [RollStyle: CGImage] {

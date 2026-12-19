@@ -266,6 +266,85 @@ struct RecentProjectsTests {
         await #expect(throws: (any Error).self) { try await renderer.image(for: url) }
     }
 
+    private func previewSong(_ chords: [(tick: Int, velocity: UInt8, pitches: [Int])]) throws -> Song {
+        let notes = chords.flatMap { chord in
+            chord.pitches.map {
+                Note(tick: chord.tick, off: chord.tick + 200, pitch: $0, track: 0, channel: 0, velocity: chord.velocity)
+            }
+        }
+        return try Song(
+            id: UUID(), ppq: 500, tracks: 1, notes: notes, tempos: [0: 500_000, 5000: 250_000],
+            meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+    }
+
+    @Test(arguments: [0.0, 0.5, 1.0])
+    func previewFindsABusyPhraseBetweenASoftIntroAndAnIsolatedCluster(divider: Double) throws {
+        let song = try previewSong([
+            (0, 32, [60]), (10_000, 110, [36, 48, 60, 64, 67]), (10_300, 90, [50, 62, 69]),
+            (10_600, 90, [52, 64, 71]), (20_000, 127, Array(21...108)),
+        ])
+        var settings = Settings()
+        settings.divider = divider
+        settings.fallTime = 0.35
+        let highlight = try #require(try ProjectPreviewRenderer.highlight(in: song, settings: settings))
+        #expect(highlight.tick == 10_000)
+        #expect(highlight.start == 7.5)
+    }
+
+    @Test func previewRespectsDynamicsAndTheVisibleKeyboard() throws {
+        let song = try previewSong([(0, 30, [48, 60]), (4000, 96, [48, 60]), (12_000, 120, [8, 12, 16, 20])])
+        var settings = Settings()
+        settings.keys = .piano
+        #expect(try ProjectPreviewRenderer.highlight(in: song, settings: settings)?.tick == 4000)
+        settings.divider = 1
+        #expect(try ProjectPreviewRenderer.highlight(in: song, settings: settings)?.tick == 12_000)
+    }
+
+    @Test func previewUsesTheSavedFallTime() throws {
+        let song = try previewSong([
+            (0, 90, [36, 48, 60, 64]), (1200, 90, [43, 55, 62, 67]), (4000, 90, [36, 48, 60, 64, 67]),
+        ])
+        var settings = Settings()
+        settings.fallTime = 0.35
+        #expect(try ProjectPreviewRenderer.highlight(in: song, settings: settings)?.tick == 4000)
+        // With a longer view both opening chords fit on the roll.
+        settings.fallTime = 1.65
+        #expect(try ProjectPreviewRenderer.highlight(in: song, settings: settings)?.tick == 0)
+    }
+
+    @Test func previewHandlesRestsAndRepeatedPhrases() throws {
+        let settings = Settings()
+        let empty = try previewSong([])
+        #expect(try ProjectPreviewRenderer.highlight(in: empty, settings: settings) == nil)
+        let solo = try previewSong([(60_000, 72, [64])])
+        #expect(try ProjectPreviewRenderer.highlight(in: solo, settings: settings) == solo.notes.first)
+        let repeated = try previewSong([(0, 72, [64]), (2000, 72, [64]), (4000, 72, [64])])
+        #expect(try ProjectPreviewRenderer.highlight(in: repeated, settings: settings)?.tick == 2000)
+    }
+
+    @Test func previewRendersTheSameScorePageAndRollWithOrWithoutAQuietIntro() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let track: [UInt8] = [
+            0, 0x90, 48, 24, 96, 0x80, 48, 0,
+            // The chord begins six bars in, on the second score page.
+            0x91, 0x20, 0x90, 72, 110, 0, 0x90, 76, 110, 0, 0x90, 79, 110,
+            96, 0x80, 72, 0, 0, 0x80, 76, 0, 0, 0x80, 79, 0, 0, 0xff, 0x2f, 0,
+        ]
+        let file = SongFile(name: "Highlight", data: Data(smf([track], ppq: 96)))
+        let url = URL.temporaryDirectory.appending(component: UUID().uuidString + ".cascanto")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let renderer = ProjectPreviewRenderer()
+        var project = Project(files: [file])
+        try project.encoded().write(to: url)
+        let original = try #require(await renderer.image(for: url)?.dataProvider?.data)
+        var edits = NoteEdits()
+        edits.delete(try SongDecoder().decode(file).notes[0])
+        project.files[0].edits = edits
+        try project.encoded().write(to: url)
+        let chordOnly = try #require(await renderer.image(for: url)?.dataProvider?.data)
+        #expect(CFEqual(original, chordOnly))
+    }
+
     @Test(arguments: [0.0, 1.0])
     func savedSinglePaneFillsThePreview(divider: Double) async throws {
         var project = Project(files: [Example.daybreak.file])
