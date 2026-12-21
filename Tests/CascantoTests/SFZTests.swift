@@ -280,6 +280,74 @@ struct SFZTests {
         #expect(try peak(render(settings, pitch: 61).left) == 0)
     }
 
+    @Test func expressionControlsTheAttackAndTheHeldVoice() throws {
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try recording(source.appending(component: "C.wav"))
+        let settings = try preset("<region> sample=C.wav key=60")
+        let full = try peak(render(settings, pitch: 60).left)
+        try #require(full > 0.01)
+        // Expression may fall on the same tick as a high-velocity attack.
+        // Even a brief ramp from the default value lets the hammer through.
+        let controls = [
+            Change(tick: 0, status: 0xb0, a: 11, b: 10),
+            Change(tick: 50, status: 0xb0, a: 11, b: 64),
+            Change(tick: 100, status: 0xb0, a: 11, b: 127),
+            Change(tick: 160, status: 0xb0, a: 11, b: 0),
+        ]
+        let pcm = try render(settings, pitch: 60, controls: controls).left
+        #expect(peak(pcm.prefix(2400)) < full * 0.01)
+        #expect(abs(peak(pcm[2400..<4800]) / full - 0.254) < 0.01)
+        #expect(abs(peak(pcm[4800..<7680]) / full - 1) < 0.001)
+        #expect(peak(pcm.suffix(4096)) < 0.00001)
+        let resumed = try render(settings, pitch: 60, at: 0.075, controls: controls).left
+        #expect(resumed.prefix(3600).elementsEqual(pcm[3600..<7200]))
+    }
+
+    @Test func authoredExpressionMappingsTakePrecedenceAcrossTheInstrument() throws {
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let half = [Change(tick: 0, status: 0xb0, a: 11, b: 64)]
+        let zero = [Change(tick: 0, status: 0xb0, a: 11, b: 0)]
+        let plain = "<region> sample=*sine key=60"
+        let full = try peak(render(preset(plain), pitch: 60).left)
+        try #require(full > 0.01)
+        // A linear connection must not also receive the quadratic fallback.
+        try "<group> amplitude_oncc11=100 amplitude_curvecc11=0 amplitude_smoothcc11=0".write(
+            to: source.appending(component: "Dynamics.sfz"), atomically: true, encoding: .utf8)
+        let linear = try preset("#include \"Dynamics.sfz\"\n\(plain)")
+        let mapped = try render(linear, pitch: 60, controls: half)
+        // Authored CCs keep sfizz's own attack ramp.
+        #expect(abs(peak(mapped.left.suffix(4096)) / full - 64.0 / 127.0) < 0.01)
+        // A controller may select regions or be assigned a non-volume role.
+        for assignment in [
+            "locc11=0 hicc11=80", "pitch_oncc11=100", "sustain_cc=11", "sostenuto_cc=11",
+            "<effect> type=com.mda.Detune bus=fx2 param_offset=10",
+        ] {
+            let settings = try preset("\(plain) <region> sample=*sine key=61 \(assignment)")
+            let output = try render(settings, pitch: 60, controls: zero)
+            #expect(abs(peak(output.left) / full - 1) < 0.001, "\(assignment)")
+        }
+    }
+
+    @Test func expressionRespectsDefaultsResetsAndSeparateChannels() throws {
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = try preset("<control> set_cc11=64\n<region> sample=*sine key=60")
+        let normal = try render(settings, pitch: 60).left
+        let mute = Change(tick: 0, status: 0xb0, a: 11, b: 0)
+        let reset = Change(tick: 100, status: 0xb0, a: 121, b: 0)
+        let restored = try render(settings, pitch: 60, controls: [mute, reset]).left
+        #expect(peak(restored.prefix(4800)) == 0)
+        #expect(abs(peak(restored.suffix(4096)) - peak(normal)) < 0.0001)
+        let other = Note(tick: 0, off: 1000, pitch: 60, track: 0, channel: 1, velocity: 127)
+        let split = try render(settings, pitch: 60, controls: [mute], extra: [other])
+        #expect(split.left == normal)
+        let full = Change(tick: 0, status: 0xb0, a: 11, b: 127)
+        let maximum = try render(settings, pitch: 60, controls: [full]).left
+        #expect(abs(peak(normal) / peak(maximum) - 0.254) < 0.01)
+    }
+
     @Test func separateControllersAndGeneralMIDIFallback() throws {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -7,6 +7,7 @@ import CSfizz
 /// streaming each block even during a cold load or an accelerated export.
 final class SFZSampler {
     let handle: OpaquePointer
+    private let applyExpression: Bool
     private var channels = [UnsafeMutablePointer<Float>?](repeating: nil, count: 2)
 
     init(file: URL, text: String? = nil, rate: Double = 48000, voices: Int32 = 8) throws {
@@ -34,6 +35,9 @@ final class SFZSampler {
             throw SFZError("sfizz couldn’t load a playable region in “\(file.lastPathComponent)”.")
         }
         handle = synth
+        // Ask about the loaded instrument, including inherited mappings and
+        // non-volume uses of CC11. An authored assignment owns the controller.
+        applyExpression = !cascanto_sfz_uses_cc(synth, 11)
     }
 
     deinit { sfizz_free(handle) }
@@ -41,7 +45,16 @@ final class SFZSampler {
     func render(_ buffer: AVAudioPCMBuffer, offset: Int, count: Int) {
         channels[0] = buffer.floatChannelData![0] + offset
         channels[1] = buffer.floatChannelData![1] + offset
+        // Each span begins after its MIDI events. Use the controller target
+        // from the first sample, before mixing this part with any other route.
+        let level = applyExpression ? cascanto_sfz_cc_value(handle, 11) : 1
         sfizz_render_block(handle, &channels, 2, Int32(count))
+        if level != 1 {
+            var gain = level * level
+            for channel in channels {
+                vDSP_vsmul(channel!, 1, &gain, channel!, 1, vDSP_Length(count))
+            }
+        }
     }
 }
 

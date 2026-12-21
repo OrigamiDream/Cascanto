@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include "sfizz.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,6 +11,11 @@ extern "C" {
 // of one synchronous callback.
 typedef void (*CascantoSFZToken)(void *context, const char *name, const char *value);
 bool cascanto_sfz_parse(const char *path, const char *text, void *context, CascantoSFZToken receive);
+
+// Inspect the resolved instrument at load time. The value is the normalized
+// controller target, including file defaults and MIDI controller resets.
+bool cascanto_sfz_uses_cc(sfizz_synth_t *synth, int cc);
+float cascanto_sfz_cc_value(sfizz_synth_t *synth, int cc);
 
 #ifdef __cplusplus
 }

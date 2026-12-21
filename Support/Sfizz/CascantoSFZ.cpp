@@ -1,6 +1,10 @@
 #include "CascantoSFZ.h"
 #include "sfizz/parser/Parser.h"
 #include "sfizz/parser/ParserListener.h"
+#include "sfizz/sfizz_private.hpp"
+#include "sfizz/Effects.h"
+#include "sfizz/Region.h"
+#include "sfizz/utility/bit_array/BitArray.h"
 
 namespace {
 class Listener final : public sfz::ParserListener {
@@ -34,4 +38,42 @@ bool cascanto_sfz_parse(const char *path, const char *text, void *context, Casca
     } catch (...) {
         return false;
     }
+}
+
+bool cascanto_sfz_uses_cc(sfizz_synth_t *handle, int cc) {
+    if (!handle || cc < 0 || cc >= sfz::config::numCCs)
+        return false;
+    const auto& synth = handle->synth;
+    if (synth.getUsedCCs().test(cc))
+        return true;
+
+    // sfizz tracks pedal assignments and effect parameters separately from
+    // region conditions, triggers and modulation sources.
+    int lastOutput = 0;
+    for (int i = 0; i < synth.getNumRegions(); ++i) {
+        const auto* region = synth.getRegionView(i);
+        if (cc == region->sustainCC || cc == region->sostenutoCC)
+            return true;
+        lastOutput = std::max(lastOutput, int(region->output));
+    }
+    for (int output = 0; output <= lastOutput; ++output) {
+        for (int i = 0; i <= sfz::config::maxEffectBuses; ++i) {
+            const auto* bus = synth.getEffectBusView(i, output);
+            if (!bus)
+                continue;
+            for (unsigned j = 0; j < bus->numEffects(); ++j) {
+                const auto* fx = bus->effectView(j);
+                const int offset = fx->paramOffset();
+                if (offset >= 0 && cc >= offset && cc - offset < fx->numParams())
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+float cascanto_sfz_cc_value(sfizz_synth_t *handle, int cc) {
+    if (!handle || cc < 0 || cc >= sfz::config::numCCs)
+        return 0;
+    return handle->synth.getHdcc(cc);
 }
