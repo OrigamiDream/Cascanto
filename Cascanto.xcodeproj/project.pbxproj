@@ -22,8 +22,11 @@
 		4AA59BEF78EA4CA0B8E42CF4 /* Build WrittenScore.swift */ = { isa = PBXBuildFile; fileRef = 1CB8BD9876684551A84BCAAF /* WrittenScore.swift */; };
 		1149B8D4EFC74FB6822374DC /* ScoreImport.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScoreImport.swift"; sourceTree = "<group>"; };
 		45C6F75C21274487B396102D /* Build ScoreImport.swift */ = { isa = PBXBuildFile; fileRef = 1149B8D4EFC74FB6822374DC /* ScoreImport.swift */; };
+		146D90D752584AFD9AB57663 /* YouTubeKit */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/alexeichhorn/YouTubeKit"; requirement = { kind = exactVersion; version = 0.4.12; }; };
 		62694F47EAFB49CB92C677B1 /* ZIPFoundation */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/weichsel/ZIPFoundation"; requirement = { kind = exactVersion; version = 0.9.21; }; };
+		1CC39B7AC91C4C5DA7A3F801 /* YouTubeKit */ = { isa = XCSwiftPackageProductDependency; package = 146D90D752584AFD9AB57663 /* YouTubeKit */; productName = YouTubeKit; };
 		F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */ = { isa = XCSwiftPackageProductDependency; package = 62694F47EAFB49CB92C677B1 /* ZIPFoundation */; productName = ZIPFoundation; };
+		1FDDF2DCD3F7476CA7B359BA /* Link YouTubeKit */ = { isa = PBXBuildFile; productRef = 1CC39B7AC91C4C5DA7A3F801 /* YouTubeKit */; };
 		11BED0C3370D441E9942A028 /* Link ZIPFoundation */ = { isa = PBXBuildFile; productRef = F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */; };
 		4616844780E1BDD75E0D92D5 /* Sparkle */ = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/sparkle-project/Sparkle"; requirement = { kind = exactVersion; version = 2.10.1; }; };
 		89D03E461B111F1A3B130FE4 /* Sparkle */ = { isa = XCSwiftPackageProductDependency; package = 4616844780E1BDD75E0D92D5 /* Sparkle */; productName = Sparkle; };
@@ -36,6 +39,7 @@
 		1B8EF095123158EE977F2E8B /* Build Audio.swift */ = { isa = PBXBuildFile; fileRef = 737028A13441C1392BB7B182 /* Audio.swift */; };
 		1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */ = { isa = PBXBuildFile; fileRef = 4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */; };
 		3E528F95EEB64BF0B0EC965B /* Build BackgroundVideo.swift */ = { isa = PBXBuildFile; fileRef = BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */; };
+		5B4ADE9097AD4AEAA86341CA /* Build YouTubeVideo.swift */ = { isa = PBXBuildFile; fileRef = 57C5236FF86F4F76896C5942 /* YouTubeVideo.swift */; };
 		8EEAE266FA7E455D87DEBBD7 /* Build VideoInspector.swift */ = { isa = PBXBuildFile; fileRef = 94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */; };
 		75410C9310C9187B638DB546 /* Build Display.swift */ = { isa = PBXBuildFile; fileRef = 335C2A500A4D9A3A0C59B86C /* Display.swift */; };
 		E555F475EB175ACC5A60A337 /* Build Engraving.swift */ = { isa = PBXBuildFile; fileRef = 48261014689AB35F38AC1065 /* Engraving.swift */; };
@@ -68,6 +72,7 @@
 		737028A13441C1392BB7B182 /* Audio.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Audio.swift"; sourceTree = "<group>"; };
 		4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GeneralMIDIMixer.swift"; sourceTree = "<group>"; };
 		BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundVideo.swift"; sourceTree = "<group>"; };
+		57C5236FF86F4F76896C5942 /* YouTubeVideo.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "YouTubeVideo.swift"; sourceTree = "<group>"; };
 		94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoInspector.swift"; sourceTree = "<group>"; };
 		335C2A500A4D9A3A0C59B86C /* Display.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Display.swift"; sourceTree = "<group>"; };
 		48261014689AB35F38AC1065 /* Engraving.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Engraving.swift"; sourceTree = "<group>"; };
@@ -111,6 +116,7 @@
 				737028A13441C1392BB7B182 /* Audio.swift */,
 				4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */,
 				BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */,
+				57C5236FF86F4F76896C5942 /* YouTubeVideo.swift */,
 				94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */,
 				335C2A500A4D9A3A0C59B86C /* Display.swift */,
 				D1C1C949EB354552ABC80D82 /* MovieExport.swift */,
@@ -159,6 +165,7 @@
 				1B8EF095123158EE977F2E8B /* Build Audio.swift */,
 				1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */,
 				3E528F95EEB64BF0B0EC965B /* Build BackgroundVideo.swift */,
+				5B4ADE9097AD4AEAA86341CA /* Build YouTubeVideo.swift */,
 				8EEAE266FA7E455D87DEBBD7 /* Build VideoInspector.swift */,
 				75410C9310C9187B638DB546 /* Build Display.swift */,
 				98B7319A5CED466990D85034 /* Build MovieExport.swift */,
@@ -201,6 +208,7 @@
 			); runOnlyForDeploymentPostprocessing = 0; };
 		2154AD3826A3890496DC3A82 /* Frameworks phase */ = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
 				11863EEE65BC5EA1757555A4 /* Link Sparkle */,
+				1FDDF2DCD3F7476CA7B359BA /* Link YouTubeKit */,
 				11BED0C3370D441E9942A028 /* Link ZIPFoundation */,
 				8EC321FBDFD043159CB7F820 /* Link CSfizz */,
 				B9A3DBC758CE415AA67D93F7 /* Link CPolyphone */,
@@ -221,8 +229,8 @@
 				2154AD3826A3890496DC3A82 /* Frameworks phase */,
 				06AC704DEB33D6BF03D1689E /* Resources phase */,
 				81C9171C452B4E74ABA61B38 /* Generate App Icon */,
-			); buildRules = (); dependencies = (); packageProductDependencies = (89D03E461B111F1A3B130FE4 /* Sparkle */, F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */,); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
-		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; packageReferences = (4616844780E1BDD75E0D92D5 /* Sparkle */, 62694F47EAFB49CB92C677B1 /* ZIPFoundation */,); projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
+			); buildRules = (); dependencies = (); packageProductDependencies = (89D03E461B111F1A3B130FE4 /* Sparkle */, 1CC39B7AC91C4C5DA7A3F801 /* YouTubeKit */, F1DAD0F58BBD4F57A35D64AE /* ZIPFoundation */,); name = "Cascanto"; productName = "Cascanto"; productReference = 9E217099146ABD2493FCFC08 /* Cascanto.app */; productType = "com.apple.product-type.application"; };
+		F6F4DA8D93E88A08220E03B7 /* Project */ = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; }; buildConfigurationList = 6461D2A7140FCEF39EF5FB74 /* Project Settings */; compatibilityVersion = "Xcode 15.0"; developmentRegion = en; knownRegions = (en,Base); mainGroup = 62BCE9422FF2D14F69AB80A1 /* Main */; productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */; packageReferences = (4616844780E1BDD75E0D92D5 /* Sparkle */, 146D90D752584AFD9AB57663 /* YouTubeKit */, 62694F47EAFB49CB92C677B1 /* ZIPFoundation */,); projectDirPath = ""; projectRoot = ""; targets = (66E19C879935159394F5C0D0 /* Cascanto */,); };
 		40609A412964FFB79DAE9C3A /* Project Debug */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
 		24B7DFA423B1C8A2130AE03E /* Project Release */ = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; DEPLOYMENT_POSTPROCESSING = YES; }; name = Release; };
 		6461D2A7140FCEF39EF5FB74 /* Project Settings */ = { isa = XCConfigurationList; buildConfigurations = (

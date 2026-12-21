@@ -20,7 +20,9 @@ Open the inspector’s **Score** tab. **Paper** keeps the ivory sheet. **Nocturn
 
 In Nocturne, **Divider blur** progressively softens falling notes as they pass behind the score. The notation stays sharp above the bottom margin, where a vertical Gaussian blur softens the playhead tip without widening it. **Roll behind score** adjusts how visible the falling notes are under the staff.
 
-Drop a local movie onto the performance or choose one under **Background video**. Use **Add Link** to import a direct HTTPS video file, such as a [Vimeo MP4 link](https://help.vimeo.com/hc/en-us/articles/12426150952593-How-to-access-my-video-s-direct-links). YouTube watch pages can’t be used because [YouTube prohibits overlays on its embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality#overlays-and-frames).
+In Nocturne, drop a local movie onto the performance or choose one under **Background video**. To import from the web, click **Add Link**, paste a YouTube link or a direct HTTPS video file link, then click **Import**.
+
+YouTube watch links, `youtu.be` share links, Shorts and embeds work for individual recorded videos. Cascanto uses [YouTubeKit](https://github.com/alexeichhorn/YouTubeKit) on your Mac to find a playable MP4. No separate downloader is required. Live streams and videos that require sign-in are unsupported. Only import videos you have permission to download and use.
 
 The video starts at 50% opacity and follows the song silently during playback and MP4 export. Adjust **Video blur** to soften just the movie, or set it to 0% for a sharp picture. **Fill** crops to the window, **Fit** shows the whole frame, and **Loop video** repeats short clips. A positive **Offset** skips ahead in the video. A negative offset delays the video by that many seconds of song time.
 
@@ -56,4 +58,4 @@ Cascanto and its examples are licensed under the [GNU AGPL v3](LICENSE).
 
 [JV1080 Nice Piano_m](Sources/Cascanto/Resources/SoundFonts/CREDITS.txt) by Xiaosu Du is included unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-Third-party licenses · [Bravura](Sources/Cascanto/Resources/Bravura-LICENSE.txt) · [Sparkle](Sources/Cascanto/Resources/Sparkle-LICENSE.txt) · [ZIPFoundation](Sources/Cascanto/Resources/ZIPFoundation-LICENSE.txt) · [Polyphone and dependencies](Sources/Cascanto/Resources/Polyphone-LICENSE.txt) · [sfizz and dependencies](Sources/Cascanto/Resources/Sfizz-LICENSE.txt)
+Third-party licenses · [Bravura](Sources/Cascanto/Resources/Bravura-LICENSE.txt) · [Sparkle](Sources/Cascanto/Resources/Sparkle-LICENSE.txt) · [YouTubeKit and dependencies](Sources/Cascanto/Resources/YouTubeKit-LICENSE.txt) · [ZIPFoundation](Sources/Cascanto/Resources/ZIPFoundation-LICENSE.txt) · [Polyphone and dependencies](Sources/Cascanto/Resources/Polyphone-LICENSE.txt) · [sfizz and dependencies](Sources/Cascanto/Resources/Sfizz-LICENSE.txt)

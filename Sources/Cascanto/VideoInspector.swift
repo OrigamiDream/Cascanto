@@ -4,18 +4,14 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable final class VideoImport {
     private(set) var task: Task<Void, Never>?
+    private(set) var progress: Double?
 
     nonisolated static func link(_ text: String) throws -> URL {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-            url.scheme?.lowercased() == "https", let host = url.host()?.lowercased(), !host.isEmpty,
+            url.scheme?.lowercased() == "https", let host = url.host(), !host.isEmpty,
             url.user == nil, url.password == nil
-        else { throw VideoError(message: "Enter a direct HTTPS video link.") }
-        if ["youtube.com", "youtu.be", "youtube-nocookie.com"].contains(where: {
-            host == $0 || host.hasSuffix("." + $0)
-        }) {
-            throw VideoError(
-                message: "YouTube doesn’t allow score overlays. Choose a local movie or a direct video file link.")
-        }
+        else { throw VideoError(message: "Enter an HTTPS link to a YouTube video or a video file.") }
+        _ = try YouTubeVideo.id(in: url)
         return url
     }
 
@@ -24,55 +20,70 @@ import UniformTypeIdentifiers
     nonisolated static func prepare(
         _ source: URL, session: URLSession = .shared,
         directory: URL = URL.applicationSupportDirectory
-            .appending(path: "Cascanto/Backgrounds", directoryHint: .isDirectory)
+            .appending(path: "Cascanto/Backgrounds", directoryHint: .isDirectory),
+        resolveYouTube: @Sendable (String) async throws -> YouTubeVideo = YouTubeVideo.resolve,
+        progress: @MainActor @Sendable (Double) -> Void = { _ in }
     ) async throws -> URL {
         let files = FileManager.default
-        let file: URL
-        if source.isFileURL {
-            file = source
-        } else {
-            let (temporary, response) = try await session.download(from: source)
-            defer { try? files.removeItem(at: temporary) }
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                http.url?.scheme == "https", http.mimeType != "text/html"
-            else {
-                throw VideoError(message: "The link didn’t return a video. Use a direct MP4 or MOV file link.")
+        let folder = directory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        do {
+            try Task.checkCancellation()
+            let file: URL
+            if source.isFileURL {
+                file = source
+            } else {
+                try files.createDirectory(at: folder, withIntermediateDirectories: true)
+                if let id = try YouTubeVideo.id(in: source) {
+                    let video = try await resolveYouTube(id)
+                    file = try await video.download(id: id, into: folder, session: session, progress: progress)
+                } else {
+                    file = try await download(source, into: folder, session: session)
+                }
             }
             try Task.checkCancellation()
-            let folder = directory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-            let name = response.suggestedFilename ?? source.lastPathComponent
-            let candidate = URL(fileURLWithPath: name).lastPathComponent
-            let safeName =
-                ["mp4", "mov", "m4v"].contains((candidate as NSString).pathExtension.lowercased())
-                ? candidate : "Background.mp4"
-            file = folder.appending(component: safeName, directoryHint: .notDirectory)
-            try files.createDirectory(at: folder, withIntermediateDirectories: true)
-            do {
-                try files.moveItem(at: temporary, to: file)
-            } catch {
-                try? files.removeItem(at: folder)
-                throw error
-            }
-        }
-        do {
             guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError(message: "Video requires Metal.") }
             let reader = try await VideoReader(file: file, device: device)
             _ = try await reader.frame(at: 0)
             try Task.checkCancellation()
             return file
         } catch {
-            if !source.isFileURL { try? files.removeItem(at: file.deletingLastPathComponent()) }
+            if !source.isFileURL { try? files.removeItem(at: folder) }
             throw error
         }
+    }
+
+    private nonisolated static func download(_ source: URL, into folder: URL, session: URLSession) async throws -> URL {
+        let (temporary, response) = try await session.download(from: source)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+            http.url?.scheme == "https", http.mimeType != "text/html"
+        else {
+            throw VideoError(message: "The link didn’t return a video. Use a YouTube link or a direct MP4 or MOV link.")
+        }
+        try Task.checkCancellation()
+        let name = response.suggestedFilename ?? source.lastPathComponent
+        let candidate = URL(fileURLWithPath: name).lastPathComponent
+        let safeName =
+            ["mp4", "mov", "m4v"].contains((candidate as NSString).pathExtension.lowercased())
+            ? candidate : "Background.mp4"
+        let file = folder.appending(component: safeName, directoryHint: .notDirectory)
+        try FileManager.default.moveItem(at: temporary, to: file)
+        return file
     }
 
     func add(_ source: URL, to player: Player) {
         guard task == nil else { return }
         task = Task { [weak player] in
-            defer { task = nil }
+            defer {
+                task = nil
+                progress = nil
+            }
             do {
-                let file = try await Self.prepare(source)
-                guard let player, !Task.isCancelled else { return }
+                let file = try await Self.prepare(source, progress: { self.progress = $0 })
+                guard let player, !Task.isCancelled else {
+                    if !source.isFileURL { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                    return
+                }
                 player.settings.nocturne.video.file = file
             } catch {
                 if !Task.isCancelled { player?.message = "Couldn’t add video. " + error.localizedDescription }
@@ -109,7 +120,12 @@ struct VideoInspector: View {
             if session.task != nil {
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Adding video…")
+                    if let progress = session.progress, progress < 1 {
+                        Text("Downloading \(progress, format: .percent.precision(.fractionLength(0)))")
+                            .monospacedDigit()
+                    } else {
+                        Text("Adding video…")
+                    }
                     Spacer()
                     Button("Cancel", action: session.cancel)
                 }
@@ -140,7 +156,7 @@ struct VideoInspector: View {
             Text("Background video")
         } footer: {
             if video.wrappedValue.file == nil {
-                Text("Choose a movie on this Mac or import a direct video file link.")
+                Text("Choose a movie on this Mac or paste a link to a YouTube video or video file.")
             } else {
                 Text("Video plays silently and is included in MP4 exports. Keep the file in place for this project.")
             }
@@ -180,9 +196,10 @@ struct VideoInspector: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Add Video Link").font(.headline)
             TextField("https://…", text: $link).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Direct video link").onSubmit(addLink)
+                .accessibilityLabel("YouTube or direct video link").onSubmit(addLink)
             Text(
-                "Use a direct MP4 or MOV link, such as a Vimeo file link. Cascanto saves a local copy for playback and export."
+                "Paste a YouTube link or a direct MP4 or MOV link. Cascanto saves a local copy for playback and export. "
+                    + "Only import videos you have permission to download and use."
             )
             .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
             if let warning {

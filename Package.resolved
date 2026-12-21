@@ -1,5 +1,5 @@
 {
-  "originHash" : "ff88bd6f3b10161ce59d9e30dba906fccc2325086adca7fcfe251a02f017d878",
+  "originHash" : "140f4ee20b88f562866340d81f1b3b27d31ee382086898f25331988e54156761",
   "pins" : [
     {
       "identity" : "sparkle",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
         "version" : "2.10.1"
+      }
+    },
+    {
+      "identity" : "youtubekit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/alexeichhorn/YouTubeKit",
+      "state" : {
+        "revision" : "7618e15c0fe10c8b0aff86b7241cd90cbe447f35",
+        "version" : "0.4.12"
       }
     },
     {

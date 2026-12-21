@@ -38,6 +38,29 @@ struct BackgroundVideoTests {
         #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
     }
 
+    @Test func youTubeLinksIdentifyOneVideo() throws {
+        let id = "aB_12-xyZ90"
+        for text in [
+            "https://www.youtube.com/watch?list=abc&v=\(id)&t=12",
+            "https://m.youtube.com/watch?v=\(id)", "https://music.youtube.com/watch?v=\(id)",
+            "https://youtu.be/\(id)?si=tracking", "https://YouTube.com/shorts/\(id)",
+            "https://www.youtube.com/live/\(id)", "https://www.youtube-nocookie.com/embed/\(id)?start=4",
+        ] {
+            let url = try VideoImport.link("  " + text + "\n")
+            #expect(try YouTubeVideo.id(in: url) == id)
+        }
+        for text in [
+            "http://youtu.be/\(id)", "https://youtube.com/playlist?list=\(id)",
+            "https://youtube.com/channel/\(id)", "https://youtube.com/watch?v=\(id)&v=\(id)",
+            "https://youtu.be/\(id)/extra", "https://youtu.be/abcdefghij%2F",
+            "https://youtube.com/watch?v=\(id)z", "https://user:pass@youtube.com/watch?v=\(id)",
+        ] {
+            #expect(throws: VideoError.self) { try VideoImport.link(text) }
+        }
+        let unrelated = try VideoImport.link("https://youtube.com.example.org/watch?v=\(id)")
+        #expect(try YouTubeVideo.id(in: unrelated) == nil)
+    }
+
     @Test func videoLinksAndOffsets() throws {
         let signed = "https://example.org/stream?id=20&token=abc%3D"
         #expect(try VideoImport.link("  " + signed + "\n").absoluteString == signed)
@@ -347,6 +370,7 @@ extension BackgroundVideoTests {
 
 private final class VideoLinkProtocol: URLProtocol {
     static let movie = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+    static let youTubeMovie = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -354,12 +378,29 @@ private final class VideoLinkProtocol: URLProtocol {
     override func startLoading() {
         do {
             let url = try #require(request.url)
-            let data = try Data(contentsOf: Self.movie)
-            let type = url.path == "/clip.mp4" ? "video/mp4" : "text/html"
+            var status = 200
+            var headers = ["Content-Type": "video/mp4"]
+            var data: Data
+            if url.path == "/complete" {
+                data = try Data(contentsOf: Self.youTubeMovie)
+            } else if url.host() == "media.example.org" {
+                let movie = try Data(contentsOf: Self.youTubeMovie)
+                let range = try #require(request.value(forHTTPHeaderField: "Range"))
+                let start = try #require(Int(range.dropFirst(6).prefix(while: { $0.isNumber })))
+                let split = movie.count / 2
+                try #require(start == 0 || start == split)
+                let end = start == 0 ? split : movie.count
+                let reported = url.path == "/broken" && start > 0 ? 0 : start
+                status = 206
+                headers["Content-Range"] = "bytes \(reported)-\(end - 1)/\(movie.count)"
+                data = movie.subdata(in: start..<end)
+            } else {
+                data = try Data(contentsOf: Self.movie)
+                if url.path != "/clip.mp4" { headers["Content-Type"] = "text/html" }
+            }
+            headers["Content-Length"] = String(data.count)
             let response = try #require(
-                HTTPURLResponse(
-                    url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": type, "Content-Length": String(data.count)]))
+                HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers))
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
@@ -395,6 +436,57 @@ extension BackgroundVideoTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
     }
 
+    @MainActor @Test func youTubeImportSavesOnlyCompleteMovies() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [VideoLinkProtocol.self]
+        let session = URLSession(configuration: config)
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer {
+            session.invalidateAndCancel()
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: VideoLinkProtocol.youTubeMovie)
+        }
+        try await clip(at: VideoLinkProtocol.youTubeMovie)
+        let source = try VideoImport.link("https://youtu.be/aB_12-xyZ90?si=test")
+        let stream = try #require(URL(string: "https://media.example.org/stream?temporary=token"))
+        let broken = try #require(URL(string: "https://media.example.org/broken"))
+        let resolver: @Sendable (String) async throws -> YouTubeVideo = { id in
+            #expect(id == "aB_12-xyZ90")
+            return YouTubeVideo(url: stream, title: "../Title: Remix")
+        }
+        var updates = [Double]()
+        let file = try await VideoImport.prepare(
+            source, session: session, directory: folder, resolveYouTube: resolver, progress: { updates.append($0) })
+        #expect(file.isFileURL && file.lastPathComponent == "-Title- Remix.mp4")
+        let root = file.deletingLastPathComponent().deletingLastPathComponent()
+        #expect(root.standardizedFileURL == folder.standardizedFileURL)
+        #expect(FileManager.default.contentsEqual(atPath: file.path, andPath: VideoLinkProtocol.youTubeMovie.path))
+        #expect(updates.count == 2 && updates.last == 1)
+
+        await #expect(throws: VideoError.self) {
+            try await VideoImport.prepare(
+                source, session: session, directory: folder,
+                resolveYouTube: { _ in YouTubeVideo(url: broken, title: nil) })
+        }
+        let cancelled = Task {
+            try await VideoImport.prepare(
+                source, session: session, directory: folder, resolveYouTube: resolver,
+                progress: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        // Some servers ignore the initial range and return the full movie.
+        let complete = try #require(URL(string: "https://media.example.org/complete"))
+        let whole = try await VideoImport.prepare(
+            source, session: session, directory: folder,
+            resolveYouTube: { _ in YouTubeVideo(url: complete, title: nil) })
+        #expect(whole.lastPathComponent == "YouTube aB_12-xyZ90.mp4")
+        #expect(FileManager.default.contentsEqual(atPath: whole.path, andPath: file.path))
+    }
+
     @MainActor @Test func liveSampleFollowsPauseRapidSeeksAndLoop() async throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
@@ -426,5 +518,41 @@ extension BackgroundVideoTests {
         #expect(first.start == 0)
         let seek = try await waitForFrame(0.65)
         #expect(seek.covers(0.4))
+    }
+}
+
+extension BackgroundVideoTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_TEST_YOUTUBE_URL"] != nil))
+    func importYouTubeAndExportFromReopenedProject() async throws {
+        let text = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_YOUTUBE_URL"])
+        let source = try VideoImport.link(text)
+        _ = try #require(try YouTubeVideo.id(in: source))
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let directory = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try await VideoImport.prepare(source, directory: directory)
+        var project = Project()
+        project.settings.scoreStyle = .nocturne
+        project.settings.nocturne.video.file = file
+        let settings = try Project.read(project.encoded()).settings
+        let saved = try #require(settings.backgroundVideo?.file)
+        #expect(saved.isFileURL && saved.pathExtension == "mp4")
+        let reader = try await VideoReader(file: saved, device: device)
+        let duration = await reader.duration
+        let middle = duration / 2
+        #expect(try await reader.frame(at: middle).covers(middle))
+        let last = try await reader.frame(at: duration - 0.001)
+        #expect(last.covers(duration - 0.001))
+        #expect(duration - last.start < 1)
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [Note(tick: 0, off: 500, pitch: 60, track: 0, channel: 0, velocity: 100)],
+            tempos: [0: 500000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let output = MovieSettings(
+            width: 320, height: 240, fps: 24, includeAudio: false, leadingMargin: 0, trailingMargin: 0)
+        let result = directory.appending(component: "Export.mp4")
+        try await MovieExport(song: song, settings: settings, video: output).write(to: result)
+        let export = try await VideoReader(file: result, device: device)
+        #expect(try await export.frame(at: 0).covers(0))
     }
 }
