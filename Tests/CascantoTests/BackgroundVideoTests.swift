@@ -74,7 +74,7 @@ struct BackgroundVideoTests {
         }
     }
 
-    @Test func translucentScoreBlursOnlyTheUnderlyingRoll() throws {
+    @Test func dividerProgressivelyBlursTheRollAndTheBottomOfTheScore() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let song = try Song(
             id: UUID(), ppq: 500, tracks: 1,
@@ -123,6 +123,23 @@ struct BackgroundVideoTests {
         #expect(white > 300)
         #expect(active > 5)
         #expect(blue(60, 20) < 5)
+
+        // The playhead crosses the entire score, including the empty margin
+        // below the staff. Check both the loss of sharpness and lateral spread.
+        let cursor = Int(page.image.cursor(song.map.tick(0.1)) * page.image.scale) - x
+        let sharp = blue(cursor, 310)
+        let middle = blue(cursor, 352)
+        let edge = blue(cursor, 396)
+        #expect(sharp > 160 && sharp > middle && middle > edge)
+        #expect(blue(cursor + 4, 360) > blue(cursor + 4, 310) + 4)
+        #expect(blue(cursor, 402) > blue(cursor + 60, 402))
+
+        settings.nocturne.blur = 0
+        try render(page)
+        #expect(blue(cursor, 310) == sharp)
+        #expect(blue(cursor, 396) >= sharp)
+        #expect(blue(cursor + 4, 360) < 5)
+        #expect(blue(cursor, 402) == blue(cursor + 60, 402))
     }
 }
 

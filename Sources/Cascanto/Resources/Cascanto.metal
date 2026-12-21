@@ -53,17 +53,17 @@ float blurredBar(float2 offset, float2 halfBar, float sigma) {
 
 // A continuous mip level gives the blur a resolution-independent radius.
 // Filter across neighboring texels as well to soften the mip grid on bright bars.
-float4 softenedRoll(texture2d<float> roll, float2 uv, float2 size, float radius) {
+float4 softenedLayer(texture2d<float> layer, float2 uv, float2 size, float radius) {
     constexpr sampler mip(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-    if (radius < 0.01) return roll.sample(mip,uv,level(0.0));
+    if (radius < 0.01) return layer.sample(mip,uv,level(0.0));
     float lod = log2(1.0 + radius);
     float2 step = radius * 0.7 / size;
-    float4 c = roll.sample(mip,uv,level(lod)) * 0.25;
+    float4 c = layer.sample(mip,uv,level(lod)) * 0.25;
     for (int i = -1; i <= 1; i += 2) {
-        c += roll.sample(mip,uv+float2(i,0)*step,level(lod)) * 0.125;
-        c += roll.sample(mip,uv+float2(0,i)*step,level(lod)) * 0.125;
-        c += roll.sample(mip,uv+float2(i,1)*step,level(lod)) * 0.0625;
-        c += roll.sample(mip,uv+float2(i,-1)*step,level(lod)) * 0.0625;
+        c += layer.sample(mip,uv+float2(i,0)*step,level(lod)) * 0.125;
+        c += layer.sample(mip,uv+float2(0,i)*step,level(lod)) * 0.125;
+        c += layer.sample(mip,uv+float2(i,1)*step,level(lod)) * 0.0625;
+        c += layer.sample(mip,uv+float2(i,-1)*step,level(lod)) * 0.0625;
     }
     return c;
 }
@@ -71,7 +71,8 @@ float4 softenedRoll(texture2d<float> roll, float2 uv, float2 size, float radius)
 fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buffer(1)]],
                              constant Backdrop& bg [[buffer(2)]],
                              texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]],
-                             texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]]) {
+                             texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]],
+                             texture2d<float> scoreEdge [[texture(4)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv=in.uv, size=in.size;
     float2 p=(uv-0.5)*2.0;
@@ -107,10 +108,23 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
         if(bg.blurRadius >= 0) {
             float band = min(view.split,view.size.y*0.095);
             float depth = 1-smoothstep(view.split-band,view.split+band*0.45,in.position.y);
-            float4 layer = softenedRoll(roll,uv,view.size,depth*bg.blurRadius);
+            float4 layer = softenedLayer(roll,uv,view.size,depth*bg.blurRadius);
             // Keep motion visible through the glass, with enough contrast for the score.
             float visibility = mix(1.0,bg.rollOpacity,depth) * smoothstep(0.0,1.0,bg.rollFade);
             base = base*(1-layer.a*visibility) + layer.rgb*visibility;
+
+            // The score softens in the opposite direction to the roll.
+            // Composite all its ink together, including highlights and cursor.
+            float stripHeight = float(scoreEdge.get_height());
+            float distance = abs(in.position.y - view.split);
+            if (stripHeight > 1 && distance < stripHeight * 0.5) {
+                float2 edgeUV = float2(uv.x, 0.5 + (in.position.y - view.split) / stripHeight);
+                float span = min(view.split * 0.22, stripHeight * 0.5);
+                float strength = 1 - smoothstep(0.0, span, distance);
+                float radius = strength * bg.blurRadius * bg.rollFade;
+                float4 ink = softenedLayer(scoreEdge,edgeUV,float2(view.size.x,stripHeight),radius);
+                base = base*(1-ink.a) + ink.rgb;
+            }
         }
         return float4(base,1);
     }

@@ -16,7 +16,7 @@ Open the `.dmg` file and drag **Cascanto** to **Applications**.
 
 ## Score presets and background video
 
-Open the inspector’s **Score** tab. **Paper** keeps the ivory sheet. **Nocturne** shows white notation over the piano roll. Drag the handle to move the score’s lower edge without moving the keyboard or changing the speed of falling notes. Double-click the handle to reset it. In Nocturne, **Divider blur** controls how much the roll softens. **Roll behind score** adjusts how visible the falling notes are under the staff.
+Open the inspector’s **Score** tab. **Paper** keeps the ivory sheet. **Nocturne** shows white notation over the piano roll. Drag the handle to move the score’s lower edge without moving the keyboard or changing the speed of falling notes. Double-click the handle to reset it. In Nocturne, **Divider blur** progressively softens both the bottom of the score and the falling notes behind it. **Roll behind score** adjusts how visible the falling notes are under the staff.
 
 Drop a local movie onto the performance or choose one under **Background video**. Use **Add Link** to import a direct HTTPS video file, such as a [Vimeo MP4 link](https://help.vimeo.com/hc/en-us/articles/12426150952593-How-to-access-my-video-s-direct-links). YouTube watch pages can’t be used because [YouTube prohibits overlays on its embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality#overlays-and-frames).
 

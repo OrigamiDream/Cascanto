@@ -18,6 +18,7 @@ final class MetalStage {
     private let slots = DispatchSemaphore(value: 3)
     private let blank: MTLTexture
     private var rollLayer: MTLTexture?
+    private var scoreEdge: MTLTexture?
 
     private struct Backdrop {
         var videoX = Vec.zero
@@ -99,6 +100,15 @@ final class MetalStage {
         return texture
     }
 
+    private func layer(reusing texture: MTLTexture?, width: Int, height: Int) -> MTLTexture? {
+        if let texture, texture.width == width && texture.height == height { return texture }
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: true)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        return device.makeTexture(descriptor: d)
+    }
+
     @discardableResult func draw(
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
         pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil,
@@ -116,7 +126,7 @@ final class MetalStage {
         guard let buffer = buffers[cursor], let command = queue.makeCommandBuffer() else { return nil }
         frame.items.withUnsafeBytes { buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: count) }
         var backdrop = Backdrop()
-        func encoder(_ descriptor: MTLRenderPassDescriptor, roll: MTLTexture? = nil) -> MTLRenderCommandEncoder? {
+        func encoder(_ descriptor: MTLRenderPassDescriptor, composite: Bool = false) -> MTLRenderCommandEncoder? {
             guard let enc = command.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
             enc.setRenderPipelineState(pipeline)
             enc.setVertexBuffer(buffer, offset: 0, index: 0)
@@ -125,8 +135,9 @@ final class MetalStage {
             enc.setFragmentBytes(&backdrop, length: MemoryLayout<Backdrop>.stride, index: 2)
             enc.setFragmentTexture(page?.texture ?? blank, index: 0)
             enc.setFragmentTexture(page?.masks ?? blank, index: 1)
-            enc.setFragmentTexture(roll ?? blank, index: 2)
+            enc.setFragmentTexture(composite ? rollLayer ?? blank : blank, index: 2)
             enc.setFragmentTexture(video?.texture ?? blank, index: 3)
+            enc.setFragmentTexture(composite ? scoreEdge ?? blank : blank, index: 4)
             return enc
         }
         func draw(_ range: Range<Int>, on enc: MTLRenderCommandEncoder) {
@@ -135,26 +146,39 @@ final class MetalStage {
                                instanceCount: range.count, baseInstance: range.lowerBound)
         }
 
-        // Only the glass overlay needs a separate transparent roll. The first
-        // instance is the shared background, the last group is the crisp score.
-        if settings.scoreStyle == .nocturne && stage.split > 0 && stage.split < stage.height {
-            if rollLayer?.width != stage.width || rollLayer?.height != stage.height {
-                let d = MTLTextureDescriptor.texture2DDescriptor(
-                    pixelFormat: .bgra8Unorm, width: stage.width, height: stage.height, mipmapped: true)
-                d.usage = [.renderTarget, .shaderRead]
-                d.storageMode = .private
-                rollLayer = device.makeTexture(descriptor: d)
-            }
-            guard let rollLayer else { return nil }
-            let layerPass = renderPass(for: rollLayer)
+        func drawLayer(_ texture: MTLTexture, range: Range<Int>, offsetY: Int = 0) -> Bool {
+            let layerPass = renderPass(for: texture)
             layerPass.colorAttachments[0].loadAction = .clear
             layerPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-            guard let bars = encoder(layerPass) else { return nil }
-            draw(1..<frame.scoreStart, on: bars)
-            bars.endEncoding()
+            guard let layer = encoder(layerPass) else { return false }
+            layer.setViewport(MTLViewport(
+                originX: 0, originY: Double(offsetY), width: Double(stage.width), height: Double(stage.height),
+                znear: 0, zfar: 1))
+            draw(range, on: layer)
+            layer.endEncoding()
+            return true
+        }
+
+        let score = frame.scoreStart..<frame.items.count
+        var sharpHeight = stage.split
+        if settings.scoreStyle == .nocturne && stage.split > 0 && stage.split < stage.height {
+            rollLayer = layer(reusing: rollLayer, width: stage.width, height: stage.height)
+            guard let rollLayer, drawLayer(rollLayer, range: 1..<frame.scoreStart) else { return nil }
+
+            // Center the divider in a small strip. Clear pixels below the
+            // score let blurred ink spread past its edge without a hard cut.
+            if settings.nocturne.blur > 0 && !score.isEmpty {
+                let band = Int(ceil(Double(stage.height) * 0.095))
+                scoreEdge = layer(reusing: scoreEdge, width: stage.width, height: 2 * band)
+                guard let scoreEdge, drawLayer(scoreEdge, range: score, offsetY: band - stage.split) else { return nil }
+                sharpHeight = max(0, stage.split - band)
+            } else {
+                scoreEdge = nil
+            }
             if settings.nocturne.blur > 0 {
                 guard let blit = command.makeBlitCommandEncoder() else { return nil }
                 blit.generateMipmaps(for: rollLayer)
+                if let scoreEdge { blit.generateMipmaps(for: scoreEdge) }
                 blit.endEncoding()
             }
             backdrop.blurRadius = uniforms.height * 0.028 * Float(settings.nocturne.blur)
@@ -162,15 +186,19 @@ final class MetalStage {
             backdrop.rollFade = min(1, (1 - uniforms.split / uniforms.height) / 0.08)
         } else {
             rollLayer = nil
+            scoreEdge = nil
         }
         if let video, let options = settings.backgroundVideo {
             (backdrop.videoX, backdrop.videoY) = video.mapping(stage: stage, sizing: options.sizing)
             backdrop.videoOpacity = Float(options.opacity)
         }
-        guard let enc = encoder(pass, roll: rollLayer) else { return nil }
+        guard let enc = encoder(pass, composite: true) else { return nil }
         if rollLayer != nil {
             draw(0..<1, on: enc)
-            draw(frame.scoreStart..<frame.items.count, on: enc)
+            if sharpHeight > 0 {
+                enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: stage.width, height: sharpHeight))
+                draw(score, on: enc)
+            }
         } else {
             draw(frame.items.indices, on: enc)
         }
