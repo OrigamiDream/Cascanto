@@ -38,6 +38,12 @@ struct BackgroundVideo: Codable, Equatable, Sendable {
     var offset = 0.0
     var sizing = Sizing.fill
     var loop = false
+    // Older Nocturne projects have no blur value and should stay sharp.
+    private(set) var gaussianBlur: Double?
+    var blur: Double {
+        get { gaussianBlur ?? 0 }
+        set { gaussianBlur = newValue == 0 ? nil : newValue }
+    }
 
     func time(at songTime: Double, duration: Double) -> Double? {
         let time = songTime + offset
@@ -47,7 +53,7 @@ struct BackgroundVideo: Codable, Equatable, Sendable {
     }
 
     var valid: Bool {
-        (0...1).contains(opacity) && Self.offsets.contains(offset)
+        (0...1).contains(opacity) && (0...1).contains(blur) && Self.offsets.contains(offset)
             && (file.map { $0.isFileURL && ($0.host()?.isEmpty ?? true) && $0.path.hasPrefix("/") } ?? true)
     }
 }

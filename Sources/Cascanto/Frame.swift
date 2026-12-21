@@ -199,6 +199,7 @@ final class Frame {
 
     private(set) var items = [Instance]()
     private(set) var scoreStart = 0
+    private(set) var playheadIndex: Int?
     private(set) var animating = false
     private var effects = StrikeEffects()
     private var keys = [Vec](repeating: .zero, count: 128)
@@ -239,6 +240,7 @@ final class Frame {
                  settings: s, sample: sample)
         }
         scoreStart = items.count
+        playheadIndex = nil
         if split > 0, let page {
             let dx = w / Float(page.key.width)
             let dy = split / Float(page.key.height)
@@ -255,7 +257,10 @@ final class Frame {
             }
             let x = Float(page.cursor(tick)) * sx
             let cursor = night ? s.nocturne.cursor : s.cursor
-            add(0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split), cursor.vector * Vec(1, 1, 1, 0.72))
+            playheadIndex = items.count
+            add(
+                night ? 12 : 0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split),
+                cursor.vector * Vec(1, 1, 1, 0.72))
         } else if split > 0 && !night {
             add(0, Vec(0, 0, w, split), Vec(0.994, 0.991, 0.979, 1))
         }

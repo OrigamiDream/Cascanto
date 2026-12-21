@@ -16,9 +16,14 @@ struct BackgroundVideoTests {
         project.settings.scoreStyle = .nocturne
         project.settings.nocturne.video = video
         project.settings.nocturne.blur = 0.3
+        #expect(try Project.read(project.encoded()).settings.nocturne.video.blur == 0)
+        project.settings.nocturne.video.blur = 0.72
         let reopened = try Project.read(project.encoded())
         #expect(reopened.settings == project.settings)
-        #expect(reopened.settings.backgroundVideo == video)
+        #expect(reopened.settings.backgroundVideo?.blur == 0.72)
+        project.settings.nocturne.video.blur = -0.01
+        #expect(throws: CocoaError.self) { try project.settings.validate() }
+        project.settings.nocturne.video.blur = 0
         project.settings.scoreStyle = .paper
         #expect(project.settings.backgroundVideo == nil)
         #expect(project.settings.nocturne.video == video)
@@ -74,7 +79,7 @@ struct BackgroundVideoTests {
         }
     }
 
-    @Test func dividerProgressivelyBlursTheRollAndTheBottomOfTheScore() throws {
+    @Test func dividerSoftensTheRollAndNotationWithoutSpreadingThePlayhead() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let song = try Song(
             id: UUID(), ppq: 500, tracks: 1,
@@ -124,18 +129,34 @@ struct BackgroundVideoTests {
         #expect(active > 5)
         #expect(blue(60, 20) < 5)
 
-        // The playhead crosses the entire score, including the empty margin
-        // below the staff. Check both the loss of sharpness and lateral spread.
+        // The playhead fades straight down, without a halo or a tail below the split.
         let cursor = Int(page.image.cursor(song.map.tick(0.1)) * page.image.scale) - x
         let sharp = blue(cursor, 310)
         let middle = blue(cursor, 352)
         let edge = blue(cursor, 396)
         #expect(sharp > 160 && sharp > middle && middle > edge)
-        #expect(blue(cursor + 4, 360) > blue(cursor + 4, 310) + 4)
-        #expect(blue(cursor, 402) > blue(cursor + 60, 402))
+        #expect(blue(cursor + 4, 360) < 5 && blue(cursor - 4, 390) < 5)
+        #expect(blue(cursor, 402) == blue(cursor + 60, 402))
+
+        // Put a two-pixel stroke in the otherwise blank bottom margin. The
+        // same Gaussian should soften its sides at both depths in the band.
+        let stroke = [UInt8](repeating: 16, count: 2 * 48 * 4)
+        stroke.withUnsafeBytes {
+            page.texture.replace(
+                region: MTLRegionMake2D(940, 352, 2, 48), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8)
+        }
+        try render(page)
+        let line = 940 - x
+        for y in [378, 384] {
+            #expect(blue(line, y) < 140 && blue(line, y) > blue(line - 3, y))
+            #expect(blue(line - 3, y) > blue(line - 8, y) + 5)
+        }
+        #expect(abs(blue(line - 3, 378) - blue(line - 3, 384)) < 3)
+        #expect(blue(line, 402) < 5)
 
         settings.nocturne.blur = 0
         try render(page)
+        #expect(blue(line, 384) > 240 && blue(line - 3, 384) < 5)
         #expect(blue(cursor, 310) == sharp)
         #expect(blue(cursor, 396) >= sharp)
         #expect(blue(cursor + 4, 360) < 5)
@@ -145,7 +166,7 @@ struct BackgroundVideoTests {
 
 extension BackgroundVideoTests {
     // A one-second clip with a hard cut halfway through. No network or fixture files.
-    private func clip(at url: URL) async throws {
+    private func clip(at url: URL, darkLeftHalf: Bool = false) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(
             mediaType: .video,
@@ -175,6 +196,12 @@ extension BackgroundVideoTests {
             bytes.assumingMemoryBound(to: UInt32.self).update(
                 repeating: index < 12 ? 0xffff_ffff : 0xff80_8080,
                 count: CVPixelBufferGetBytesPerRow(pixels) * 240 / 4)
+            if darkLeftHalf {
+                for y in 0..<240 {
+                    bytes.advanced(by: CVPixelBufferGetBytesPerRow(pixels) * y)
+                        .assumingMemoryBound(to: UInt32.self).update(repeating: 0xff00_0000, count: 160)
+                }
+            }
             CVPixelBufferUnlockBaseAddress(pixels, [])
             try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(index), timescale: 24)))
         }
@@ -182,6 +209,44 @@ extension BackgroundVideoTests {
         writer.endSession(atSourceTime: CMTime(value: 1, timescale: 1))
         await writer.finishWriting()
         try #require(writer.status == .completed)
+    }
+
+    @Test func videoBlurAdjustsOnAPausedFrameIndependentlyOfTheDivider() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try await clip(at: source, darkLeftHalf: true)
+        let reader = try await VideoReader(file: source, device: device)
+        let video = try await reader.frame(at: 0)
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        let stage = Stage(width: 320, height: 240, divider: 0.5)
+        let renderer = try MetalStage(device: device)
+        let (target, pass) = try renderer.renderTarget(for: stage)
+        var settings = Settings()
+        settings.scoreStyle = .nocturne
+        settings.nocturne.video = BackgroundVideo(file: source, opacity: 1)
+        settings.nocturne.rollOpacity = 0
+        settings.nocturne.blur = 0
+        func sample(_ amount: Double, frame: VideoFrame) throws -> Int {
+            settings.nocturne.video.blur = amount
+            let command = try #require(
+                renderer.draw(
+                    stage: stage, song: song, time: 0, settings: settings, page: nil, pass: pass, video: frame))
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(157, 40, 1, 1), mipmapLevel: 0)
+            return Int(pixel[0])
+        }
+        let sharp = try sample(0, frame: video)
+        let soft = try sample(0.5, frame: video)
+        let full = try sample(1, frame: video)
+        #expect(sharp < 5 && soft > sharp + 15 && full > soft + 15)
+        settings.nocturne.blur = 1
+        #expect(try sample(1, frame: video) == full)
+        let next = try await reader.frame(at: 0.7)
+        #expect(try sample(1, frame: next) < full - 15)
+        #expect(try sample(0, frame: video) == sharp)
     }
 
     @Test func localImportAndSynchronizedMovie() async throws {
@@ -207,6 +272,7 @@ extension BackgroundVideoTests {
         var settings = Settings()
         settings.scoreStyle = .nocturne
         settings.nocturne.video = BackgroundVideo(file: file, offset: -0.5, loop: true)
+        settings.nocturne.video.blur = 0.65
         settings.look.guides = false
         settings.glow = 0
         settings.rate = 2

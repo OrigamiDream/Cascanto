@@ -128,13 +128,8 @@ struct VideoInspector: View {
                 }
             }
             if video.wrappedValue.file != nil {
-                VStack(spacing: 3) {
-                    LabeledContent(
-                        "Opacity", value: video.wrappedValue.opacity, format: .percent.precision(.fractionLength(0))
-                    )
-                    .monospacedDigit()
-                    Slider(value: video.opacity, in: 0...1).accessibilityLabel("Video opacity")
-                }
+                adjustment("Video opacity", video.opacity)
+                adjustment("Video blur", video.blur)
                 Picker("Scaling", selection: video.sizing) {
                     ForEach(BackgroundVideo.Sizing.allCases, id: \.self) { Text($0.rawValue) }
                 }.pickerStyle(.segmented)
@@ -149,6 +144,14 @@ struct VideoInspector: View {
             } else {
                 Text("Video plays silently and is included in MP4 exports. Keep the file in place for this project.")
             }
+        }
+    }
+
+    private func adjustment(_ label: String, _ amount: Binding<Double>) -> some View {
+        VStack(spacing: 3) {
+            LabeledContent(label, value: amount.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                .monospacedDigit()
+            Slider(value: amount, in: 0...1).accessibilityLabel(label)
         }
     }
 

@@ -16,11 +16,13 @@ Open the `.dmg` file and drag **Cascanto** to **Applications**.
 
 ## Score presets and background video
 
-Open the inspector’s **Score** tab. **Paper** keeps the ivory sheet. **Nocturne** shows white notation over the piano roll. Drag the handle to move the score’s lower edge without moving the keyboard or changing the speed of falling notes. Double-click the handle to reset it. In Nocturne, **Divider blur** progressively softens both the bottom of the score and the falling notes behind it. **Roll behind score** adjusts how visible the falling notes are under the staff.
+Open the inspector’s **Score** tab. **Paper** keeps the ivory sheet. **Nocturne** shows white notation over the piano roll. Drag the handle to move the score’s lower edge without moving the keyboard or changing the speed of falling notes. Double-click the handle to reset it.
+
+In Nocturne, **Divider blur** applies a Gaussian blur to the bottom of the score and progressively softens the falling notes behind it. The playhead fades at the divider without widening. **Roll behind score** adjusts how visible the falling notes are under the staff.
 
 Drop a local movie onto the performance or choose one under **Background video**. Use **Add Link** to import a direct HTTPS video file, such as a [Vimeo MP4 link](https://help.vimeo.com/hc/en-us/articles/12426150952593-How-to-access-my-video-s-direct-links). YouTube watch pages can’t be used because [YouTube prohibits overlays on its embedded player](https://developers.google.com/youtube/terms/required-minimum-functionality#overlays-and-frames).
 
-The video starts at 50% opacity and follows the song silently during playback and MP4 export. **Fill** crops to the window, **Fit** shows the whole frame, and **Loop video** repeats short clips. A positive **Offset** skips ahead in the video. A negative offset delays the video by that many seconds of song time.
+The video starts at 50% opacity and follows the song silently during playback and MP4 export. Adjust **Video blur** to soften just the movie, or set it to 0% for a sharp picture. **Fill** crops to the window, **Fit** shows the whole frame, and **Loop video** repeats short clips. A positive **Offset** skips ahead in the video. A negative offset delays the video by that many seconds of song time.
 
 The project remembers the file location. Keep local movies in place. Link imports are saved in `~/Library/Application Support/Cascanto/Backgrounds` for offline use. **Show in Finder** locates the file. Removing a video from the project leaves the file on disk.
 

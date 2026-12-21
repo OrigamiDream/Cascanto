@@ -72,7 +72,8 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
                              constant Backdrop& bg [[buffer(2)]],
                              texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]],
                              texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]],
-                             texture2d<float> scoreEdge [[texture(4)]]) {
+                             texture2d<float> scoreEdge [[texture(4)]],
+                             texture2d<float> filteredScore [[texture(5)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv=in.uv, size=in.size;
     float2 p=(uv-0.5)*2.0;
@@ -80,6 +81,15 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
     int kind=int(in.params.x);
     float amp=in.params.y;
     if(kind==0) return float4(c.rgb*c.a,c.a);
+    if(kind==12) {
+        // Keep the playhead one width all the way to the divider.
+        if (bg.blurRadius > 0) {
+            float span = min(view.split * 0.22, view.size.y * 0.095);
+            float fade = min(span, bg.blurRadius * 6.0) * bg.rollFade;
+            c.a *= smoothstep(0.0, max(1.0,fade), view.split - in.position.y);
+        }
+        return float4(c.rgb*c.a,c.a);
+    }
     if(kind==1) {
         float4 printed = paper.sample(linearSampler,uv);
         if(in.params.z == 0) return printed;
@@ -113,16 +123,16 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
             float visibility = mix(1.0,bg.rollOpacity,depth) * smoothstep(0.0,1.0,bg.rollFade);
             base = base*(1-layer.a*visibility) + layer.rgb*visibility;
 
-            // The score softens in the opposite direction to the roll.
-            // Composite all its ink together, including highlights and cursor.
+            // Blend in a single fixed-sigma Gaussian at the lower edge.
+            // No notation is sampled or painted on the far side of the split.
             float stripHeight = float(scoreEdge.get_height());
-            float distance = abs(in.position.y - view.split);
-            if (stripHeight > 1 && distance < stripHeight * 0.5) {
-                float2 edgeUV = float2(uv.x, 0.5 + (in.position.y - view.split) / stripHeight);
-                float span = min(view.split * 0.22, stripHeight * 0.5);
-                float strength = 1 - smoothstep(0.0, span, distance);
-                float radius = strength * bg.blurRadius * bg.rollFade;
-                float4 ink = softenedLayer(scoreEdge,edgeUV,float2(view.size.x,stripHeight),radius);
+            float distance = view.split - in.position.y;
+            if (stripHeight > 1 && distance > 0 && distance < stripHeight) {
+                float2 edgeUV = float2(uv.x, 1.0 - distance / stripHeight);
+                float amount = (1.0 - smoothstep(0.35, 0.92, distance / stripHeight)) * bg.rollFade;
+                float4 ink = mix(scoreEdge.sample(linearSampler,edgeUV),
+                                 filteredScore.sample(linearSampler,edgeUV),amount);
+                ink *= smoothstep(0.0, max(1.0, bg.blurRadius * bg.rollFade), distance);
                 base = base*(1-ink.a) + ink.rgb;
             }
         }
