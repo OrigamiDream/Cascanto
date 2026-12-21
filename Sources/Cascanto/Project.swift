@@ -132,7 +132,7 @@ enum InstrumentMode: String, Codable, CaseIterable, Sendable {
 
 struct Settings: Codable, Equatable, Sendable {
     var score = ScoreOptions()
-    // Presentation doesn't change engraving. Keep it out of the page cache key.
+    // Nocturne's lower margin is reflected in the engraved page height.
     private var scorePreset: ScoreStyle?
     var scoreStyle: ScoreStyle {
         get { scorePreset ?? .paper }

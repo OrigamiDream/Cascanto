@@ -2,7 +2,7 @@
 using namespace metal;
 struct Item { float4 rect, color, edge, params; };
 struct View { float2 size; float strike; float split; };
-struct Backdrop { float4 videoX, videoY; float videoOpacity, blurRadius, rollOpacity, rollFade; };
+struct Backdrop { float4 videoX, videoY; float videoOpacity, blurRadius, rollOpacity, rollFade, margin; };
 struct Varying {
     float4 position [[position]];
     float2 uv;
@@ -51,43 +51,56 @@ float blurredBar(float2 offset, float2 halfBar, float sigma) {
     return coverage.x*coverage.y;
 }
 
-// A continuous mip level gives the blur a resolution-independent radius.
-// Filter across neighboring texels as well to soften the mip grid on bright bars.
-float4 softenedLayer(texture2d<float> layer, float2 uv, float2 size, float radius) {
-    constexpr sampler mip(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-    if (radius < 0.01) return layer.sample(mip,uv,level(0.0));
-    float lod = log2(1.0 + radius);
-    float2 step = radius * 0.7 / size;
-    float4 c = layer.sample(mip,uv,level(lod)) * 0.25;
-    for (int i = -1; i <= 1; i += 2) {
-        c += layer.sample(mip,uv+float2(i,0)*step,level(lod)) * 0.125;
-        c += layer.sample(mip,uv+float2(0,i)*step,level(lod)) * 0.125;
-        c += layer.sample(mip,uv+float2(i,1)*step,level(lod)) * 0.0625;
-        c += layer.sample(mip,uv+float2(i,-1)*step,level(lod)) * 0.0625;
-    }
-    return c;
+// Reconstruct the Gaussian pyramid with a cubic B-spline. Each coarser
+// level keeps the even pixels of the last, so align their centers before
+// blending. Otherwise bright vertical bars drift sideways as the radius grows.
+float4 rollLevel(texture2d<float> roll, float2 pixel, uint mip) {
+    constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::nearest);
+    float2 size = float2(roll.get_width(mip),roll.get_height(mip));
+    if (mip == 0) return roll.sample(linear,pixel/size,level(0.0));
+    float2 p = (pixel-0.5) * exp2(-float(mip));
+    float2 t = fract(p), u = 1.0-t;
+    float2 w0 = u*u*u/6.0, w3 = t*t*t/6.0;
+    float2 w1 = (4.0-6.0*t*t+3.0*t*t*t)/6.0;
+    float2 w2 = (4.0-6.0*u*u+3.0*u*u*u)/6.0;
+    // Combine neighboring taps into four hardware bilinear reads.
+    float2 lo = (floor(p)-0.5+w1/(w0+w1))/size;
+    float2 hi = (floor(p)+1.5+w3/(w2+w3))/size;
+    float2 blend = w2+w3;
+    return mix(mix(roll.sample(linear,lo,level(mip)),roll.sample(linear,float2(hi.x,lo.y),level(mip)),blend.x),
+               mix(roll.sample(linear,float2(lo.x,hi.y),level(mip)),roll.sample(linear,hi,level(mip)),blend.x),
+               blend.y);
+}
+
+float4 progressiveRoll(texture2d<float> roll, float2 pixel, float radius) {
+    if (radius < 0.01) return rollLevel(roll,pixel,0);
+    float lod = 0.5 * log2(1.0 + radius*radius);
+    uint base = uint(lod);
+    return mix(rollLevel(roll,pixel,base),rollLevel(roll,pixel,base+1),fract(lod));
+}
+
+// Vertical convolution of a line ending at the origin with a fixed Gaussian.
+// Its integral is the normal CDF. There is no horizontal spread.
+float gaussianStep(float x) {
+    x = clamp(x,-4.0,4.0);
+    return 0.5 + 0.5*tanh(0.797885*x*(1.0+0.044715*x*x));
 }
 
 fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buffer(1)]],
                              constant Backdrop& bg [[buffer(2)]],
                              texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]],
-                             texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]],
-                             texture2d<float> scoreEdge [[texture(4)]],
-                             texture2d<float> filteredScore [[texture(5)]]) {
+                             texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv=in.uv, size=in.size;
     float2 p=(uv-0.5)*2.0;
     float4 c=in.color;
     int kind=int(in.params.x);
     float amp=in.params.y;
+    float tip = min(bg.margin*0.5,max(0.0,bg.blurRadius)*2.0);
+    float midpoint = view.split - tip;
     if(kind==0) return float4(c.rgb*c.a,c.a);
     if(kind==12) {
-        // Keep the playhead one width all the way to the divider.
-        if (bg.blurRadius > 0) {
-            float span = min(view.split * 0.22, view.size.y * 0.095);
-            float fade = min(span, bg.blurRadius * 6.0) * bg.rollFade;
-            c.a *= smoothstep(0.0, max(1.0,fade), view.split - in.position.y);
-        }
+        if (tip > 0) c.a *= gaussianStep((midpoint-in.position.y)/(tip/3.0));
         return float4(c.rgb*c.a,c.a);
     }
     if(kind==1) {
@@ -116,25 +129,14 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
             if(all(v >= 0) && all(v <= 1)) base = mix(base,video.sample(linearSampler,v).rgb,bg.videoOpacity);
         }
         if(bg.blurRadius >= 0) {
-            float band = min(view.split,view.size.y*0.095);
-            float depth = 1-smoothstep(view.split-band,view.split+band*0.45,in.position.y);
-            float4 layer = softenedLayer(roll,uv,view.size,depth*bg.blurRadius);
+            // The roll passes continuously through the cursor's midpoint.
+            // There is no change of filter or opacity at the divider.
+            float spread = max(1.0,min(view.split*0.13,view.size.y*0.041));
+            float depth = gaussianStep((midpoint-in.position.y)/spread);
+            float4 layer = progressiveRoll(roll,in.position.xy,depth*bg.blurRadius);
             // Keep motion visible through the glass, with enough contrast for the score.
             float visibility = mix(1.0,bg.rollOpacity,depth) * smoothstep(0.0,1.0,bg.rollFade);
             base = base*(1-layer.a*visibility) + layer.rgb*visibility;
-
-            // Blend in a single fixed-sigma Gaussian at the lower edge.
-            // No notation is sampled or painted on the far side of the split.
-            float stripHeight = float(scoreEdge.get_height());
-            float distance = view.split - in.position.y;
-            if (stripHeight > 1 && distance > 0 && distance < stripHeight) {
-                float2 edgeUV = float2(uv.x, 1.0 - distance / stripHeight);
-                float amount = (1.0 - smoothstep(0.35, 0.92, distance / stripHeight)) * bg.rollFade;
-                float4 ink = mix(scoreEdge.sample(linearSampler,edgeUV),
-                                 filteredScore.sample(linearSampler,edgeUV),amount);
-                ink *= smoothstep(0.0, max(1.0, bg.blurRadius * bg.rollFade), distance);
-                base = base*(1-ink.a) + ink.rgb;
-            }
         }
         return float4(base,1);
     }

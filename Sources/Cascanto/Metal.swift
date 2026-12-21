@@ -19,13 +19,11 @@ final class MetalStage {
     private let slots = DispatchSemaphore(value: 3)
     private let blank: MTLTexture
     private var rollLayer: MTLTexture?
-    private var scoreEdge: MTLTexture?
-    private var scoreBlur = GaussianLayer()
+    private let rollPyramid: MPSImageGaussianPyramid
     private var videoBlur = GaussianLayer()
     private weak var blurredFrame: VideoFrame?
 
-    // Keep the original texture intact. The score needs both versions for
-    // compositing, and the decoder can return the same video frame repeatedly.
+    // A paused decoder can return the same immutable frame repeatedly.
     private struct GaussianLayer {
         private var filter: MPSImageGaussianBlur?
         private(set) var output: MTLTexture?
@@ -58,6 +56,7 @@ final class MetalStage {
         var blurRadius: Float = -1
         var rollOpacity: Float = 0
         var rollFade: Float = 1
+        var margin: Float = 0
     }
 
     struct Page {
@@ -68,6 +67,8 @@ final class MetalStage {
 
     init(device: MTLDevice) throws {
         self.device = device
+        rollPyramid = MPSImageGaussianPyramid(device: device)
+        rollPyramid.edgeMode = .clamp
         let source = try String(contentsOf: Assets.root.appendingPathComponent("Cascanto.metal"), encoding: .utf8)
         let lib = try device.makeLibrary(source: source, options: nil)
         let desc = MTLRenderPipelineDescriptor()
@@ -131,11 +132,11 @@ final class MetalStage {
         return texture
     }
 
-    private func layer(reusing texture: MTLTexture?, width: Int, height: Int, mipmapped: Bool = false) -> MTLTexture? {
+    private func layer(reusing texture: MTLTexture?, width: Int, height: Int) -> MTLTexture? {
         if let texture, texture.width == width && texture.height == height { return texture }
         let d = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: mipmapped)
-        d.usage = [.renderTarget, .shaderRead]
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: true)
+        d.usage = [.renderTarget, .shaderRead, .shaderWrite, .pixelFormatView]
         d.storageMode = .private
         return device.makeTexture(descriptor: d)
     }
@@ -168,8 +169,6 @@ final class MetalStage {
             enc.setFragmentTexture(page?.masks ?? blank, index: 1)
             enc.setFragmentTexture(composite ? rollLayer ?? blank : blank, index: 2)
             enc.setFragmentTexture(composite ? videoBlur.output ?? video?.texture ?? blank : blank, index: 3)
-            enc.setFragmentTexture(composite ? scoreEdge ?? blank : blank, index: 4)
-            enc.setFragmentTexture(composite ? scoreBlur.output ?? blank : blank, index: 5)
             return enc
         }
         func draw(_ range: Range<Int>, on enc: MTLRenderCommandEncoder) {
@@ -178,51 +177,29 @@ final class MetalStage {
                                instanceCount: range.count, baseInstance: range.lowerBound)
         }
 
-        func drawLayer(_ texture: MTLTexture, range: Range<Int>, offsetY: Int = 0) -> Bool {
-            let layerPass = renderPass(for: texture)
+        if settings.scoreStyle == .nocturne && stage.split > 0 && stage.split < stage.height {
+            rollLayer = layer(reusing: rollLayer, width: stage.width, height: stage.height)
+            guard let rollLayer else { return nil }
+            let layerPass = renderPass(for: rollLayer)
             layerPass.colorAttachments[0].loadAction = .clear
             layerPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-            guard let layer = encoder(layerPass) else { return false }
-            layer.setViewport(MTLViewport(
-                originX: 0, originY: Double(offsetY), width: Double(stage.width), height: Double(stage.height),
-                znear: 0, zfar: 1))
-            draw(range, on: layer)
+            guard let layer = encoder(layerPass) else { return nil }
+            draw(1..<frame.scoreStart, on: layer)
             layer.endEncoding()
-            return true
-        }
 
-        let playhead = (frame.playheadIndex ?? frame.items.count)..<frame.items.count
-        let notation = frame.scoreStart..<playhead.lowerBound
-        var sharpHeight = stage.split
-        if settings.scoreStyle == .nocturne && stage.split > 0 && stage.split < stage.height {
-            rollLayer = layer(reusing: rollLayer, width: stage.width, height: stage.height, mipmapped: true)
-            guard let rollLayer, drawLayer(rollLayer, range: 1..<frame.scoreStart) else { return nil }
-
-            // Filter only the lower margin of the notation. Draw the playhead
-            // separately so the filter never widens its tip.
+            // A single pyramid supplies every radius across the split. The
+            // score and its playhead are drawn separately over the result.
             backdrop.blurRadius = uniforms.height * 0.028 * Float(settings.nocturne.blur)
             backdrop.rollOpacity = Float(settings.nocturne.rollOpacity)
-            backdrop.rollFade = min(1, (1 - uniforms.split / uniforms.height) / 0.08)
-            let band = Int(ceil(min(Double(stage.split) * 0.22, Double(stage.height) * 0.095)))
-            if backdrop.blurRadius > 0 && band > 1 && !notation.isEmpty {
-                sharpHeight = stage.split - band
-                scoreEdge = layer(reusing: scoreEdge, width: stage.width, height: band)
-                guard let scoreEdge, drawLayer(scoreEdge, range: notation, offsetY: -sharpHeight),
-                    scoreBlur.encode(scoreEdge, sigma: max(0.25, backdrop.blurRadius * 0.25), on: command)
-                else { return nil }
-            } else {
-                scoreEdge = nil
-                scoreBlur = GaussianLayer()
-            }
+            backdrop.rollFade = Float(stage.rollFade)
+            backdrop.margin = Float(stage.split - stage.notationHeight(for: settings.scoreStyle))
             if backdrop.blurRadius > 0 {
-                guard let blit = command.makeBlitCommandEncoder() else { return nil }
-                blit.generateMipmaps(for: rollLayer)
-                blit.endEncoding()
+                var texture = rollLayer
+                guard rollPyramid.encode(commandBuffer: command, inPlaceTexture: &texture, fallbackCopyAllocator: nil)
+                else { return nil }
             }
         } else {
             rollLayer = nil
-            scoreEdge = nil
-            scoreBlur = GaussianLayer()
         }
         let options = settings.backgroundVideo
         if let video, let options {
@@ -242,12 +219,8 @@ final class MetalStage {
         guard let enc = encoder(pass, composite: true) else { return nil }
         if rollLayer != nil {
             draw(0..<1, on: enc)
-            if sharpHeight > 0 {
-                enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: stage.width, height: sharpHeight))
-                draw(notation, on: enc)
-            }
             enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: stage.width, height: stage.split))
-            draw(playhead, on: enc)
+            draw(frame.scoreStart..<frame.items.count, on: enc)
         } else {
             draw(frame.items.indices, on: enc)
         }
@@ -379,7 +352,7 @@ actor ProjectPreviewRenderer {
         let settings = project.settings
         let stage = Stage(width: 768, height: 432, divider: settings.divider)
         let highlight = try Self.highlight(in: song, settings: settings)
-        let key = stage.key(song: song, tick: highlight?.tick ?? 0, options: settings.score)
+        let key = stage.key(song: song, tick: highlight?.tick ?? 0, options: settings.score, style: settings.scoreStyle)
         let page = try key.map { try renderer.upload(Engraver().render(song: song, key: $0)) }
         try Task.checkCancellation()
         return try renderer.still(stage: stage, song: song, time: highlight?.start ?? 0, settings: settings, page: page)
@@ -394,11 +367,12 @@ actor ProjectPreviewRenderer {
         settings.score.annotate = false
         settings.keys = .fit
         let time = song.notes.first?.start ?? 0
-        guard let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score) else { return [:] }
-        let page = try renderer.upload(Engraver().render(song: song, key: key))
         var images = [ScoreStyle: CGImage]()
         for style in ScoreStyle.allCases {
             settings.scoreStyle = style
+            guard let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score, style: style)
+            else { continue }
+            let page = try renderer.upload(Engraver().render(song: song, key: key))
             images[style] = try renderer.still(stage: stage, song: song, time: time, settings: settings, page: page)
         }
         return images

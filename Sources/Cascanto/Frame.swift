@@ -73,11 +73,24 @@ struct Stage {
         self.height = height
         split = Int((Double(height) * divider).rounded())
     }
-    func key(song: Song, tick: Int, options: ScoreOptions) -> SystemKey? {
+
+    // Return the bottom margin to the score as the roll collapses.
+    var rollFade: Double { min(1, Double(height - split) / (0.08 * Double(max(1, height)))) }
+
+    // Lay out the entire system, including pedal marks and captions, above
+    // the transition. Keep that space stable while adjusting blur strength.
+    func notationHeight(for style: ScoreStyle) -> Int {
+        guard style == .nocturne else { return split }
+        let margin = min(Double(split) * 0.10, Double(height) * 0.05 * rollFade)
+        return split - Int(margin.rounded())
+    }
+
+    func key(song: Song, tick: Int, options: ScoreOptions, style: ScoreStyle = .paper) -> SystemKey? {
         guard split > 0 else { return nil }
         let lead = song.firstBar(options)
         let first = lead + max(0, song.bar(tick) - lead) / options.pageStride * options.pageStride
-        return SystemKey(id: song.revision, first: first, width: width, height: split, options: options)
+        return SystemKey(
+            id: song.revision, first: first, width: width, height: notationHeight(for: style), options: options)
     }
 }
 
@@ -199,7 +212,6 @@ final class Frame {
 
     private(set) var items = [Instance]()
     private(set) var scoreStart = 0
-    private(set) var playheadIndex: Int?
     private(set) var animating = false
     private var effects = StrikeEffects()
     private var keys = [Vec](repeating: .zero, count: 128)
@@ -240,13 +252,13 @@ final class Frame {
                  settings: s, sample: sample)
         }
         scoreStart = items.count
-        playheadIndex = nil
         if split > 0, let page {
+            let notationHeight = Float(stage.notationHeight(for: s.scoreStyle))
             let dx = w / Float(page.key.width)
-            let dy = split / Float(page.key.height)
+            let dy = notationHeight / Float(page.key.height)
             let sx = Float(page.scale) * dx
             let resize = Vec(dx, dy, dx, dy)
-            add(1, Vec(0, 0, w, split), .zero, Float(NoteheadMasks.ink), night ? 1 : 0)
+            add(1, Vec(0, 0, w, notationHeight), .zero, Float(NoteheadMasks.ink), night ? 1 : 0)
             let highlight = night ? s.nocturne.highlight : s.highlight
             page.visitActive(at: tick) { head in
                 let stamp = page.masks.placement(head, scale: page.scale)
@@ -257,7 +269,6 @@ final class Frame {
             }
             let x = Float(page.cursor(tick)) * sx
             let cursor = night ? s.nocturne.cursor : s.cursor
-            playheadIndex = items.count
             add(
                 night ? 12 : 0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split),
                 cursor.vector * Vec(1, 1, 1, 0.72))

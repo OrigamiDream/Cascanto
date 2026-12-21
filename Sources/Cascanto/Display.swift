@@ -179,7 +179,8 @@ struct Display: NSViewRepresentable {
             width: Int(drawableSize.width), height: Int(drawableSize.height), divider: split.displayedFraction)
         // Frame scales the page to each intermediate height without re-engraving it.
         let layout = Stage(width: stage.width, height: stage.height, divider: split.pageFraction)
-        let key = layout.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
+        let key = layout.key(
+            song: song, tick: Int(song.map.tick(time)), options: settings.score, style: settings.scoreStyle)
         let image = page(key, song)
         var video: VideoFrame?
         if let options = settings.backgroundVideo {

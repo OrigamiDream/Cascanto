@@ -79,7 +79,33 @@ struct BackgroundVideoTests {
         }
     }
 
-    @Test func dividerSoftensTheRollAndNotationWithoutSpreadingThePlayhead() throws {
+    @Test func nocturneReservesRoomBelowThePageWhileResizing() throws {
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        var settings = Settings()
+        settings.scoreStyle = .nocturne
+        let frame = Frame()
+        let layout = Stage(width: 3060, height: 1454, divider: 648.0 / 1454)
+        let key = try #require(layout.key(song: song, tick: 0, options: settings.score, style: .nocturne))
+        #expect(key.height == 583)
+        let page = try Engraver().render(song: song, key: key)
+
+        // During a drag the view reuses the old page until engraving catches up.
+        for divider in [0.12, 0.3, 648.0 / 1454, 0.7, 0.98, 1] {
+            let stage = Stage(width: layout.width, height: layout.height, divider: divider)
+            let paper = try #require(stage.key(song: song, tick: 0, options: settings.score, style: .paper))
+            let night = try #require(stage.key(song: song, tick: 0, options: settings.score, style: .nocturne))
+            #expect(paper.height == stage.split)
+            #expect(divider == 1 ? night.height == stage.split : night.height < stage.split)
+            for blur in [0.0, 0.6, 1.0] {
+                settings.nocturne.blur = blur
+                _ = frame.make(stage: stage, song: song, time: 0.1, settings: settings, page: page)
+                #expect(frame.items[frame.scoreStart].rect.w == Float(night.height))
+                #expect(frame.items.last?.rect.w == Float(stage.split))
+            }
+        }
+    }
+
+    @Test func dividerSoftensTheBackdropAndKeepsTheLowestNotationSharp() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let song = try Song(
             id: UUID(), ppq: 500, tracks: 1,
@@ -111,9 +137,14 @@ struct BackgroundVideoTests {
         try render(nil)
         #expect(blue(0, 320) > blue(60, 320))
         #expect(blue(0, 320) < blue(0, 400) && blue(0, 400) < blue(0, 460))
+        // A sustained bar should brighten continuously through the entire
+        // margin, including the rows immediately on either side of the split.
+        let column = (340...422).map { blue(0, $0) }
+        let changes = zip(column, column.dropFirst()).map { $1 - $0 }
+        #expect(changes.allSatisfy { (-1...6).contains($0) })
         // With no bloom, any light outside the bar is actual spatial blur.
         #expect(blue(12, 390) > blue(12, 460) + 4)
-        let key = try #require(stage.key(song: song, tick: 0, options: settings.score))
+        let key = try #require(stage.key(song: song, tick: 0, options: settings.score, style: .nocturne))
         let page = try renderer.upload(Engraver().render(song: song, key: key))
         try render(page)
         var data = [UInt8](repeating: 0, count: stage.width * stage.split * 4)
@@ -132,31 +163,32 @@ struct BackgroundVideoTests {
         // The playhead fades straight down, without a halo or a tail below the split.
         let cursor = Int(page.image.cursor(song.map.tick(0.1)) * page.image.scale) - x
         let sharp = blue(cursor, 310)
-        let middle = blue(cursor, 352)
+        let middle = blue(cursor, 380)
         let edge = blue(cursor, 396)
         #expect(sharp > 160 && sharp > middle && middle > edge)
+        // The cursor's Gaussian is centered halfway down the margin. At
+        // one standard deviation on each side the coverage is 84% and 16%.
+        #expect(abs(Double(blue(cursor, 373)) / Double(sharp) - 0.84) < 0.04)
+        #expect(abs(Double(blue(cursor, 386)) / Double(sharp) - 0.16) < 0.04)
         #expect(blue(cursor + 4, 360) < 5 && blue(cursor - 4, 390) < 5)
         #expect(blue(cursor, 402) == blue(cursor + 60, 402))
 
-        // Put a two-pixel stroke in the otherwise blank bottom margin. The
-        // same Gaussian should soften its sides at both depths in the band.
-        let stroke = [UInt8](repeating: 16, count: 2 * 48 * 4)
+        // A stroke touching the final row of the engraving must stay sharp
+        // even at maximum blur. No ink should bleed into the reserved margin.
+        let stroke = [UInt8](repeating: 16, count: 2 * 16 * 4)
         stroke.withUnsafeBytes {
             page.texture.replace(
-                region: MTLRegionMake2D(940, 352, 2, 48), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: 8)
+                region: MTLRegionMake2D(940, key.height - 16, 2, 16), mipmapLevel: 0,
+                withBytes: $0.baseAddress!, bytesPerRow: 8)
         }
-        try render(page)
         let line = 940 - x
-        for y in [378, 384] {
-            #expect(blue(line, y) < 140 && blue(line, y) > blue(line - 3, y))
-            #expect(blue(line - 3, y) > blue(line - 8, y) + 5)
+        for blur in [0.6, 1.0, 0.0] {
+            settings.nocturne.blur = blur
+            try render(page)
+            #expect(blue(line, key.height - 1) > 240)
+            #expect(blue(line - 1, key.height - 1) < 5)
+            #expect(blue(line, key.height) < 5 && blue(line, stage.split - 1) < 5)
         }
-        #expect(abs(blue(line - 3, 378) - blue(line - 3, 384)) < 3)
-        #expect(blue(line, 402) < 5)
-
-        settings.nocturne.blur = 0
-        try render(page)
-        #expect(blue(line, 384) > 240 && blue(line - 3, 384) < 5)
         #expect(blue(cursor, 310) == sharp)
         #expect(blue(cursor, 396) >= sharp)
         #expect(blue(cursor + 4, 360) < 5)
