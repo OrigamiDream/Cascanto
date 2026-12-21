@@ -1,5 +1,6 @@
 import CoreText
 import Foundation
+import Synchronization
 
 struct SystemKey: Hashable, Sendable {
     let id: UUID, first: Int, width: Int, height: Int, options: ScoreOptions
@@ -394,11 +395,19 @@ private final class Paper {
         ctx.fillPath()
         ctx.restoreGState()
     }
+    // The current page, next page and preset previews can all start at once.
+    // Resolve each face once, avoiding concurrent synchronous font registry
+    // requests from every engraving task. Only the point size varies by label.
+    private static let roman = Mutex(CTFontCreateWithName("TimesNewRomanPSMT" as CFString, 12, nil))
+    private static let italic = Mutex(CTFontCreateWithName("TimesNewRomanPS-ItalicMT" as CFString, 12, nil))
+
     private func text(
         _ string: String, _ x: Double, _ y: Double, _ size: Double = 1.28, italic: Bool = false, right: Bool = false,
         centered: Bool = false, fit: Bool = false
     ) {
-        let f = CTFontCreateWithName((italic ? "TimesNewRomanPS-ItalicMT" : "TimesNewRomanPSMT") as CFString, size, nil)
+        let f = italic
+            ? Self.italic.withLock { CTFontCreateCopyWithAttributes($0, size, nil, nil) }
+            : Self.roman.withLock { CTFontCreateCopyWithAttributes($0, size, nil, nil) }
         let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): f]
         let l = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
         ctx.saveGState()
