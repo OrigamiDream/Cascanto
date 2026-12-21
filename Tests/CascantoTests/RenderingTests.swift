@@ -34,6 +34,28 @@ struct RenderingTests {
         #expect(!frame.animating)
     }
 
+    @Test func keyHeightTracksTheFullSliderRangeAtAnyWindowWidth() throws {
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        let frame = Frame()
+        var settings = Settings()
+        for (width, height) in [(720, 960), (1920, 1080), (3060, 1454)] {
+            for divider in [0.0, 0.45] {
+                let stage = Stage(width: width, height: height, divider: divider)
+                for percent in 10...45 {
+                    settings.look.keyHeight = Double(percent) / 100
+                    let view = frame.make(stage: stage, song: song, time: 0, settings: settings, page: nil)
+                    let white = try #require(frame.items.first { $0.params.x == 6 })
+                    let black = try #require(frame.items.first { $0.params.x == 7 })
+                    let expected = Float(height * percent) / 100
+                    try #require(abs(white.rect.w - expected) < 0.001)
+                    #expect(abs(black.rect.w - expected * 0.64) < 0.001)
+                    #expect(white.rect.y == view.strike && black.rect.y == view.strike)
+                    #expect(abs(view.strike + expected - Float(height)) < 0.001)
+                }
+            }
+        }
+    }
+
     @Test func alignmentAndRanges() {
         let full = PianoLayout(range: .automatic, extent: 0...127, width: 1520)
         #expect(full.pitches == 0...127)
@@ -245,13 +267,13 @@ struct RenderingTests {
             target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x + dx, y, 1, 1), mipmapLevel: 0)
             return Int(pixel[0])
         }
-        // With a full-height roll, the strike line is at 683.52 and the
-        // divider only occludes the top of the falling note.
-        try render(2.1 - (683.52 - 396) / (683.52 / settings.fallTime))
+        // Position the leading edge four pixels above the divider.
+        let strike = Double(stage.height) * (1 - settings.look.keyHeight)
+        try render(2.1 - (strike - 396) / (strike / settings.fallTime))
         #expect(blue(0, 400) > blue(32, 400) + 10)
         #expect(blue(0, 399) == blue(32, 399))
-        try render(2.05)  // The visible bar now spans y = 400...666.
-        for y in [420, 520, 620] {
+        try render(2.05)  // The visible bar now spans y = 400...624.
+        for y in [420, 520, 600] {
             #expect(blue(6, y) > blue(12, y) && blue(12, y) > blue(32, y))
         }
         settings.glow = 0

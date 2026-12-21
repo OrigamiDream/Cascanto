@@ -242,7 +242,7 @@ final class Frame {
         let night = s.scoreStyle == .nocturne
         // The roll has its own full-window coordinate system. Dragging the
         // overlay must never move the strike line or change the falling speed.
-        let keyboard = max(1, min(h * Float(s.look.keyHeight), w * 0.112))
+        let keyboard = max(1, h * Float(s.look.keyHeight))
         let strike = split == h ? h : h - keyboard
         if night || split < h {
             add(3, Vec(0, 0, w, night ? h : strike), s.look.background.vector)
