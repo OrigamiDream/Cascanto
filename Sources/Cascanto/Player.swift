@@ -10,6 +10,7 @@ import Observation
     var inspector = false
     var inspectorTab = InspectorTab.roll
     let export = ExportSession()
+    let videoImport = VideoImport()
     var playlist = false
     var project = Project() {
         didSet {

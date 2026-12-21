@@ -38,6 +38,13 @@ struct Studio: View {
         .background(.background)
         .overlay { if over { RoundedRectangle(cornerRadius: 9).stroke(.tint, lineWidth: 5).allowsHitTesting(false) } }
         .dropDestination(for: URL.self) { urls, _ in
+            if player.settings.scoreStyle == .nocturne, urls.count == 1, let file = urls.first, file.isFileURL,
+                UTType(filenameExtension: file.pathExtension)?.conforms(to: .movie) == true,
+                player.videoImport.task == nil
+            {
+                player.videoImport.add(file, to: player)
+                return true
+            }
             let files = urls.filter(SongFile.recognizes)
             guard !files.isEmpty else { return false }
             player.add(files)
@@ -355,18 +362,21 @@ private struct RateSlider: View {
     }
 }
 
-private struct RollPresets: View {
-    @Binding var settings: Settings
-    @State private var images = [RollStyle: CGImage]()
-    private static let previews = Task { try? await ProjectPreviewRenderer().rollPresets() }
+private struct PresetGrid<Style: CaseIterable & RawRepresentable & Hashable & Sendable>: View
+where Style.RawValue == String {
+    let label: String
+    let selection: Style
+    let previews: Task<[Style: CGImage]?, Never>
+    let choose: (Style) -> Void
+    @State private var images = [Style: CGImage]()
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
-            ForEach(RollStyle.allCases, id: \.self) { style in
-                let selected = settings.style == style
+            ForEach(Array(Style.allCases), id: \.self) { style in
+                let selected = selection == style
                 let shape = RoundedRectangle(cornerRadius: 8)
                 Button {
-                    if !selected { settings.chooseStyle(style) }
+                    if !selected { choose(style) }
                 } label: {
                     VStack(spacing: 0) {
                         Rectangle().fill(.quaternary).aspectRatio(2, contentMode: .fit)
@@ -398,8 +408,8 @@ private struct RollPresets: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Piano roll preset")
-        .task { images = await Self.previews.value ?? [:] }
+        .accessibilityLabel(label)
+        .task { images = await previews.value ?? [:] }
     }
 }
 
@@ -408,6 +418,8 @@ enum InspectorTab {
 }
 
 struct Inspector: View {
+    private static let rollPreviews = Task { try? await ProjectPreviewRenderer().rollPresets() }
+    private static let scorePreviews = Task { try? await ProjectPreviewRenderer().scorePresets() }
     @Bindable var player: Player
     var editingDefaults = false
     @State private var confirmReset = false
@@ -482,7 +494,9 @@ struct Inspector: View {
     }
     @ViewBuilder var roll: some View {
         Section("Piano roll") {
-            RollPresets(settings: $player.settings)
+            PresetGrid(label: "Piano roll preset", selection: player.settings.style, previews: Self.rollPreviews) {
+                player.settings.chooseStyle($0)
+            }
             Picker("Keyboard", selection: $player.settings.keys) {
                 ForEach(KeyRange.allCases, id: \.self) { Text($0.rawValue) }
             }
@@ -521,6 +535,23 @@ struct Inspector: View {
         }
     }
     @ViewBuilder var notation: some View {
+        Section("Score preset") {
+            PresetGrid(label: "Score preset", selection: player.settings.scoreStyle, previews: Self.scorePreviews) {
+                player.settings.scoreStyle = $0
+            }
+            if player.settings.scoreStyle == .nocturne {
+                percentage("Divider blur", $player.settings.nocturne.blur, 0...1)
+                percentage("Roll behind score", $player.settings.nocturne.rollOpacity, 0...1)
+                color("Active notes", $player.settings.nocturne.highlight)
+                color("Playhead", $player.settings.nocturne.cursor)
+            } else {
+                color("Active notes", $player.settings.highlight)
+                color("Playhead", $player.settings.cursor)
+            }
+        }
+        if player.settings.scoreStyle == .nocturne && !editingDefaults {
+            VideoInspector(player: player, session: player.videoImport)
+        }
         Section(player.song?.written == nil ? "Grand staff" : "Written score") {
             Stepper("Measures   \(player.settings.score.bars)", value: $player.settings.score.bars, in: 2...8)
             if player.song?.written == nil {
@@ -537,8 +568,6 @@ struct Inspector: View {
             }
             Toggle("Skip silent lead-in on score", isOn: $player.settings.score.skipLead)
             Toggle("Tempo, markers and pedal", isOn: $player.settings.score.annotate)
-            color("Active notes", $player.settings.highlight)
-            color("Playhead", $player.settings.cursor)
         }
         Section("Workspace") {
             Toggle("Playback summary", isOn: $player.settings.showSummary)
@@ -547,8 +576,13 @@ struct Inspector: View {
             Button("Reset notation") {
                 var settings = player.settings
                 settings.score = ScoreOptions()
-                settings.highlight = Settings().highlight
-                settings.cursor = Settings().cursor
+                if settings.scoreStyle == .nocturne {
+                    settings.nocturne.highlight = NocturneOptions().highlight
+                    settings.nocturne.cursor = NocturneOptions().cursor
+                } else {
+                    settings.highlight = Settings().highlight
+                    settings.cursor = Settings().cursor
+                }
                 player.settings = settings
             }
         }

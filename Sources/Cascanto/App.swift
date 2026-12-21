@@ -82,6 +82,7 @@ final class CascantoDocument: NSDocument {
     override func close() {
         player.changed = nil
         player.export.cancel()
+        player.videoImport.cancel()
         player.cleanup()
         super.close()
     }

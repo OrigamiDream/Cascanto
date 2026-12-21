@@ -21,6 +21,45 @@ enum RollStyle: String, Codable, CaseIterable {
     case tracks = "Tracks"
     case frost = "Glacier"
 }
+enum ScoreStyle: String, Codable, CaseIterable, Sendable {
+    case paper = "Paper"
+    case nocturne = "Nocturne"
+}
+
+struct BackgroundVideo: Codable, Equatable, Sendable {
+    enum Sizing: String, Codable, CaseIterable, Sendable {
+        case fill = "Fill"
+        case fit = "Fit"
+    }
+
+    static let offsets = -86400.0...86400.0
+    var file: URL?
+    var opacity = 0.5
+    var offset = 0.0
+    var sizing = Sizing.fill
+    var loop = false
+
+    func time(at songTime: Double, duration: Double) -> Double? {
+        let time = songTime + offset
+        guard time >= 0, duration > 0 else { return nil }
+        if loop { return time.truncatingRemainder(dividingBy: duration) }
+        return time < duration ? time : nil
+    }
+
+    var valid: Bool {
+        (0...1).contains(opacity) && Self.offsets.contains(offset)
+            && (file.map { $0.isFileURL && ($0.host()?.isEmpty ?? true) && $0.path.hasPrefix("/") } ?? true)
+    }
+}
+
+struct NocturneOptions: Codable, Equatable, Sendable {
+    var cursor = Tint(0.8, 0.86, 1)
+    var highlight = Tint(1, 0.44, 0.33)
+    var blur = 0.6
+    var rollOpacity = 0.16
+    var video = BackgroundVideo()
+}
+
 enum KeyRange: String, Codable, CaseIterable {
     case automatic = "Automatic"
     case piano = "88 keys"
@@ -87,6 +126,21 @@ enum InstrumentMode: String, Codable, CaseIterable, Sendable {
 
 struct Settings: Codable, Equatable, Sendable {
     var score = ScoreOptions()
+    // Presentation doesn't change engraving. Keep it out of the page cache key.
+    private var scorePreset: ScoreStyle?
+    var scoreStyle: ScoreStyle {
+        get { scorePreset ?? .paper }
+        set { scorePreset = newValue == .paper ? nil : newValue }
+    }
+    private var night: NocturneOptions?
+    var nocturne: NocturneOptions {
+        get { night ?? NocturneOptions() }
+        set { night = newValue }
+    }
+    var backgroundVideo: BackgroundVideo? {
+        guard scoreStyle == .nocturne, let video = night?.video, video.file != nil, video.opacity > 0 else { return nil }
+        return video
+    }
     var divider = 0.52
     var performanceLabel: String {
         switch divider {
@@ -186,6 +240,8 @@ struct Settings: Codable, Equatable, Sendable {
             [look.fill, look.edge, look.flare, look.background, highlight, cursor].allSatisfy(\.valid),
             (0...4).contains(look.edgeWidth), (0.1...1.5).contains(look.trailLength),
             (0.10...0.45).contains(look.keyHeight),
+            nocturne.cursor.valid, nocturne.highlight.valid, (0...1).contains(nocturne.blur),
+            (0...1).contains(nocturne.rollOpacity), nocturne.video.valid,
             soundFont?.isFileURL != false,
             channelPrograms.allSatisfy({ channel, id in
                 soundFont != nil && (0..<MIDIRoute.count).contains(channel)

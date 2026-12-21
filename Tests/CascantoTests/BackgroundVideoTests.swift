@@ -1,0 +1,315 @@
+import AVFoundation
+import Metal
+import Testing
+
+@testable import Cascanto
+
+struct BackgroundVideoTests {
+    @Test func defaultsPersistenceAndValidation() throws {
+        // A default project omits the new optional keys, like older releases.
+        var project = try Project.read(Project().encoded())
+        #expect(project.settings.scoreStyle == .paper)
+        #expect(project.settings.nocturne.video.opacity == 0.5)
+        let paper = project.settings.cursor
+        let file = URL(filePath: "/tmp/Background.mov")
+        let video = BackgroundVideo(file: file, opacity: 0.42, offset: -0.53, sizing: .fit, loop: true)
+        project.settings.scoreStyle = .nocturne
+        project.settings.nocturne.video = video
+        project.settings.nocturne.blur = 0.3
+        let reopened = try Project.read(project.encoded())
+        #expect(reopened.settings == project.settings)
+        #expect(reopened.settings.backgroundVideo == video)
+        project.settings.scoreStyle = .paper
+        #expect(project.settings.backgroundVideo == nil)
+        #expect(project.settings.nocturne.video == video)
+        #expect(project.settings.cursor == paper)
+        project.settings.nocturne.video.opacity = 1.1
+        #expect(throws: CocoaError.self) { try project.settings.validate() }
+        project.settings.nocturne.video = video
+        project.settings.nocturne.video.offset = .infinity
+        #expect(throws: CocoaError.self) { try project.settings.validate() }
+        project.settings.nocturne.video = video
+        project.settings.nocturne.video.file = URL(string: "https://example.com/file.mp4")
+        #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
+    }
+
+    @Test func videoLinksAndOffsets() throws {
+        let signed = "https://example.org/stream?id=20&token=abc%3D"
+        #expect(try VideoImport.link("  " + signed + "\n").absoluteString == signed)
+        for invalid in [
+            "file:///private", "https://", "ftp://example.com/a", "https://youtu.be/a",
+            "https://www.youtube.com/watch?v=test", "https://user:pass@example.com/file.mov",
+        ] {
+            #expect(throws: VideoError.self) { try VideoImport.link(invalid) }
+        }
+        var video = BackgroundVideo(offset: -1)
+        #expect(video.time(at: 0.99, duration: 4) == nil)
+        #expect(video.time(at: 1, duration: 4) == 0)
+        #expect(video.time(at: 5, duration: 4) == nil)
+        video.loop = true
+        #expect(video.time(at: 0, duration: 4) == nil)
+        #expect(video.time(at: 5, duration: 4) == 0)
+        video.offset = 1.25
+        #expect(video.time(at: 0, duration: 4) == 1.25)
+        #expect(video.time(at: 12.5, duration: 4) == 1.75)
+    }
+
+    @Test func movingScoreLeavesRollGeometryAndTimingUntouched() throws {
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        let frame = Frame()
+        for style in ScoreStyle.allCases {
+            var settings = Settings()
+            settings.scoreStyle = style
+            settings.beats = true
+            func roll(_ divider: Double) -> [Vec] {
+                settings.divider = divider
+                let stage = Stage(width: 940, height: 580, divider: divider)
+                _ = frame.make(stage: stage, song: song, time: 0.15, settings: settings, page: nil)
+                return frame.items.prefix(frame.scoreStart).flatMap { [$0.rect, $0.params, $0.color] }
+            }
+            let full = roll(0)
+            #expect(roll(0.3) == full)
+            #expect(roll(0.76) == full)
+            #expect(frame.items.contains { $0.params.x == 4 && $0.rect.y < 100 })
+        }
+    }
+
+    @Test func translucentScoreBlursOnlyTheUnderlyingRoll() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [Note(tick: 0, off: 3000, pitch: 60, track: 0, channel: 0, velocity: 100)],
+            tempos: [0: 500000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let stage = Stage(width: 1040, height: 800, divider: 0.5)
+        var settings = Settings()
+        settings.scoreStyle = .nocturne
+        settings.glow = 0
+        settings.look.facets = false
+        settings.look.guides = false
+        settings.look.background = Tint(0, 0, 0)
+        let renderer = try MetalStage(device: device)
+        let (target, pass) = try renderer.renderTarget(for: stage)
+        let x = Int(PianoLayout(range: settings.keys, extent: song.extent, width: 1040)[60].middle)
+        func render(_ page: MetalStage.Page?) throws {
+            let command = try #require(
+                renderer.draw(
+                    stage: stage, song: song, time: 0.1,
+                    settings: settings, page: page, pass: pass))
+            command.waitUntilCompleted()
+            try #require(command.status == .completed)
+        }
+        func blue(_ dx: Int, _ y: Int) -> Int {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x + dx, y, 1, 1), mipmapLevel: 0)
+            return Int(pixel[0])
+        }
+        try render(nil)
+        #expect(blue(0, 320) > blue(60, 320))
+        #expect(blue(0, 320) < blue(0, 400) && blue(0, 400) < blue(0, 460))
+        // With no bloom, any light outside the bar is actual spatial blur.
+        #expect(blue(12, 390) > blue(12, 460) + 4)
+        let key = try #require(stage.key(song: song, tick: 0, options: settings.score))
+        let page = try renderer.upload(Engraver().render(song: song, key: key))
+        try render(page)
+        var data = [UInt8](repeating: 0, count: stage.width * stage.split * 4)
+        target.getBytes(
+            &data, bytesPerRow: stage.width * 4, from: MTLRegionMake2D(0, 0, stage.width, stage.split), mipmapLevel: 0)
+        var white = 0
+        var active = 0
+        for i in stride(from: 0, to: data.count, by: 4) {
+            if data[i] > 240 && data[i + 1] > 240 && data[i + 2] > 240 { white += 1 }
+            if data[i] < 130 && data[i + 1] < 160 && data[i + 2] > 230 { active += 1 }
+        }
+        #expect(white > 300)
+        #expect(active > 5)
+        #expect(blue(60, 20) < 5)
+    }
+}
+
+extension BackgroundVideoTests {
+    // A one-second clip with a hard cut halfway through. No network or fixture files.
+    private func clip(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240,
+            ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 240,
+            ])
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        let pool = try #require(adaptor.pixelBufferPool)
+        for index in 0..<24 {
+            while !input.isReadyForMoreMediaData {
+                try #require(writer.status == .writing)
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            var buffer: CVPixelBuffer?
+            try #require(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess)
+            let pixels = try #require(buffer)
+            CVPixelBufferLockBaseAddress(pixels, [])
+            let bytes = try #require(CVPixelBufferGetBaseAddress(pixels))
+            bytes.assumingMemoryBound(to: UInt32.self).update(
+                repeating: index < 12 ? 0xffff_ffff : 0xff80_8080,
+                count: CVPixelBufferGetBytesPerRow(pixels) * 240 / 4)
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            try #require(adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(index), timescale: 24)))
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: 1, timescale: 1))
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+    }
+
+    @Test func localImportAndSynchronizedMovie() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        let result = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: result)
+        }
+        try await clip(at: source)
+        let file = try await VideoImport.prepare(source)
+        let reader = try await VideoReader(file: file, device: device)
+        for time in [0.0, 0.71, 0.72, 0.99, 0.15, 0.01] {
+            let frame = try await reader.frame(at: time)
+            #expect(frame.start <= time && frame.end > time)
+            #expect(abs(frame.start - floor(time * 24) / 24) < 0.001)
+        }
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [Note(tick: 0, off: 1900, pitch: 60, track: 0, channel: 0, velocity: 100)],
+            tempos: [0: 500000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        var settings = Settings()
+        settings.scoreStyle = .nocturne
+        settings.nocturne.video = BackgroundVideo(file: file, offset: -0.5, loop: true)
+        settings.look.guides = false
+        settings.glow = 0
+        settings.rate = 2
+        let output = MovieSettings(
+            width: 320, height: 240, fps: 24, includeAudio: false, leadingMargin: 0.25, trailingMargin: 0)
+        try await MovieExport(song: song, settings: settings, video: output).write(to: result)
+        let asset = AVURLAsset(url: result)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        #expect(audio.isEmpty)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let movie = try AVAssetReader(asset: asset)
+        let frames = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+        movie.add(frames)
+        try #require(movie.startReading())
+        var frame = 0
+        while let sample = frames.copyNextSampleBuffer() {
+            let image = try #require(sample.imageBuffer)
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            let base = try #require(CVPixelBufferGetBaseAddress(image)).assumingMemoryBound(to: UInt8.self)
+            for row in [4, 160] {
+                let i = row * CVPixelBufferGetBytesPerRow(image) + 4 * 300
+                // Six frames of margin, six more of video delay at 2×, then
+                // white, gray and the loop back to white. Neutral colors avoid
+                // differences in SD/HD color matrices after two H.264 encodes.
+                let expected = frame < 12 ? 0 : (18..<24).contains(frame) ? 64 : 128
+                #expect(abs(Int(base[i + 2]) - expected) < 14)
+                #expect(abs(Int(base[i + 1]) - expected) < 14)
+            }
+            frame += 1
+        }
+        #expect(frame == 30)
+    }
+}
+
+private final class VideoLinkProtocol: URLProtocol {
+    static let movie = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        do {
+            let url = try #require(request.url)
+            let data = try Data(contentsOf: Self.movie)
+            let type = url.path == "/clip.mp4" ? "video/mp4" : "text/html"
+            let response = try #require(
+                HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": type, "Content-Length": String(data.count)]))
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+extension BackgroundVideoTests {
+    @Test func importsFileLinksOnceAndRejectsWebPages() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [VideoLinkProtocol.self]
+        let session = URLSession(configuration: config)
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer {
+            session.invalidateAndCancel()
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: VideoLinkProtocol.movie)
+        }
+        try await clip(at: VideoLinkProtocol.movie)
+        let url = try VideoImport.link("https://example.com/clip.mp4?token=temporary")
+        let local = try await VideoImport.prepare(url, session: session, directory: folder)
+        #expect(local.isFileURL && local.lastPathComponent == "clip.mp4")
+        #expect(FileManager.default.contentsEqual(atPath: local.path, andPath: VideoLinkProtocol.movie.path))
+        let page = try VideoImport.link("https://example.com/watch")
+        await #expect(throws: VideoError.self) {
+            try await VideoImport.prepare(page, session: session, directory: folder)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+    }
+
+    @MainActor @Test func liveSampleFollowsPauseRapidSeeksAndLoop() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try await clip(at: source)
+        let live = LiveVideo(file: source, device: device)
+        let options = BackgroundVideo(file: source, offset: -0.25, loop: true)
+        func request(_ time: Double, playing: Bool = false) -> VideoFrame? {
+            live.frame(at: time, options: options, playing: playing) { error in
+                if let error { Issue.record(error) }
+            }
+        }
+        func waitForFrame(_ time: Double, playing: Bool = false) async throws -> VideoFrame {
+            let target = try #require(options.time(at: time, duration: 1))
+            for _ in 0..<200 {
+                if let frame = request(time, playing: playing), frame.covers(target) { return frame }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw VideoError(message: "Timed out waiting for video.")
+        }
+        _ = request(0.25)
+        _ = request(1.15)
+        let paused = try await waitForFrame(0.52)
+        #expect(request(0.52) === paused)
+        #expect(request(0) == nil)
+        let last = try await waitForFrame(1.24, playing: true)
+        #expect(last.covers(0.99))
+        let first = try await waitForFrame(1.25, playing: true)
+        #expect(first.start == 0)
+        let seek = try await waitForFrame(0.65)
+        #expect(seek.covers(0.4))
+    }
+}

@@ -99,6 +99,12 @@ struct MovieExport: Sendable {
 
     private func encode(_ writer: AVAssetWriter, progress: @MainActor @Sendable (Double) -> Void) async throws {
         let frames = try MovieFrames(movie: self, writer: writer)
+        let background: VideoReader?
+        if let file = settings.backgroundVideo?.file {
+            background = try await VideoReader(file: file, device: frames.renderer.device)
+        } else {
+            background = nil
+        }
         let audio = video.includeAudio ? try MovieAudio(movie: self, writer: writer) : nil
         guard writer.startWriting() else { throw writer.error ?? MovieError(reason: "Couldn’t start the MP4 encoder.") }
         writer.startSession(atSourceTime: .zero)
@@ -119,8 +125,15 @@ struct MovieExport: Sendable {
             let videoReady = frame < count && frames.input.isReadyForMoreMediaData
             let audioReady = sample < samples && audio?.input.isReadyForMoreMediaData == true
             if videoReady && (!audioReady || frame * samplesPerFrame <= sample) {
+                let timestamp = time(frame)
+                var image: VideoFrame?
+                if let background, let options = settings.backgroundVideo,
+                    let target = options.time(at: (timestamp - songStart).seconds * settings.rate, duration: background.duration)
+                {
+                    image = try await background.frame(at: target)
+                }
                 try autoreleasepool {
-                    guard try frames.append(at: time(frame)) else {
+                    guard try frames.append(at: timestamp, background: image) else {
                         throw writer.error ?? MovieError(reason: "Couldn’t encode a video frame.")
                     }
                 }
@@ -159,7 +172,7 @@ private final class MovieFrames {
     let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let cache: CVMetalTextureCache
-    private let renderer: MetalStage
+    let renderer: MetalStage
     private let stage: Stage
     private let movie: MovieExport
     private var page: MetalStage.Page?
@@ -199,7 +212,7 @@ private final class MovieFrames {
         writer.add(input)
     }
 
-    func append(at timestamp: CMTime) throws -> Bool {
+    func append(at timestamp: CMTime, background: VideoFrame?) throws -> Bool {
         let song = movie.song
         let settings = movie.settings
         let now = (timestamp - movie.songStart).seconds
@@ -224,7 +237,7 @@ private final class MovieFrames {
         guard
             let command = renderer.draw(
                 stage: stage, song: song, time: time, settings: settings, page: page,
-                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock))
+                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock), video: background)
         else { throw GPUError(message: "Couldn’t draw a movie frame.") }
         withExtendedLifetime(surface) { command.waitUntilCompleted() }
         guard command.status == .completed else {

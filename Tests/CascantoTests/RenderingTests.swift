@@ -245,15 +245,17 @@ struct RenderingTests {
             target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x + dx, y, 1, 1), mipmapLevel: 0)
             return Int(pixel[0])
         }
-        try render(0.075)  // The note is four pixels above the divider.
+        // With a full-height roll, the strike line is at 683.52 and the
+        // divider only occludes the top of the falling note.
+        try render(2.1 - (683.52 - 396) / (683.52 / settings.fallTime))
         #expect(blue(0, 400) > blue(32, 400) + 10)
         #expect(blue(0, 399) == blue(32, 399))
-        try render(1.6)  // The note now spans y = 400...640.
+        try render(2.05)  // The visible bar now spans y = 400...666.
         for y in [420, 520, 620] {
             #expect(blue(6, y) > blue(12, y) && blue(12, y) > blue(32, y))
         }
         settings.glow = 0
-        try render(1.6)
+        try render(2.05)
         #expect(blue(6, 520) == blue(32, 520))
     }
 

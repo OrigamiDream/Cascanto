@@ -17,6 +17,16 @@ final class MetalStage {
     private var cursor = 0
     private let slots = DispatchSemaphore(value: 3)
     private let blank: MTLTexture
+    private var rollLayer: MTLTexture?
+
+    private struct Backdrop {
+        var videoX = Vec.zero
+        var videoY = Vec.zero
+        var videoOpacity: Float = 0
+        var blurRadius: Float = -1
+        var rollOpacity: Float = 0
+        var rollFade: Float = 1
+    }
 
     struct Page {
         let image: SystemImage
@@ -91,7 +101,8 @@ final class MetalStage {
 
     @discardableResult func draw(
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
-        pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil
+        pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil,
+        video: VideoFrame? = nil
     ) -> MTLCommandBuffer? {
         guard slots.wait(timeout: .now()) == .success else { return nil }
         var uniforms = frame.make(
@@ -100,24 +111,76 @@ final class MetalStage {
         if (buffers[cursor]?.length ?? 0) < count {
             buffers[cursor] = device.makeBuffer(length: max(65536, count * 2), options: .storageModeShared)
         }
-        guard let buffer = buffers[cursor], let command = queue.makeCommandBuffer(),
-            let enc = command.makeRenderCommandEncoder(descriptor: pass)
-        else {
-            slots.signal()
-            return nil
-        }
-        cursor = (cursor + 1) % buffers.count
+        var submitted = false
+        defer { if !submitted { slots.signal() } }
+        guard let buffer = buffers[cursor], let command = queue.makeCommandBuffer() else { return nil }
         frame.items.withUnsafeBytes { buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: count) }
-        enc.setRenderPipelineState(pipeline)
-        enc.setVertexBuffer(buffer, offset: 0, index: 0)
-        enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-        enc.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-        enc.setFragmentTexture(page?.texture ?? blank, index: 0)
-        enc.setFragmentTexture(page?.masks ?? blank, index: 1)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: frame.items.count)
+        var backdrop = Backdrop()
+        func encoder(_ descriptor: MTLRenderPassDescriptor, roll: MTLTexture? = nil) -> MTLRenderCommandEncoder? {
+            guard let enc = command.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
+            enc.setRenderPipelineState(pipeline)
+            enc.setVertexBuffer(buffer, offset: 0, index: 0)
+            enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            enc.setFragmentBytes(&backdrop, length: MemoryLayout<Backdrop>.stride, index: 2)
+            enc.setFragmentTexture(page?.texture ?? blank, index: 0)
+            enc.setFragmentTexture(page?.masks ?? blank, index: 1)
+            enc.setFragmentTexture(roll ?? blank, index: 2)
+            enc.setFragmentTexture(video?.texture ?? blank, index: 3)
+            return enc
+        }
+        func draw(_ range: Range<Int>, on enc: MTLRenderCommandEncoder) {
+            guard !range.isEmpty else { return }
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                               instanceCount: range.count, baseInstance: range.lowerBound)
+        }
+
+        // Only the glass overlay needs a separate transparent roll. The first
+        // instance is the shared background, the last group is the crisp score.
+        if settings.scoreStyle == .nocturne && stage.split > 0 && stage.split < stage.height {
+            if rollLayer?.width != stage.width || rollLayer?.height != stage.height {
+                let d = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: stage.width, height: stage.height, mipmapped: true)
+                d.usage = [.renderTarget, .shaderRead]
+                d.storageMode = .private
+                rollLayer = device.makeTexture(descriptor: d)
+            }
+            guard let rollLayer else { return nil }
+            let layerPass = renderPass(for: rollLayer)
+            layerPass.colorAttachments[0].loadAction = .clear
+            layerPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            guard let bars = encoder(layerPass) else { return nil }
+            draw(1..<frame.scoreStart, on: bars)
+            bars.endEncoding()
+            if settings.nocturne.blur > 0 {
+                guard let blit = command.makeBlitCommandEncoder() else { return nil }
+                blit.generateMipmaps(for: rollLayer)
+                blit.endEncoding()
+            }
+            backdrop.blurRadius = uniforms.height * 0.028 * Float(settings.nocturne.blur)
+            backdrop.rollOpacity = Float(settings.nocturne.rollOpacity)
+            backdrop.rollFade = min(1, (1 - uniforms.split / uniforms.height) / 0.08)
+        } else {
+            rollLayer = nil
+        }
+        if let video, let options = settings.backgroundVideo {
+            (backdrop.videoX, backdrop.videoY) = video.mapping(stage: stage, sizing: options.sizing)
+            backdrop.videoOpacity = Float(options.opacity)
+        }
+        guard let enc = encoder(pass, roll: rollLayer) else { return nil }
+        if rollLayer != nil {
+            draw(0..<1, on: enc)
+            draw(frame.scoreStart..<frame.items.count, on: enc)
+        } else {
+            draw(frame.items.indices, on: enc)
+        }
         enc.endEncoding()
         if let drawable { command.present(drawable) }
-        command.addCompletedHandler { [slots] _ in slots.signal() }
+        command.addCompletedHandler { [slots, video] _ in
+            _ = withExtendedLifetime(video) { slots.signal() }
+        }
+        submitted = true
+        cursor = (cursor + 1) % buffers.count
         command.commit()
         return command
     }
@@ -242,6 +305,25 @@ actor ProjectPreviewRenderer {
         let page = try key.map { try renderer.upload(Engraver().render(song: song, key: $0)) }
         try Task.checkCancellation()
         return try renderer.still(stage: stage, song: song, time: highlight?.start ?? 0, settings: settings, page: page)
+    }
+
+    func scorePresets() throws -> [ScoreStyle: CGImage] {
+        guard let renderer else { return [:] }
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        let stage = Stage(width: 400, height: 200, divider: 0.68)
+        var settings = Settings()
+        settings.score.bars = 2
+        settings.score.annotate = false
+        settings.keys = .fit
+        let time = song.notes.first?.start ?? 0
+        guard let key = stage.key(song: song, tick: Int(song.map.tick(time)), options: settings.score) else { return [:] }
+        let page = try renderer.upload(Engraver().render(song: song, key: key))
+        var images = [ScoreStyle: CGImage]()
+        for style in ScoreStyle.allCases {
+            settings.scoreStyle = style
+            images[style] = try renderer.still(stage: stage, song: song, time: time, settings: settings, page: page)
+        }
+        return images
     }
 
     func rollPresets() throws -> [RollStyle: CGImage] {

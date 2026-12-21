@@ -2,6 +2,7 @@
 using namespace metal;
 struct Item { float4 rect, color, edge, params; };
 struct View { float2 size; float strike; float split; };
+struct Backdrop { float4 videoX, videoY; float videoOpacity, blurRadius, rollOpacity, rollFade; };
 struct Varying {
     float4 position [[position]];
     float2 uv;
@@ -50,8 +51,27 @@ float blurredBar(float2 offset, float2 halfBar, float sigma) {
     return coverage.x*coverage.y;
 }
 
+// A continuous mip level gives the blur a resolution-independent radius.
+// Filter across neighboring texels as well to soften the mip grid on bright bars.
+float4 softenedRoll(texture2d<float> roll, float2 uv, float2 size, float radius) {
+    constexpr sampler mip(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+    if (radius < 0.01) return roll.sample(mip,uv,level(0.0));
+    float lod = log2(1.0 + radius);
+    float2 step = radius * 0.7 / size;
+    float4 c = roll.sample(mip,uv,level(lod)) * 0.25;
+    for (int i = -1; i <= 1; i += 2) {
+        c += roll.sample(mip,uv+float2(i,0)*step,level(lod)) * 0.125;
+        c += roll.sample(mip,uv+float2(0,i)*step,level(lod)) * 0.125;
+        c += roll.sample(mip,uv+float2(i,1)*step,level(lod)) * 0.0625;
+        c += roll.sample(mip,uv+float2(i,-1)*step,level(lod)) * 0.0625;
+    }
+    return c;
+}
+
 fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buffer(1)]],
-                             texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]]) {
+                             constant Backdrop& bg [[buffer(2)]],
+                             texture2d<float> paper [[texture(0)]], texture2d<float> masks [[texture(1)]],
+                             texture2d<float> roll [[texture(2)]], texture2d<float> video [[texture(3)]]) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv=in.uv, size=in.size;
     float2 p=(uv-0.5)*2.0;
@@ -59,19 +79,40 @@ fragment float4 trailFragment(Varying in [[stage_in]], constant View& view [[buf
     int kind=int(in.params.x);
     float amp=in.params.y;
     if(kind==0) return float4(c.rgb*c.a,c.a);
-    if(kind==1) return float4(paper.sample(linearSampler,uv));
+    if(kind==1) {
+        float4 printed = paper.sample(linearSampler,uv);
+        if(in.params.z == 0) return printed;
+        // Recover antialiased coverage from the engraved page's red channel.
+        // Both staves and text share the same paper and ink as the noteheads.
+        float coverage = saturate((0.977 - printed.r) / (0.977 - amp));
+        return float4(coverage);
+    }
     if(kind==2) {
         float m = 1 - masks.sample(linearSampler, in.edge.xy + uv * in.edge.zw).r;
+        if(in.params.z != 0) return float4(m * c.rgb, m);
         float2 at = in.position.xy / float2(view.size.x, view.split);
         float3 printed = paper.sample(linearSampler, at).rgb;
         // After blending this replaces just the glyph ink: printed + m * (highlight - ink).
         // Painting the mask over black a second time would darken antialiased edges.
         return float4(m * (printed + c.rgb - amp), m);
     }
-    if(in.position.y < view.split) discard_fragment();
     if(kind==3) {
         float y = pow(uv.y,3.0);
-        return float4(c.rgb+y*float3(0.011,0.008,0.017),1);
+        float3 base = c.rgb+y*float3(0.011,0.008,0.017);
+        if(bg.videoOpacity > 0) {
+            float3 p = float3(uv,1);
+            float2 v = float2(dot(bg.videoX.xyz,p), dot(bg.videoY.xyz,p));
+            if(all(v >= 0) && all(v <= 1)) base = mix(base,video.sample(linearSampler,v).rgb,bg.videoOpacity);
+        }
+        if(bg.blurRadius >= 0) {
+            float band = min(view.split,view.size.y*0.095);
+            float depth = 1-smoothstep(view.split-band,view.split+band*0.45,in.position.y);
+            float4 layer = softenedRoll(roll,uv,view.size,depth*bg.blurRadius);
+            // Keep motion visible through the glass, with enough contrast for the score.
+            float visibility = mix(1.0,bg.rollOpacity,depth) * smoothstep(0.0,1.0,bg.rollFade);
+            base = base*(1-layer.a*visibility) + layer.rgb*visibility;
+        }
+        return float4(base,1);
     }
     if(kind==4 || kind==5) {
         if(in.position.y > view.strike+0.5) discard_fragment();

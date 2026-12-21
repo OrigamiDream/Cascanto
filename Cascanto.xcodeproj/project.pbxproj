@@ -33,6 +33,8 @@
 		5063ADBEA5DDE6272868CE8D /* Build App.swift */ = { isa = PBXBuildFile; fileRef = 4411227784337DBB3AE28994 /* App.swift */; };
 		1B8EF095123158EE977F2E8B /* Build Audio.swift */ = { isa = PBXBuildFile; fileRef = 737028A13441C1392BB7B182 /* Audio.swift */; };
 		1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */ = { isa = PBXBuildFile; fileRef = 4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */; };
+		3E528F95EEB64BF0B0EC965B /* Build BackgroundVideo.swift */ = { isa = PBXBuildFile; fileRef = BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */; };
+		8EEAE266FA7E455D87DEBBD7 /* Build VideoInspector.swift */ = { isa = PBXBuildFile; fileRef = 94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */; };
 		75410C9310C9187B638DB546 /* Build Display.swift */ = { isa = PBXBuildFile; fileRef = 335C2A500A4D9A3A0C59B86C /* Display.swift */; };
 		E555F475EB175ACC5A60A337 /* Build Engraving.swift */ = { isa = PBXBuildFile; fileRef = 48261014689AB35F38AC1065 /* Engraving.swift */; };
 		046D5AA32530D6B17F42052E /* Build Frame.swift */ = { isa = PBXBuildFile; fileRef = 45172556D42494AD07B1C121 /* Frame.swift */; };
@@ -63,6 +65,8 @@
 		4411227784337DBB3AE28994 /* App.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App.swift"; sourceTree = "<group>"; };
 		737028A13441C1392BB7B182 /* Audio.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Audio.swift"; sourceTree = "<group>"; };
 		4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GeneralMIDIMixer.swift"; sourceTree = "<group>"; };
+		BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackgroundVideo.swift"; sourceTree = "<group>"; };
+		94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "VideoInspector.swift"; sourceTree = "<group>"; };
 		335C2A500A4D9A3A0C59B86C /* Display.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Display.swift"; sourceTree = "<group>"; };
 		48261014689AB35F38AC1065 /* Engraving.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Engraving.swift"; sourceTree = "<group>"; };
 		45172556D42494AD07B1C121 /* Frame.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Frame.swift"; sourceTree = "<group>"; };
@@ -102,6 +106,8 @@
 				4411227784337DBB3AE28994 /* App.swift */,
 				737028A13441C1392BB7B182 /* Audio.swift */,
 				4FBE711371D5CF09E240242B /* GeneralMIDIMixer.swift */,
+				BB40B43E52F44717BB20E73A /* BackgroundVideo.swift */,
+				94CD3941D0E54255ABAF2F57 /* VideoInspector.swift */,
 				335C2A500A4D9A3A0C59B86C /* Display.swift */,
 				D1C1C949EB354552ABC80D82 /* MovieExport.swift */,
 				B5C8F0BD0B4D459FBC380082 /* ExportInspector.swift */,
@@ -146,6 +152,8 @@
 				5063ADBEA5DDE6272868CE8D /* Build App.swift */,
 				1B8EF095123158EE977F2E8B /* Build Audio.swift */,
 				1D6D44FD6CE3ACB2440C865F /* Build GeneralMIDIMixer.swift */,
+				3E528F95EEB64BF0B0EC965B /* Build BackgroundVideo.swift */,
+				8EEAE266FA7E455D87DEBBD7 /* Build VideoInspector.swift */,
 				75410C9310C9187B638DB546 /* Build Display.swift */,
 				98B7319A5CED466990D85034 /* Build MovieExport.swift */,
 				21B18ECBA6784979A8D7D03F /* Build ExportInspector.swift */,

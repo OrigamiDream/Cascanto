@@ -98,7 +98,8 @@ struct MovieExportTests {
             if frame == 80 || frame == 90 {
                 let x = Int(piano[76].middle)
                 var red: UInt8 = 0
-                for row in 200..<300 {
+                // Stay above the full-height roll's strike line at y = 288.
+                for row in 200..<280 {
                     for column in (x - 40)...(x + 40) {
                         red = max(red, base[row * stride + column * 4 + 2])
                     }

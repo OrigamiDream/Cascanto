@@ -198,6 +198,7 @@ final class Frame {
     }
 
     private(set) var items = [Instance]()
+    private(set) var scoreStart = 0
     private(set) var animating = false
     private var effects = StrikeEffects()
     private var keys = [Vec](repeating: .zero, count: 128)
@@ -225,32 +226,53 @@ final class Frame {
         // the score and beat lines in place while the effects finish.
         let position = min(time, song.duration)
         let tick = song.map.tick(position)
+        let night = s.scoreStyle == .nocturne
+        // The roll has its own full-window coordinate system. Dragging the
+        // overlay must never move the strike line or change the falling speed.
+        let keyboard = max(1, min(h * Float(s.look.keyHeight), w * 0.112))
+        let strike = split == h ? h : h - keyboard
+        if night || split < h {
+            add(3, Vec(0, 0, w, night ? h : strike), s.look.background.vector)
+        }
+        if split < h {
+            roll(stage: stage, strike: strike, song: song, time: time, position: position, tick: tick,
+                 settings: s, sample: sample)
+        }
+        scoreStart = items.count
         if split > 0, let page {
             let dx = w / Float(page.key.width)
             let dy = split / Float(page.key.height)
             let sx = Float(page.scale) * dx
             let resize = Vec(dx, dy, dx, dy)
-            add(1, Vec(0, 0, w, split), .zero)
+            add(1, Vec(0, 0, w, split), .zero, Float(NoteheadMasks.ink), night ? 1 : 0)
+            let highlight = night ? s.nocturne.highlight : s.highlight
             page.visitActive(at: tick) { head in
                 let stamp = page.masks.placement(head, scale: page.scale)
                 items.append(
                     Instance(
-                        rect: stamp.rect * resize, color: s.highlight.vector, edge: stamp.uv,
-                        params: Vec(2, Float(NoteheadMasks.ink), 0, 0)))
+                        rect: stamp.rect * resize, color: highlight.vector, edge: stamp.uv,
+                        params: Vec(2, Float(NoteheadMasks.ink), night ? 1 : 0, 0)))
             }
             let x = Float(page.cursor(tick)) * sx
-            add(0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split), s.cursor.vector * Vec(1, 1, 1, 0.72))
-        } else if split > 0 {
+            let cursor = night ? s.nocturne.cursor : s.cursor
+            add(0, Vec(x - max(0.65, 0.065 * sx), 0, max(1.3, 0.13 * sx), split), cursor.vector * Vec(1, 1, 1, 0.72))
+        } else if split > 0 && !night {
             add(0, Vec(0, 0, w, split), Vec(0.994, 0.991, 0.979, 1))
         }
 
-        guard split < h else { return Uniforms(width: w, height: h, strike: h, split: split) }
+        return Uniforms(width: w, height: h, strike: strike, split: split)
+    }
+
+    private func roll(
+        stage: Stage, strike: Float, song: Song, time: Double, position: Double, tick: Double,
+        settings s: Settings, sample: PlaybackSample?
+    ) {
+        let w = Float(stage.width)
+        let keyboard = Float(stage.height) - strike
+        let horizon = strike
         if lastID != song.revision || sample == nil { effects = StrikeEffects() }
         let from = effects.begin(time: time, sample: sample, settings: s)
         let look = s.look
-        let keyboard = max(1, min((h - split) * Float(look.keyHeight), w * 0.112))
-        let strike = h - keyboard
-        let horizon = strike - split
         if lastWidth != stage.width || lastMode != s.keys || lastID != song.revision {
             layout = PianoLayout(range: s.keys, extent: song.extent, width: w)
             lastWidth = stage.width
@@ -260,12 +282,11 @@ final class Frame {
         let piano = layout!
         let unit = piano.width
         let glow = Float(s.glow)
-        add(3, Vec(0, split, w, horizon), look.background.vector)
         for k in piano.pitches {
             keys[k] = .zero
             if (look.guides && k % 12 == 0) || (s.beats && k % 12 == 5) {
                 add(
-                    0, Vec(piano[k].x, split, max(1, w / 1760), horizon),
+                    0, Vec(piano[k].x, 0, max(1, w / 1760), horizon),
                     Vec(0.84, 0.84, 0.96, k % 12 == 0 ? 0.10 : 0.05))
             }
         }
@@ -275,7 +296,7 @@ final class Frame {
                 if song.map.seconds(bar.start) > position + s.fallTime { break }
                 for b in stride(from: bar.start, to: bar.end, by: bar.meter.beat(song.ppq)) {
                     let y = strike - Float(song.map.seconds(b) - position) * speed
-                    if y >= split && y <= strike {
+                    if y >= 0 && y <= strike {
                         add(0, Vec(0, y, w, max(1, w / 1700)), Vec(1, 1, 1, b == bar.start ? 0.18 : 0.064))
                     }
                 }
@@ -284,9 +305,9 @@ final class Frame {
         if glow > 0 {
             add(8, Vec(0, strike - unit * 2, w, unit * 4), look.flare.vector, glow * 0.24)
         }
-        // Include the leading glow before the bar itself crosses the divider.
+        // Include the leading glow before the bar itself enters the canvas.
         let margin = glow > 0 ? max(1.5, unit * Float(look.barWidth)) * 2 : 0
-        let clipTop = split - max(unit, margin * 2)
+        let clipTop = -max(unit, margin * 2)
         var remainingHalos = 3500
         song.visit(from: from, through: time + s.fallTime + Double(margin / max(1, speed))) { n in
             guard piano.pitches.contains(n.pitch) else { return }
@@ -313,13 +334,13 @@ final class Frame {
             let x = key.middle - bw * 0.5
             if glow > 0 && remainingHalos > 0 {
                 let halo = bw * 2
-                guard bottom + halo > split else { return }
+                guard bottom + halo > 0 else { return }
                 remainingHalos -= 1
                 add(
                     8, Vec(x - halo, top - halo, bw + 2 * halo, bh + 2 * halo), color,
                     glow * (0.25 + 0.75 * force), halo, Float(look.rounding))
             }
-            guard bottom > split else { return }
+            guard bottom > 0 else { return }
             let intensity = (key.black ? 0.70 : 0.96) * (0.68 + 0.38 * force)
             let bar = Instance(
                 rect: Vec(x, top, bw, bh), color: color, edge: edge,
@@ -356,7 +377,6 @@ final class Frame {
                 animating = true
             }
         }
-        return Uniforms(width: w, height: h, strike: strike, split: split)
     }
 
     private func drawTrail(

@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// AppKit owns tracking, the cursor and the accessible splitter. The two clear
-/// panes are backed by one Metal drawable so the score and roll present in sync.
+/// AppKit owns tracking, the cursor and the accessible splitter. The clear
+/// panes only locate the handle. Metal draws the roll behind the score.
 final class StaffSplit: NSSplitView, NSSplitViewDelegate {
     var write: ((Double) -> Void)?
     var startFrames: (() -> Void)?
@@ -99,8 +99,16 @@ final class StaffSplit: NSSplitView, NSSplitViewDelegate {
         let height = min(edgeHeight, bounds.height)
         return NSRect(x: 0, y: edge == .top ? 0 : bounds.height - height, width: bounds.width, height: height)
     }
+    var blendsPanes = false {
+        didSet {
+            if blendsPanes != oldValue {
+                guide.rootView.blendsPanes = blendsPanes
+                needsDisplay = true
+            }
+        }
+    }
     override func drawDivider(in rect: NSRect) {
-        if edge(of: rect) == nil { super.drawDivider(in: rect) }
+        if !blendsPanes && edge(of: rect) == nil { super.drawDivider(in: rect) }
     }
     private var dividerY: CGFloat {
         max(0, min(bounds.height - dividerThickness, displayedFraction * bounds.height - dividerThickness / 2))
@@ -254,24 +262,31 @@ private struct DividerFeedback: View {
     var edge: VerticalEdge?
     var hovering = false
     var dragging = false
+    var blendsPanes = false
 
     var body: some View {
         let visible = hovering || dragging
         let fade: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.15)
         let line = Rectangle().fill(.gray).frame(height: 1).opacity(dragging ? 1 : 0.75)
         HStack(spacing: 0) {
-            if edge == nil { line }
+            if edge == nil && !blendsPanes { line }
             Capsule().fill(.background)
                 .frame(width: edge == nil ? 56 : 64, height: edge == nil ? 12 : 14)
                 .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
                 .overlay { Capsule().fill(.primary.opacity(dragging ? 0.65 : 0.45)).frame(width: 34, height: 4) }
                 .shadow(color: .black.opacity(0.2), radius: edge == nil ? 0 : 2)
-            if edge == nil { line }
+            if edge == nil && !blendsPanes { line }
         }
         .animation(fade, value: edge)
         .animation(fade, value: dragging)
         .offset(y: visible || edge == nil ? 0 : edge == .top ? -20 : 20)
         .opacity(visible ? 1 : 0)
+        .overlay {
+            if blendsPanes && edge == nil && !visible {
+                Capsule().fill(.white.opacity(0.32)).frame(width: 34, height: 3)
+                    .shadow(color: .black.opacity(0.35), radius: 1)
+            }
+        }
         .animation(fade, value: visible)
         .accessibilityHidden(true)
     }

@@ -33,6 +33,7 @@ struct Display: NSViewRepresentable {
     private var clock: Playhead?
     private var position = 0.0
     private var settings = Settings()
+    private var background: LiveVideo?
     private var cached = [SystemKey: MetalStage.Page]()
     private var pending = [SystemKey: Task<Void, Never>]()
     private var requested: SystemKey?
@@ -94,6 +95,7 @@ struct Display: NSViewRepresentable {
         dividerLink = nil
         isPaused = true
         delegate = nil
+        background = nil
         clearPages()
     }
     private func clearPages() {
@@ -107,7 +109,15 @@ struct Display: NSViewRepresentable {
         self.song = song
         self.clock = clock
         self.position = position
+        if settings.backgroundVideo?.file != self.settings.backgroundVideo?.file {
+            if let file = settings.backgroundVideo?.file, let device {
+                background = LiveVideo(file: file, device: device)
+            } else {
+                background = nil
+            }
+        }
         self.settings = settings
+        split.blendsPanes = settings.scoreStyle == .nocturne
         split.position(settings.divider)
         guard dividerLink == nil else { return }
         if clock != nil { isPaused = false }
@@ -171,6 +181,17 @@ struct Display: NSViewRepresentable {
         let layout = Stage(width: stage.width, height: stage.height, divider: split.pageFraction)
         let key = layout.key(song: song, tick: Int(song.map.tick(time)), options: settings.score)
         let image = page(key, song)
+        var video: VideoFrame?
+        if let options = settings.backgroundVideo {
+            video = background?.frame(at: time, options: options, playing: clock != nil) { [weak self] error in
+                guard let self else { return }
+                if let error {
+                    self.player?.message = "Couldn’t load the background video. \(error.localizedDescription) "
+                        + "Choose a replacement or remove it in Score."
+                }
+                if self.needsManualDraw { self.draw() }
+            }
+        }
         guard let pass = currentRenderPassDescriptor, let drawable = currentDrawable else { return }
         pass.colorAttachments[0].loadAction = .dontCare
         if let stats, let clock {
@@ -181,7 +202,7 @@ struct Display: NSViewRepresentable {
         }
         let command = stageGPU.draw(
             stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable,
-            sample: PlaybackSample(now: now, clock: clock))
+            sample: PlaybackSample(now: now, clock: clock), video: video)
         // Submit the first clear frame before putting the display link to sleep.
         if command != nil && clock == nil && dividerLink == nil { isPaused = !stageGPU.animating }
     }
