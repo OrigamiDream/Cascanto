@@ -11,7 +11,7 @@ import Testing
 struct LiveAudioTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_LIVE_AUDIO_AUDIT"] != nil))
     func idleDeviceDoesNotConsumeMusicAndGoesBackToSleep() async throws {
-        let piano = Piano()
+        let piano = await Task.detached(priority: .userInitiated) { Piano() }.value
         defer { piano.stop() }
         var settings = Settings()
         settings.volume = 0

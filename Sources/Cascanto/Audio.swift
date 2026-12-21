@@ -354,10 +354,17 @@ extension Settings {
 }
 
 @MainActor final class Piano: PlaybackOutput {
-    let engine: AVAudioEngine
+    // Construct the graph on the setup task and hand it to the main actor
+    // fully connected. Only the single wake task starts it off the main actor.
+    // Playback and idle shutdown both await that task before taking over.
+    private struct Device: @unchecked Sendable {
+        let engine: AVAudioEngine
+        let source: AVAudioSourceNode
+    }
+    private let device: Device
+    var engine: AVAudioEngine { device.engine }
     private let stream: PCMStream
     private let producer: Producer
-    private let source: AVAudioSourceNode
     private var request = 0
     private var waking: Task<Void, Never>?
     private var idle: Task<Void, Never>?
@@ -386,8 +393,7 @@ extension Settings {
         let source = Self.makeSource(format, stream)
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
-        self.engine = engine
-        self.source = source
+        device = Device(engine: engine, source: source)
     }
 
     private nonisolated static func makeSource(_ format: AVAudioFormat, _ stream: PCMStream) -> AVAudioSourceNode {
@@ -410,9 +416,9 @@ extension Settings {
         idle?.cancel()
         idle = nil
         guard waking == nil, !engine.isInManualRenderingMode, !engine.isRunning else { return }
-        waking = Task.detached(priority: .userInitiated) { [engine] in
-            engine.prepare()
-            try? engine.start()  // Retry and report any device error on Play.
+        waking = Task.detached(priority: .userInitiated) { [device] in
+            device.engine.prepare()
+            try? device.engine.start()  // Retry and report any device error on Play.
         }
     }
 
@@ -449,7 +455,7 @@ extension Settings {
         let delivered = Double(stream.renderedFrames) / stream.rate
         let origin = stream.renderOrigin.load(ordering: .acquiring)
         if host >= nextLatencyCheck || abs(origin + latency - progress.origin) > 0.015 {
-            latency = source.outputPresentationLatency
+            latency = device.source.outputPresentationLatency
             nextLatencyCheck = host + 0.25
         }
         return progress.update(host: host, presentationOrigin: origin + latency, delivered: delivered)
@@ -486,7 +492,7 @@ extension Settings {
                     // The source timestamp marks the start of rendering. The
                     // output device can still have audio in transit, especially
                     // over Bluetooth. Sample the current route on each start.
-                    latency = source.outputPresentationLatency
+                    latency = device.source.outputPresentationLatency
                     nextLatencyCheck = host + 0.25
                     progress = DeviceProgress(origin: host + latency)
                     return Playhead(position: position, hostTime: host + latency, rate: settings.rate) {
