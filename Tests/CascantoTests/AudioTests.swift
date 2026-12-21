@@ -385,6 +385,55 @@ struct AudioTests {
         #expect(error < 0.0001)
     }
 
+    @Test func primedSFZStartsOnceAndResumesFromThePresentedFrame() async throws {
+        let out = try OfflinePiano()
+        let score = try song()
+        let file = URL.temporaryDirectory.appending(component: UUID().uuidString + ".sfz")
+        defer {
+            out.piano.stop()
+            try? FileManager.default.removeItem(at: file)
+        }
+        try "<region> sample=*sine".write(to: file, atomically: true, encoding: .utf8)
+        var settings = Settings()
+        settings.soundFont = file
+        settings.rate = 1.25
+        settings.volume = 0
+        let start = 0.15
+        out.piano.prime(score, at: start, settings: settings)
+        try out.piano.waitForAudio()
+        #expect(out.piano.bufferedFrames > 0 && out.piano.renderedFrames == 0)
+        #expect(!out.piano.engine.isRunning)
+        // A second load of the instrument would now fail.
+        try FileManager.default.removeItem(at: file)
+        settings.volume = 1
+        settings.chooseStyle(.frost)
+        _ = try await out.piano.play(score, at: start, settings: settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: out.format, frameCapacity: 512))
+        func block() throws -> [Float] {
+            let status = try out.piano.engine.renderOffline(512, to: buffer)
+            try #require(status == .success && buffer.frameLength == 512)
+            return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: 512))
+        }
+        let original = try block() + block() + block()
+        #expect(original.contains { abs($0) > 0.001 })
+        // The device requested 1536 frames but only 713 were presented.
+        // A second pause must continue to use the original render's timeline.
+        for frame in [713, 987] {
+            out.piano.pause()
+            let position = start + Double(frame) * settings.rate / out.format.sampleRate
+            _ = try await out.piano.play(score, at: position, settings: settings)
+            #expect(out.piano.renderedFrames == 0)
+            let resumed = try block()
+            #expect(resumed.elementsEqual(original[frame..<(frame + 512)]))
+        }
+        out.piano.pause()
+        settings.rate = 2
+        await #expect(throws: CocoaError.self) {
+            try await out.piano.play(score, at: start, settings: settings)
+        }
+        #expect(!out.piano.engine.isRunning)
+    }
+
     @Test func rapidRestartsDiscardEarlierPCMAndRespectVolume() async throws {
         let out = try OfflinePiano()
         let score = try song()

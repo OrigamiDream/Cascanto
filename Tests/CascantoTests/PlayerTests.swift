@@ -6,10 +6,14 @@ import Testing
 
 @MainActor private final class TestOutput: PlaybackOutput {
     var volume: Float = 0
+    var primes = [(revision: UUID, position: Double, settings: Settings)]()
     var starts = [Playhead]()
     var revisions = [UUID]()
     var stops = 0
     var deviceTime: (@MainActor @Sendable (Double) -> Double)?
+    func prime(_ song: Song, at position: Double, settings: Settings) {
+        primes.append((song.revision, position, settings))
+    }
     func play(_ song: Song, at position: Double, settings: Settings) throws -> Playhead {
         let clock = Playhead(
             position: position, hostTime: CACurrentMediaTime() + 1, rate: settings.rate, deviceTime: deviceTime)
@@ -36,11 +40,41 @@ import Testing
         let song = try #require(player.song)
         #expect(song.notes.first?.start == 2.5)
         #expect(player.position == 0)
+        #expect(output.primes.count == (autoplay ? 0 : 1))
+        #expect(player.playing == autoplay)
         if !autoplay { player.play() }
         await player.preparing?.value
         let clock = try #require(output.starts.first)
         #expect(clock.position == 0)
         #expect(player.time(clock.hostTime + 1) == 1)
+    }
+
+    @Test func idlePreparationFollowsTheNextPlayWithoutStartingTheTransport() async throws {
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        player.add([Example.daybreak.file])
+        for _ in 0..<500 where player.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let song = try #require(player.song)
+        #expect(output.primes.map(\.revision) == [song.revision])
+        player.settings.volume = 0.25
+        player.settings.chooseStyle(.frost)
+        player.scrub(true)
+        player.seek(2)
+        player.seek(3)
+        player.settings.rate = 1.25
+        #expect(output.primes.count == 1)
+        player.scrub(false)
+        #expect(output.primes.map(\.position) == [0, 3])
+        #expect(output.primes.last?.settings.rate == 1.25)
+        player.settings.velocity = 0.5
+        #expect(output.primes.last?.settings.velocity == 0.5)
+        player.editNote(song.notes[0].adjusted(.body, ticks: 0, semitones: 1))
+        #expect(output.primes.last?.revision == player.song?.revision)
+        #expect(output.primes.last?.revision != song.revision)
+        player.seek(player.duration)
+        #expect(output.primes.last?.position == 0)
+        #expect(output.starts.isEmpty && !player.playing && player.clock == nil)
     }
 
     @Test func playbackFollowsTheTempoThroughTheFinalRests() async throws {

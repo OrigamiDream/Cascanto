@@ -35,9 +35,10 @@ import Observation
     @ObservationIgnored var changed: ((Project) -> Void)?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var resume = false
+    @ObservationIgnored private var playingBeforeScrub: Bool?
     @ObservationIgnored private let decoder: any SongDecoding
     @ObservationIgnored private var output: (any PlaybackOutput)?
+    @ObservationIgnored private var setup: Task<Void, Never>?
 
     init(decoder: any SongDecoding = SongDecoder(), output: (any PlaybackOutput)? = nil) {
         self.decoder = decoder
@@ -51,15 +52,33 @@ import Observation
     func time(_ host: Double = CACurrentMediaTime()) -> Double {
         min(duration, clock?.seconds(at: host) ?? position)
     }
+    // Opening the device graph for the first time can take hundreds of
+    // milliseconds. Start alongside decoding without blocking the window.
+    private func setUpOutput() {
+        guard output == nil, setup == nil else { return }
+        let job = Task.detached(priority: .userInitiated) { Piano() }
+        setup = Task { [weak self] in
+            let piano = await job.value
+            guard let self, !Task.isCancelled else { return }
+            self.output = piano
+            self.setup = nil
+            self.prime()
+        }
+    }
+    private func prime() {
+        guard let song, !playing, playingBeforeScrub == nil else { return }
+        setUpOutput()
+        output?.prime(song, at: position >= duration ? 0 : position, settings: settings)
+    }
     func play() {
         guard let song, !playing else { return }
         if position >= duration { position = 0 }
-        let output = output ?? Piano()
-        self.output = output
+        setUpOutput()
         let start = position
         let configuration = settings
-        preparing = Task { [weak self] in
-            guard !Task.isCancelled else { return }
+        preparing = Task { [weak self, setup] in
+            await setup?.value
+            guard !Task.isCancelled, let output = self?.output else { return }
             do {
                 let clock = try await output.play(song, at: start, settings: configuration)
                 guard let self, !Task.isCancelled else { return }
@@ -83,46 +102,55 @@ import Observation
                 try? await Task.sleep(for: .milliseconds(40))
                 guard !Task.isCancelled, let self, self.clock != nil else { return }
                 if let error = self.output?.playbackError {
-                    self.pause()
+                    self.stop()
                     self.message = "Playback stopped. " + error.localizedDescription
                     return
                 }
                 self.position = self.time()
                 if self.position >= self.duration {
-                    self.pause()
+                    self.stop()
                     if self.settings.repeatSong {
                         self.play()
                     } else if self.project.selected + 1 < self.project.files.count {
                         self.select(self.project.selected + 1, autoplay: true)
+                    } else {
+                        self.prime()
                     }
                     return
                 }
             }
         }
     }
-    func pause() {
+    func pause() { stop(keepingBuffer: clock != nil) }
+
+    private func stop(keepingBuffer: Bool = false) {
         preparing?.cancel()
         preparing = nil
         ticker?.cancel()
         ticker = nil
         position = time()
         clock = nil
-        output?.stop()
+        if keepingBuffer { output?.pause() } else { output?.stop() }
     }
     func toggle() { playing ? pause() : play() }
+
+    private func resumeIfNeeded(_ active: Bool) {
+        if active && position < duration { play() } else { prime() }
+    }
+
     func seek(_ seconds: Double) {
         let active = playing
-        if active { pause() }
+        if active { stop() }
         position = min(max(0, seconds), duration)
-        if active && position < duration { play() }
+        resumeIfNeeded(active)
     }
     func scrub(_ dragging: Bool) {
         if dragging {
-            resume = playing
-            pause()
-        } else if resume {
-            resume = false
-            if position < duration { play() }
+            playingBeforeScrub = playing
+            stop()
+        } else if let active = playingBeforeScrub {
+            playingBeforeScrub = nil
+            resumeIfNeeded(active)
         }
     }
     func jump(_ delta: Int) {
@@ -133,13 +161,12 @@ import Observation
     }
     private func apply(_ old: Settings) {
         if old.volume != settings.volume { output?.volume = Float(settings.volume) }
-        if playing
-            && (old.rate != settings.rate || old.velocity != settings.velocity || old.preset != settings.preset
-                || old.selectedBank != settings.selectedBank || old.soundFont != settings.soundFont
-                || old.instruments != settings.instruments || old.channelPrograms != settings.channelPrograms)
-        {
-            pause()
+        guard !settings.rendersLike(old) else { return }
+        if playing {
+            stop()
             play()
+        } else {
+            prime()
         }
     }
     func editNote(_ note: Note, deleting: Bool = false) {
@@ -163,10 +190,10 @@ import Observation
 
     private func replacePerformance(_ revised: Song) {
         let active = playing
-        if active { pause() }
+        if active { stop() }
         song = revised
         position = min(position, revised.duration)
-        if active && position < duration { play() }
+        resumeIfNeeded(active)
     }
 
     func restore(_ snapshot: Project) {
@@ -186,7 +213,10 @@ import Observation
     func cleanup() {
         task?.cancel()
         task = nil
-        pause()
+        setup?.cancel()
+        setup = nil
+        playingBeforeScrub = nil
+        stop()
     }
     func load(autoplay: Bool = false) {
         cleanup()
@@ -198,6 +228,7 @@ import Observation
             return
         }
         loading = true
+        setUpOutput()
         let job = Task.detached(priority: .userInitiated) { [decoder] in try decoder.decode(file) }
         task = Task { [weak self] in
             do {
@@ -209,7 +240,7 @@ import Observation
                 guard let self, !Task.isCancelled else { return }
                 self.song = song
                 self.loading = false
-                if autoplay { self.play() }
+                if autoplay { self.play() } else { self.prime() }
             } catch {
                 if !Task.isCancelled {
                     self?.loading = false

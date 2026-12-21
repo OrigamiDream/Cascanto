@@ -1,6 +1,7 @@
 import AVFoundation
 import Accelerate
 import CSfizz
+import Synchronization
 
 /// Each synth belongs to a single audio producer. Both live playback and
 /// movie export render ahead, off the device callback, so sfizz can finish
@@ -10,7 +11,7 @@ final class SFZSampler {
     private let applyExpression: Bool
     private var channels = [UnsafeMutablePointer<Float>?](repeating: nil, count: 2)
 
-    init(file: URL, text: String? = nil, rate: Double = 48000, voices: Int32 = 8) throws {
+    private static func instrument(_ file: URL, text: String? = nil) throws -> String {
         var map = try text ?? String(contentsOf: file, encoding: .utf8)
         // SFZ v1 sends do not specify the receiving effects. Supply sfizz's
         // own Fverb and MDA stereo detune (chorus) only for maps without a
@@ -23,6 +24,14 @@ final class SFZSampler {
                 map += "\n<control> set_hdcc509=1\n<effect> type=com.mda.Detune bus=fx2 fx2tomain=50 param_offset=508\n"
             }
         }
+        return map
+    }
+
+    convenience init(file: URL, text: String? = nil, rate: Double = 48000, voices: Int32 = 8) throws {
+        try self.init(file: file, map: Self.instrument(file, text: text), rate: rate, voices: voices)
+    }
+
+    private init(file: URL, map: String, rate: Double, voices: Int32) throws {
         guard let synth = sfizz_create_synth() else { throw CocoaError(.featureUnsupported) }
         sfizz_set_sample_rate(synth, Float(rate))
         sfizz_set_samples_per_block(synth, Int32(PerformanceAudio.chunk))
@@ -41,6 +50,34 @@ final class SFZSampler {
     }
 
     deinit { sfizz_free(handle) }
+
+    // Each independent controller stream needs its own sfizz instance.
+    // Read the map once and bound simultaneous file opens during a cold start.
+    static func load(
+        _ count: Int, file: URL, rate: Double, checkCancellation: @Sendable () throws -> Void
+    ) throws -> [SFZSampler] {
+        guard count > 0 else { return [] }
+        let map = try instrument(file)
+        final class Slot: Sendable {
+            let result = Mutex<Result<SFZSampler, Error>?>(nil)
+        }
+        let slots = (0..<count).map { _ in Slot() }
+        let workers = min(4, count)
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            for index in stride(from: worker, to: count, by: workers) {
+                slots[index].result.withLock { result in
+                    result = Result {
+                        try checkCancellation()
+                        return try SFZSampler(file: file, map: map, rate: rate, voices: 256)
+                    }
+                }
+            }
+        }
+        return try slots.map { slot in
+            let result = slot.result.withLock { $0.take() }
+            return try result!.get()
+        }
+    }
 
     func render(_ buffer: AVAudioPCMBuffer, offset: Int, count: Int) {
         channels[0] = buffer.floatChannelData![0] + offset
@@ -86,11 +123,11 @@ final class SFZRenderer: PCMRenderer {
 
     private final class Part {
         let sampler: SFZSampler
-        var events: [Event]
+        let events: [Event]
         var next = 0
-        init(sampler: SFZSampler, controls: [Event]) {
+        init(sampler: SFZSampler, events: [Event]) {
             self.sampler = sampler
-            events = controls
+            self.events = events.sorted { $0.frame == $1.frame ? $0.order < $1.order : $0.frame < $1.frame }
         }
     }
 
@@ -101,7 +138,10 @@ final class SFZRenderer: PCMRenderer {
     private var tempos: [(frame: Int, bpm: Float)]
     private var nextTempo = 0
 
-    init(song: Song, position: Double, format: AVAudioFormat, settings: Settings, file: URL) throws {
+    init(
+        song: Song, position: Double, format: AVAudioFormat, settings: Settings, file: URL,
+        checkCancellation: @Sendable () throws -> Void
+    ) throws {
         guard
             let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
         else { throw CocoaError(.featureUnsupported) }
@@ -125,12 +165,13 @@ final class SFZRenderer: PCMRenderer {
             automation[c.route, default: []].append(
                 Event(frame: at(song.map.seconds(c.tick)), status: c.status >> 4, a: c.a, b: c.b))
         }
-        var byControls = [[Event]: Part]()
-        var routes = [Int: Part]()
+        var byControls = [[Event]: Int]()
+        var routes = [Int: Int]()
+        var events = [[Event]]()
         var needsFallback = false
         let piano = SoundFontProgram.ID.standard(channel: 0)
         for (index, note) in song.notes.enumerated() {
-            if index.isMultiple(of: 8192) { try Task.checkCancellation() }
+            if index.isMultiple(of: 8192) { try checkCancellation() }
             if at(song.audio.strikes[index].end) <= -warmup { continue }
             if let instruments, instruments.patch(route: note.route, at: note.start) != piano {
                 needsFallback = true
@@ -139,10 +180,8 @@ final class SFZRenderer: PCMRenderer {
             if routes[note.route] == nil {
                 let controls = automation[note.route] ?? []
                 if byControls[controls] == nil {
-                    let sampler = try SFZSampler(file: file, rate: format.sampleRate, voices: 256)
-                    let part = Part(sampler: sampler, controls: controls)
-                    parts.append(part)
-                    byControls[controls] = part
+                    byControls[controls] = events.count
+                    events.append(controls)
                 }
                 routes[note.route] = byControls[controls]
             }
@@ -150,14 +189,14 @@ final class SFZRenderer: PCMRenderer {
             let on = at(note.start)
             let off = max(on + 1, at(note.end))
             let velocity = UInt8(max(1, min(127, Double(note.velocity) * settings.velocity)))
-            part.events.append(Event(frame: on, status: 9, a: UInt8(note.pitch), b: velocity))
-            part.events.append(Event(frame: off, status: 8, a: UInt8(note.pitch), b: 0))
+            events[part].append(Event(frame: on, status: 9, a: UInt8(note.pitch), b: velocity))
+            events[part].append(Event(frame: off, status: 8, a: UInt8(note.pitch), b: 0))
         }
-        for part in parts {
-            part.events.sort { $0.frame == $1.frame ? $0.order < $1.order : $0.frame < $1.frame }
-        }
+        let samplers = try SFZSampler.load(
+            events.count, file: file, rate: format.sampleRate, checkCancellation: checkCancellation)
+        parts = zip(samplers, events).map(Part.init)
         while frame < 0 {
-            try Task.checkCancellation()
+            try checkCancellation()
             renderSFZ(scratch, count: min(-frame, PerformanceAudio.chunk))
         }
         if needsFallback, let instruments {

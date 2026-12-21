@@ -38,6 +38,9 @@ private final class PCMStream: @unchecked Sendable {
     let rate: Double
     private let samples = UnsafeMutablePointer<Float>.allocate(capacity: capacity * 2)
     private let read = Atomic<Int>(0), written = Atomic<Int>(0)
+    private let firstFrame = Atomic<Int>(0)
+    // 0 outputs silence, 1 admits a callback, 2 owns the read cursor.
+    private let gate = Atomic<Int>(0)
     let underruns = Atomic<Int>(0)
     let volume = Atomic<Float>(1)
     private var lastVolume: Float = 1
@@ -51,10 +54,27 @@ private final class PCMStream: @unchecked Sendable {
     var available: Int {
         written.load(ordering: .acquiring) - read.load(ordering: .acquiring)
     }
-    var renderedFrames: Int { read.load(ordering: .acquiring) }
+    var renderedFrames: Int { read.load(ordering: .acquiring) - firstFrame.load(ordering: .relaxed) }
+    var playing: Bool { gate.load(ordering: .acquiring) != 0 }
+    func begin() { gate.store(1, ordering: .releasing) }
+    func silence() -> Bool { gate.exchange(0, ordering: .acquiringAndReleasing) == 2 }
     func reset() {
-        read.store(0, ordering: .relaxed)
         written.store(0, ordering: .relaxed)
+        restart(at: 0)
+    }
+
+    // Only on the producer queue with the gate closed. The device may
+    // have requested audio well beyond the last frame the listener heard.
+    func rewind(to frame: Int) -> Bool {
+        guard frame >= max(0, written.load(ordering: .relaxed) - Self.capacity),
+            frame <= read.load(ordering: .relaxed)
+        else { return false }
+        restart(at: frame)
+        return true
+    }
+    private func restart(at frame: Int) {
+        firstFrame.store(frame, ordering: .relaxed)
+        read.store(frame, ordering: .relaxed)
         underruns.store(0, ordering: .relaxed)
         renderOrigin.store(0, ordering: .relaxed)
         firstHostTime.store(0, ordering: .releasing)
@@ -69,14 +89,28 @@ private final class PCMStream: @unchecked Sendable {
         }
         written.store(start + Self.chunk, ordering: .releasing)
     }
-    func render(_ stamp: AudioTimeStamp, count: Int, into output: UnsafeMutablePointer<AudioBufferList>) {
+    func render(
+        _ stamp: AudioTimeStamp, count: Int, into output: UnsafeMutablePointer<AudioBufferList>,
+        silence: UnsafeMutablePointer<ObjCBool>
+    ) {
+        guard gate.compareExchange(expected: 1, desired: 2, ordering: .acquiring).exchanged else {
+            silence.pointee = true
+            for buffer in UnsafeMutableAudioBufferListPointer(output) {
+                buffer.mData?.assumingMemoryBound(to: Float.self).update(repeating: 0, count: count)
+            }
+            return
+        }
+        // A pause during this callback must leave the gate closed.
+        defer { _ = gate.compareExchange(expected: 2, desired: 1, ordering: .releasing) }
+        silence.pointee = false
         let level = volume.load(ordering: .relaxed)
         let first = read.load(ordering: .relaxed)
+        let start = firstFrame.load(ordering: .relaxed)
         let host =
             stamp.mFlags.contains(.hostTimeValid) && stamp.mHostTime != 0
             ? AVAudioTime.seconds(forHostTime: stamp.mHostTime) : CACurrentMediaTime()
-        renderOrigin.store(host - Double(first) / rate, ordering: .releasing)
-        if first == 0 {
+        renderOrigin.store(host - Double(first - start) / rate, ordering: .releasing)
+        if first == start {
             firstHostTime.store(host, ordering: .releasing)
             lastVolume = level
         }
@@ -128,13 +162,17 @@ final class PerformanceAudio {
 
     func stop() { mixer = nil }
 
-    func prepare(_ song: Song, at position: Double, settings: Settings) throws {
+    func prepare(
+        _ song: Song, at position: Double, settings: Settings,
+        checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }
+    ) throws {
         let ensemble = settings.usesGeneralMIDI(for: song)
         if let file = settings.soundFont, file.pathExtension.lowercased() == "sfz" {
             samples = nil
             ensembleBank = nil
             mixer = try SFZRenderer(
-                song: song, position: position, format: current.format, settings: settings, file: file)
+                song: song, position: position, format: current.format, settings: settings, file: file,
+                checkCancellation: checkCancellation)
         } else if ensemble {
             samples = nil
             let file = settings.soundFont ?? PianoBank.system.url
@@ -198,6 +236,7 @@ private final class Producer: @unchecked Sendable {
     private let failure = Mutex<Error?>(nil)
     var playbackError: Error? { failure.withLockIfAvailable { $0 } ?? nil }
     private let target: Int
+    private var buffered: (revision: UUID, position: Double, settings: Settings)?
 
     init(stream: PCMStream, format: AVAudioFormat) {
         self.stream = stream
@@ -205,9 +244,23 @@ private final class Producer: @unchecked Sendable {
         audio = PerformanceAudio(format: format)
     }
 
-    func cancel() {
+    func cancel(keepingBuffer: Bool) {
         generation.wrappingAdd(1, ordering: .releasing)
-        queue.async { self.audio.stop() }
+        if !keepingBuffer {
+            queue.async {
+                self.buffered = nil
+                self.audio.stop()
+            }
+        }
+    }
+
+    func prime(_ song: Song, at position: Double, settings: Settings) {
+        let id = generation.load(ordering: .acquiring)
+        queue.async {
+            // No playback, refill timer or error alert until the user presses Play.
+            // A play arriving during this work joins it on the same serial queue.
+            try? self.prepare(song, at: position, settings: settings, id: id)
+        }
     }
 
     @MainActor func start(_ song: Song, at position: Double, settings: Settings) async throws {
@@ -219,14 +272,32 @@ private final class Producer: @unchecked Sendable {
         }
     }
 
+    func startRefilling() {
+        refill(generation.load(ordering: .acquiring))
+    }
+
+    private func reuse(_ song: Song, at position: Double, settings: Settings) -> Bool {
+        guard let buffered, buffered.revision == song.revision, settings.rendersLike(buffered.settings),
+            position >= buffered.position, playbackError == nil
+        else { return false }
+        let frames = (position - buffered.position) * stream.rate / settings.rate
+        return stream.rewind(to: Int(frames.rounded()))
+    }
+
     private func prepare(_ song: Song, at position: Double, settings: Settings, id: Int) throws {
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-        stream.reset()
-        failure.withLock { $0 = nil }
-        try audio.prepare(song, at: position, settings: settings)
-        guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
+        if !reuse(song, at: position, settings: settings) {
+            buffered = nil
+            stream.reset()
+            failure.withLock { $0 = nil }
+            audio.stop()
+            try audio.prepare(song, at: position, settings: settings) {
+                guard id == self.generation.load(ordering: .acquiring) else { throw CancellationError() }
+            }
+        }
         try fill(to: min(target, Int(stream.rate * 0.65)), id: id)
-        refill(id)
+        guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
+        if buffered == nil { buffered = (song.revision, position, settings) }
     }
 
     private func fill(to count: Int, id: Int) throws {
@@ -259,22 +330,37 @@ private final class Producer: @unchecked Sendable {
 }
 
 @MainActor protocol PlaybackOutput: AnyObject {
+    func prime(_ song: Song, at position: Double, settings: Settings)
     func play(_ song: Song, at position: Double, settings: Settings) async throws -> Playhead
+    func pause()
     func stop()
     var volume: Float { get set }
     var playbackError: Error? { get }
 }
 
 extension PlaybackOutput {
+    func prime(_ song: Song, at position: Double, settings: Settings) {}
+    func pause() { stop() }
     var playbackError: Error? { nil }
 }
 
+extension Settings {
+    // Volume is applied at the device, after the buffered PCM.
+    func rendersLike(_ other: Settings) -> Bool {
+        rate == other.rate && velocity == other.velocity && preset == other.preset
+            && selectedBank == other.selectedBank && soundFont == other.soundFont
+            && instruments == other.instruments && channelPrograms == other.channelPrograms
+    }
+}
+
 @MainActor final class Piano: PlaybackOutput {
-    let engine = AVAudioEngine()
+    let engine: AVAudioEngine
     private let stream: PCMStream
     private let producer: Producer
     private let source: AVAudioSourceNode
     private var request = 0
+    private var waking: Task<Void, Never>?
+    private var idle: Task<Void, Never>?
     private var progress = DeviceProgress(origin: 0)
     private var latency = 0.0, nextLatencyCheck = 0.0
     var volume: Float {
@@ -289,29 +375,74 @@ extension PlaybackOutput {
     /// producer queue explicitly before asking for another block in tests.
     func waitForAudio() throws { try producer.waitForAudio() }
 
-    init() {
+    nonisolated init() {
+        let engine = AVAudioEngine()
         let hardware = engine.outputNode.outputFormat(forBus: 0).sampleRate
         let rate = hardware > 0 ? hardware : 48_000
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
         let stream = PCMStream(rate: rate)
         self.stream = stream
         producer = Producer(stream: stream, format: format)
-        source = Self.makeSource(format, stream)
+        let source = Self.makeSource(format, stream)
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        self.source = source
     }
 
     private nonisolated static func makeSource(_ format: AVAudioFormat, _ stream: PCMStream) -> AVAudioSourceNode {
-        AVAudioSourceNode(format: format) { _, stamp, count, output in
-            stream.render(stamp.pointee, count: Int(count), into: output)
+        AVAudioSourceNode(format: format) { silence, stamp, count, output in
+            stream.render(stamp.pointee, count: Int(count), into: output, silence: silence)
             return noErr
         }
     }
 
+    func prime(_ song: Song, at position: Double, settings: Settings) {
+        halt(keepingBuffer: false)
+        producer.prime(song, at: position, settings: settings)
+        wakeDevice()
+        releaseWhenIdle()
+    }
+
+    // Device startup can block for hundreds of milliseconds. Overlap it
+    // with synthesis, then give the device back if the user stays idle.
+    private func wakeDevice() {
+        idle?.cancel()
+        idle = nil
+        guard waking == nil, !engine.isInManualRenderingMode, !engine.isRunning else { return }
+        waking = Task.detached(priority: .userInitiated) { [engine] in
+            engine.prepare()
+            try? engine.start()  // Retry and report any device error on Play.
+        }
+    }
+
+    private func releaseWhenIdle(after delay: Duration = .seconds(10)) {
+        idle?.cancel()
+        idle = Task { [weak self, waking] in
+            await waking?.value
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.waking = nil
+            if self.engine.isRunning { self.engine.pause() }
+        }
+    }
+
+    func pause() {
+        halt(keepingBuffer: true)
+        releaseWhenIdle()
+    }
     func stop() {
+        halt(keepingBuffer: false)
+        releaseWhenIdle(after: .zero)
+    }
+
+    private func halt(keepingBuffer: Bool) {
         request &+= 1
-        if engine.isRunning { engine.pause() }
-        producer.cancel()
+        // Only an in-flight reader must drain before we can reuse the ring.
+        if stream.silence() || (waking == nil && engine.isInManualRenderingMode && engine.isRunning) {
+            engine.pause()
+        }
+        producer.cancel(keepingBuffer: keepingBuffer)
     }
 
     private func elapsed(at host: Double) -> Double {
@@ -326,18 +457,23 @@ extension PlaybackOutput {
 
     func play(_ song: Song, at position: Double, settings: Settings) async throws -> Playhead {
         try Task.checkCancellation()
-        stop()
+        if stream.playing { stop() }
+        request &+= 1
         let id = request
-        try await producer.start(song, at: position, settings: settings)
-        guard id == request else { throw CancellationError() }
-        if Task.isCancelled {
-            stop()
-            throw CancellationError()
-        }
-        volume = Float(settings.volume)
-        engine.prepare()
+        wakeDevice()
         do {
-            try engine.start()
+            try await producer.start(song, at: position, settings: settings)
+            await waking?.value
+            guard id == request else { throw CancellationError() }
+            waking = nil
+            try Task.checkCancellation()
+            producer.startRefilling()
+            volume = Float(settings.volume)
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+            stream.begin()
             // A manual render starts when its caller requests the first block.
             if engine.isInManualRenderingMode {
                 return Playhead(position: position, hostTime: CACurrentMediaTime(), rate: settings.rate)

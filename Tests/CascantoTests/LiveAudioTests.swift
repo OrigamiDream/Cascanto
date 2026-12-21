@@ -10,6 +10,30 @@ import Testing
 @MainActor
 struct LiveAudioTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_LIVE_AUDIO_AUDIT"] != nil))
+    func idleDeviceDoesNotConsumeMusicAndGoesBackToSleep() async throws {
+        let piano = Piano()
+        defer { piano.stop() }
+        var settings = Settings()
+        settings.volume = 0
+        let song = try TestSongs.score()
+        piano.prime(song, at: 12, settings: settings)
+        for _ in 0..<100 where !piano.engine.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(piano.engine.isRunning)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(piano.renderedFrames == 0 && piano.underruns == 0)
+        let clock = try await piano.play(song, at: 12, settings: settings)
+        try await Task.sleep(for: .milliseconds(500))
+        let position = clock.seconds(at: CACurrentMediaTime())
+        piano.pause()
+        let frames = piano.renderedFrames
+        #expect(frames > 0 && position > 12)
+        for _ in 0..<120 where piano.engine.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(!piano.engine.isRunning && piano.renderedFrames == frames && piano.underruns == 0)
+        let resumed = try await piano.play(song, at: position, settings: settings)
+        #expect(resumed.position == position && piano.underruns == 0)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_LIVE_AUDIO_AUDIT"] != nil))
     func mutedDeviceDrainsBufferedPiano() async throws {
         let piano = Piano()
         defer { piano.stop() }
