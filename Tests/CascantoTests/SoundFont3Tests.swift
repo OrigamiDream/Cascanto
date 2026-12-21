@@ -45,23 +45,25 @@ struct SoundFont3Tests {
         #expect((199...201).contains(cycles))
     }
 
-    @Test func cacheIsSharedByContentAndRebuiltAfterEviction() throws {
+    @Test func nativeCatalogAndPlaybackWorkWithoutConversion() throws {
         let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
-        let decoded = try SoundFont3.playableFile(fixture, cache: root)
-        let original = try Data(contentsOf: decoded)
-        #expect(decoded.pathExtension == "sf2")
-        #expect(original[32] == 2)
         let renamed = root.appending(component: "Mislabelled.sf2")
         try manager.copyItem(at: fixture, to: renamed)
-        #expect(try SoundFont3.playableFile(renamed, cache: root) == decoded)
-        try manager.removeItem(at: decoded)
-        let rebuilt = try SoundFont3.playableFile(fixture, cache: root)
-        #expect(try Data(contentsOf: rebuilt) == original)
-        #expect(try SoundFont3.playableFile(rebuilt, cache: root) == rebuilt)
-        try original.dropLast().write(to: rebuilt)
-        let repaired = try SoundFont3.playableFile(fixture, cache: root)
-        #expect(try Data(contentsOf: repaired) == original)
+        var variation = SoundFontProgram.ID.standard(channel: 0, program: 40)
+        variation.lsb = 8
+        let expected: Set<SoundFontProgram.ID> = [
+            .standard(channel: 0), .standard(channel: 0, program: 40), variation, .standard(channel: 9),
+        ]
+        for url in [fixture, renamed] {
+            let bank = try PolyphoneBank(file: url)
+            #expect(Set(bank.programs.map(\.id)) == expected)
+            try bank.loadSamples()
+            #expect(bank.file == url)
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == [renamed.lastPathComponent])
+        #expect(manager.contentsEqual(atPath: fixture.path, andPath: renamed.path))
     }
 
     @Test func damagedSamplesAndOffsetsLeaveNoPartialFiles() async throws {
@@ -79,7 +81,7 @@ struct SoundFont3Tests {
             var damaged = data
             damaged[index] ^= 0xff
             try damaged.write(to: source)
-            #expect(throws: (any Error).self) { try SoundFont3.playableFile(source, cache: root) }
+            #expect(throws: (any Error).self) { try PolyphoneBank(file: source).loadSamples() }
             await #expect(throws: (any Error).self) { try await library.importFile(source) }
             #expect(try manager.contentsOfDirectory(atPath: root.path) == [source.lastPathComponent])
         }

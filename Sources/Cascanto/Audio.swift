@@ -116,6 +116,7 @@ private final class PCMStream: @unchecked Sendable {
 final class PerformanceAudio {
     static let chunk = 512
     private var samples: PianoSamples?
+    private var ensembleBank: PolyphoneBank?
     private var mixer: (any PCMRenderer)?
     private var current: AVAudioPCMBuffer, next: AVAudioPCMBuffer
     private var gain: Float = 1, ceiling: Float = 1
@@ -129,24 +130,29 @@ final class PerformanceAudio {
 
     func prepare(_ song: Song, at position: Double, settings: Settings) throws {
         let ensemble = settings.usesGeneralMIDI(for: song)
-        if ensemble && settings.soundFont == nil {
-            mixer = try GeneralMIDIMixer(song: song, position: position, format: current.format, settings: settings)
-        } else {
-            let source: (PianoPerformance.Strike) throws -> PianoSamples
-            if ensemble, let file = settings.soundFont {
-                samples = nil
-                let instruments = try SoundFontEnsemble(
-                    file: file, song: song, format: current.format, overrides: settings.channelPrograms)
-                source = instruments.samples(for:)
-            } else {
-                let bank = try samples ?? PianoSamples(format: current.format)
-                samples = bank
-                try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
-                source = { _ in bank }
+        if let file = settings.soundFont, file.pathExtension.lowercased() == "sfz" {
+            samples = nil
+            ensembleBank = nil
+            mixer = try SFZRenderer(
+                song: song, position: position, format: current.format, settings: settings, file: file)
+        } else if ensemble {
+            samples = nil
+            let file = settings.soundFont ?? PianoBank.system.url
+            if ensembleBank?.file != file {
+                ensembleBank = nil
+                ensembleBank = try PolyphoneBank(file: file)
             }
+            let instruments = try SoundFontEnsemble(bank: ensembleBank, song: song, overrides: settings.channelPrograms)
+            mixer = try GeneralMIDIMixer(
+                song: song, position: position, format: current.format, settings: settings, instruments: instruments)
+        } else {
+            ensembleBank = nil
+            let bank = try samples ?? PianoSamples(format: current.format)
+            samples = bank
+            try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
             mixer = try PianoMixer(
-                performance: song.audio, position: position, rate: current.format.sampleRate,
-                settings: settings, samples: source)
+                performance: song.audio, position: position, rate: current.format.sampleRate, settings: settings,
+                bank: bank)
         }
         ceiling = try render(current)
         gain = ceiling

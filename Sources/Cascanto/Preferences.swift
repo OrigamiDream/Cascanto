@@ -23,6 +23,13 @@ import SwiftUI
         didSet { store.set(soundFonts.map(\.lastPathComponent), forKey: "registeredSoundFonts") }
     }
 
+    private(set) var soundFontPaths: [String: [String]] {
+        didSet { store.set(soundFontPaths, forKey: "soundFontPaths") }
+    }
+    var soundFontTree: [SoundFontNode] {
+        SoundFontNode.tree(files: soundFonts, paths: soundFontPaths)
+    }
+
     init(store: UserDefaults = .standard, soundFontDirectory: URL = SoundFontLibrary.defaultDirectory) {
         soundFontLibrary = SoundFontLibrary(directory: soundFontDirectory)
         self.store = store
@@ -31,6 +38,7 @@ import SwiftUI
         showInspector = store.bool(forKey: "showInspectorInNewProjects")
         let velocity = store.integer(forKey: "fixedNoteVelocity")
         fixedNoteVelocity = (1...127).contains(velocity) ? velocity : nil
+        soundFontPaths = store.dictionary(forKey: "soundFontPaths") as? [String: [String]] ?? [:]
         var seen = Set<String>()
         soundFonts = (store.stringArray(forKey: "registeredSoundFonts") ?? []).compactMap { name in
             guard !name.contains("/"), seen.insert(name).inserted else { return nil }
@@ -45,9 +53,31 @@ import SwiftUI
         return url
     }
 
+    func addSoundFonts(_ urls: [URL]) async -> (files: [URL], failures: [String]) {
+        var files = [URL]()
+        var failures = [String]()
+        for url in urls {
+            do {
+                for source in try await soundFontLibrary.sources(in: url) {
+                    do {
+                        let file = try await addSoundFont(source.file)
+                        if !source.path.isEmpty { soundFontPaths[file.lastPathComponent] = source.path }
+                        files.append(file)
+                    } catch {
+                        failures.append("\(source.file.lastPathComponent) — \(error.localizedDescription)")
+                    }
+                }
+            } catch {
+                failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+            }
+        }
+        return (files, failures)
+    }
+
     // A saved project can still need this copy after it leaves the menu.
     func removeSoundFont(_ url: URL) {
         soundFonts.removeAll { $0 == url }
+        soundFontPaths[url.lastPathComponent] = nil
     }
 
     var availableDirectory: URL? {
