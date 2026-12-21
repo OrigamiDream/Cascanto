@@ -257,14 +257,13 @@ import Observation
         importingBank = true
         Task { [weak self] in
             defer { self?.importingBank = false }
-            do {
-                let copy = try await Preferences.shared.addSoundFont(url)
-                // A large import can finish after the user has chosen another instrument.
-                guard let self, settings.bankChoice == previous, settings.instruments == mode else { return }
-                settings.bankChoice = .file(copy)
-            } catch {
-                self?.message = "Unable to add \(url.lastPathComponent). \(error.localizedDescription)"
-            }
+            let result = await Preferences.shared.addSoundFonts([url])
+            if !result.failures.isEmpty { self?.message = result.failures.joined(separator: "\n\n") }
+            // A large import can finish after the user has chosen another instrument.
+            guard let self, settings.bankChoice == previous, settings.instruments == mode,
+                let copy = result.files.first
+            else { return }
+            settings.bankChoice = .file(copy)
         }
     }
 }

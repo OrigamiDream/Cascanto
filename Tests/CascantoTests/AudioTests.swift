@@ -55,6 +55,17 @@ struct AudioTests {
         )
     }
 
+    @Test func polyphonePreservesSavedInstrumentIdentifiers() throws {
+        let piano = try SoundFontLibrary.programs(in: PianoBank.jv1080.url)
+        #expect(Set(piano.map(\.id)) == Set((0..<6).map { SoundFontProgram.ID(msb: 121, lsb: 0, program: UInt8($0)) }))
+        let system = try SoundFontLibrary.programs(in: PianoBank.system.url)
+        let ids = Set(system.map(\.id))
+        #expect(ids.count == system.count)
+        #expect(ids.contains(SoundFontProgram.ID(msb: 121, lsb: 0, program: 73)))
+        #expect(ids.contains(SoundFontProgram.ID(msb: 120, lsb: 0, program: 0)))
+        #expect(system.allSatisfy { !$0.name.isEmpty })
+    }
+
     @Test func everyBundledPianoProgramAndSystemBankProduceAudio() async throws {
         let out = try OfflinePiano()
         let score = try song()
@@ -93,8 +104,7 @@ struct AudioTests {
         let fast = try await out.render(score, settings: settings)
         let earlier = try #require(fast.firstIndex { $0 > 0.0001 })
         #expect(abs(Double(earlier) / out.format.sampleRate - 0.05) < 0.003)
-        // Releasing AVAudioEngine's render resources can silently replace
-        // the loaded grand piano with the sampler's default sine wave.
+        // A playback restart must retain the selected instrument and its gain.
         #expect(abs((fast.max() ?? 0) - peak) < peak * 0.1)
         settings.velocity = 0.35
         let quiet = try await out.render(score, settings: settings)

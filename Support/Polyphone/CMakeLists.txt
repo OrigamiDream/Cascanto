@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.16)
+project(CPolyphone LANGUAGES CXX)
+# Dependencies are bundled into the final archive by build.sh.
+foreach(name Vorbis::vorbisfile SndFile::sndfile)
+    add_library(${name} INTERFACE IMPORTED)
+    target_include_directories(${name} INTERFACE "${DEPS}/include")
+endforeach()
+add_subdirectory("${SOURCE_DIR}" engine)
+add_library(bridge STATIC CPolyphone.cpp)
+target_compile_features(bridge PRIVATE cxx_std_17)
+target_link_libraries(bridge PRIVATE polyphone_synth_core)
+target_compile_options(bridge PRIVATE "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=Polyphone")

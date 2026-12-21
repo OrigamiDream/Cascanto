@@ -1,7 +1,5 @@
 import AVFoundation
-import AudioToolbox
 import Foundation
-import Synchronization
 
 /// Immutable, unlooped stereo PCM of a held key. A playing voice can retain
 /// these arrays even after the cache drops its reference.
@@ -17,10 +15,6 @@ final class KeySample: Sendable {
 
 /// Confined to one audio renderer. Only the mixer applies pedal and release.
 final class PianoSamples {
-    // Core Audio can abort when a sampler loads, starts or stops while a
-    // different one changes state. Rendering never takes this lock.
-    private static let samplerLifecycle = Mutex(())
-
     private struct Key: Equatable {
         let pitch: Int
         let velocity: Int
@@ -36,72 +30,48 @@ final class PianoSamples {
         var substitute: Key?
     }
 
-    private let engine = AVAudioEngine()
-    private let sampler = AVAudioUnitSampler()
+    private var synth: PolyphoneSynth?
     private let output: AVAudioPCMBuffer
-    private var file: URL?
+    private var bank: PolyphoneBank?
     private var patch: SoundFontProgram.ID?
-    var isPercussion: Bool { patch?.percussion == true }
-    var isPiano: Bool { !isPercussion && (patch?.program ?? 0) < 8 }
+    var isPiano: Bool { (patch?.program ?? 0) < 8 }
     private var slots = [Slot](repeating: Slot(), count: 128 * 128)
     private var oldest = -1, newest = -1
     private var storedFrames = 0
     private static let frameBudget = 128 * 1024 * 1024 / (2 * MemoryLayout<Float>.stride)
-
-    private var frameLimit = PianoSamples.frameBudget
 
     init(format: AVAudioFormat) throws {
         guard format.channelCount == 2, format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
             let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)
         else { throw CocoaError(.featureUnsupported) }
         self.output = output
-        // The manual engine can outrun Core Audio's disk request queue.
-        // Preload the bank before starting any offline rendering.
-        sampler.auAudioUnit.isRenderingOffline = true
-        var streaming: UInt32 = 0
-        let status = AudioUnitSetProperty(
-            sampler.audioUnit, kMusicDeviceProperty_StreamFromDisk, kAudioUnitScope_Global, 0, &streaming,
-            UInt32(MemoryLayout.size(ofValue: streaming)))
-        guard status == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-        engine.attach(sampler)
-        engine.connect(sampler, to: engine.mainMixerNode, format: format)
-        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: output.frameCapacity)
     }
-
-    deinit { Self.samplerLifecycle.withLock { _ in engine.stop() } }
 
     func load(file: URL, program: Int) throws {
         guard (0...127).contains(program) else { throw CocoaError(.fileReadCorruptFile) }
-        try load(file: file, patch: .standard(channel: 0, program: UInt8(program)))
-    }
-
-    func load(file: URL, patch: SoundFontProgram.ID) throws {
-        guard file != self.file || patch != self.patch else { return }
-        guard FileManager.default.isReadableFile(atPath: file.path) else {
-            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
+        let patch = SoundFontProgram.ID.standard(channel: 0, program: UInt8(program))
+        guard file != bank?.file || patch != self.patch else { return }
+        if bank?.file != file {
+            synth = nil
+            self.patch = nil
+            bank = nil
+            bank = try PolyphoneBank(file: file)
         }
-        let playable = try SoundFont3.playableFile(file)
-        try Self.samplerLifecycle.withLock { _ in
-            if self.file != nil {
-                engine.stop()
-                sampler.reset()
-                self.file = nil
-                slots = [Slot](repeating: Slot(), count: slots.count)
-                storedFrames = 0
-                oldest = -1
-                newest = -1
-            }
-            try sampler.loadSoundBankInstrument(
-                at: playable, program: patch.program, bankMSB: patch.msb, bankLSB: patch.lsb)
-            engine.prepare()
-            try engine.start()
+        guard let bank, bank.programs.contains(where: { $0.id == patch }) else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        self.file = file
+        let synth = try PolyphoneSynth(bank: bank, rate: output.format.sampleRate, voices: 64)
+        synth.select(patch, channel: 0)
+        self.synth = synth
         self.patch = patch
+        slots = [Slot](repeating: Slot(), count: slots.count)
+        storedFrames = 0
+        oldest = -1
+        newest = -1
     }
 
     func sample(pitch: Int, velocity: Int, frames: Int) throws -> KeySample {
-        guard file != nil, (0...127).contains(pitch), (1...127).contains(velocity), frames > 0 else {
+        guard synth != nil, (0...127).contains(pitch), (1...127).contains(velocity), frames > 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let key = Key(pitch: pitch, velocity: velocity)
@@ -127,13 +97,8 @@ final class PianoSamples {
         return pcm
     }
 
-    func shareCache(among count: Int) {
-        frameLimit = Self.frameBudget / count
-        trim()
-    }
-
     private func trim() {
-        while storedFrames > frameLimit && oldest != -1 {
+        while storedFrames > Self.frameBudget && oldest != -1 {
             let victim = oldest
             unlink(victim)
             storedFrames -= slots[victim].sample!.left.count
@@ -163,13 +128,6 @@ final class PianoSamples {
         }
         if let result = try capture(key, as: key, frames: frames) { return result }
 
-        // Adjacent drum keys are different instruments. Never transpose one
-        // into an unmapped note of another.
-        if isPercussion {
-            let silence = [Float](repeating: 0, count: frames)
-            return KeySample(left: silence, right: silence)
-        }
-
         // Some banks omit the ends of the MIDI range or the softest layer.
         // Prefer the closest real key, trying a louder layer before moving on.
         for distance in 0...max(key.pitch, 127 - key.pitch) {
@@ -195,8 +153,8 @@ final class PianoSamples {
 
     private func capture(_ source: Key, as target: Key, frames: Int) throws -> KeySample? {
         guard !slots[source.index].silent else { return nil }
-        sampler.reset()
-        sampler.startNote(UInt8(source.pitch), withVelocity: UInt8(source.velocity), onChannel: 0)
+        guard let synth, let channels = output.floatChannelData else { throw CocoaError(.fileReadUnknown) }
+        try synth.startKey(pitch: source.pitch, velocity: source.velocity)
         let step = exp2(Double(target.pitch - source.pitch) / 12)
         let ratio = Float(target.velocity) / Float(source.velocity)
         let gain = ratio * ratio
@@ -210,10 +168,7 @@ final class PianoSamples {
         var audible = false
         while read < needed {
             let count = min(Int(output.frameCapacity), needed - read)
-            let status = try engine.renderOffline(AVAudioFrameCount(count), to: output)
-            guard status == .success, output.frameLength == count, let channels = output.floatChannelData else {
-                throw CocoaError(.fileReadUnknown)
-            }
+            synth.render(channels[0], channels[1], count: count)
             let l = channels[0]
             let r = channels[1]
             if !audible {

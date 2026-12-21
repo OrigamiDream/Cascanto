@@ -628,26 +628,38 @@ struct Inspector: View {
         let bank = Binding(
             get: { player.settings.playbackBank(for: player.song) },
             set: { player.settings.bankChoice = $0 })
-        Picker("Bank", selection: bank) {
-            ForEach(generalMIDI ? [.system] : PianoBank.allCases, id: \.self) {
-                Text($0.name).tag(BankChoice.builtIn($0))
-            }
-            if !files.isEmpty {
-                Divider()
-                ForEach(files, id: \.self) { file in
-                    Text(file.lastPathComponent).tag(BankChoice.file(file))
+        let current = player.settings.soundFont?.standardizedFileURL
+        let projectOnly = current.map { !files.contains($0) } ?? false
+        let path = projectOnly ? nil : current.flatMap { Preferences.shared.soundFontPaths[$0.lastPathComponent] }
+        let builtInName = generalMIDI ? PianoBank.system.name : player.settings.bankName
+        let title = (path?.last ?? current?.lastPathComponent ?? builtInName) + (projectOnly ? " (Project only)" : "")
+        LabeledContent("Bank") {
+            Menu(title) {
+                ForEach(generalMIDI ? [.system] : PianoBank.allCases, id: \.self) { builtIn in
+                    BankOption(name: builtIn.name, value: .builtIn(builtIn), selection: bank)
+                }
+                if !files.isEmpty {
+                    Divider()
+                    SoundFontMenuItems(nodes: Preferences.shared.soundFontTree, selection: bank)
+                }
+                if let current, projectOnly {
+                    BankOption(name: title, value: .file(current), selection: bank)
                 }
             }
-            if let current = player.settings.soundFont?.standardizedFileURL, !files.contains(current) {
-                Text("\(current.lastPathComponent) (Project only)").tag(BankChoice.file(current))
-            }
+            .lineLimit(1).truncationMode(.middle)
+            .accessibilityLabel("Bank").accessibilityValue(title)
+            .help(current?.lastPathComponent ?? title)
+        }
+        if let path, path.count > 1 {
+            Label(path.dropLast().joined(separator: " › "), systemImage: "folder")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if !generalMIDI, let programs = player.settings.selectedBank?.programs {
             Picker("Program", selection: $player.settings.preset) {
                 ForEach(programs.indices, id: \.self) { i in Text("\(i)   \(programs[i])").tag(i) }
             }
             Text("© 2000 Xiaosu Du").font(.caption).foregroundStyle(.secondary)
-        } else if !generalMIDI {
+        } else if !generalMIDI, player.settings.soundFont?.pathExtension.lowercased() != "sfz" {
             Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
         }
     }

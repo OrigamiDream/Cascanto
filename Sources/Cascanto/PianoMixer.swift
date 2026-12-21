@@ -126,9 +126,8 @@ struct PianoPerformance: Sendable {
     }
 }
 
-/// The sampler supplies isolated, reusable waveforms. This mixer owns
-/// polyphony, so neither the sampler's voice count nor its key-up semantics
-/// can discard another track. Everything here runs on the producer queue.
+/// In single-instrument mode Polyphone supplies reusable held keys. This
+/// mixer keeps overlapping gates independent, even for dense piano rolls.
 final class PianoMixer {
     private struct Voice {
         let sample: KeySample
@@ -139,10 +138,10 @@ final class PianoMixer {
         let loop, damp: Bool
         var phase: Double
     }
-    private let samples: (PianoPerformance.Strike) throws -> PianoSamples
+    private let bank: PianoSamples
     private let performance: PianoPerformance
     private let position, rate, slope, velocity: Double
-    private let release, shortRelease, drumRelease: [Float]
+    private let release, shortRelease: [Float]
     private var voices = [Voice]()
     private var next: Int
     private var frame = 0
@@ -151,9 +150,9 @@ final class PianoMixer {
 
     init(
         performance: PianoPerformance, position: Double, rate: Double, settings: Settings,
-        samples: @escaping (PianoPerformance.Strike) throws -> PianoSamples
+        bank: PianoSamples
     ) throws {
-        self.samples = samples
+        self.bank = bank
         self.performance = performance
         states = Array(repeating: 0, count: performance.channels.count)
         self.position = position
@@ -170,8 +169,6 @@ final class PianoMixer {
         }
         release = envelope(0.58, decay: 10.45)
         shortRelease = envelope(0.135, decay: 36)
-        // Short MIDI gates should still let drum and cymbal samples ring out.
-        drumRelease = envelope(1.5, decay: 0)
         next = performance.strikes.boundary { $0.start >= position }
         for i in states.indices {
             states[i] = max(0, performance.channels[i].boundary { $0.time > position } - 1)
@@ -185,9 +182,8 @@ final class PianoMixer {
         let force = min(127, max(1, Int(Double(strike.velocity) * velocity)))
         let layer = strike.layered ? min(127, max(8, ((force + 8) / 16) * 16)) : force
         let gain = Float(force) / Float(layer)
-        let bank = try samples(strike)
         let shortTap = force <= 32 && off - start < Int(rate * 0.1)
-        let tail = bank.isPercussion ? drumRelease : (shortTap ? shortRelease : release)
+        let tail = shortTap ? shortRelease : release
         let channel = performance.channels[strike.slot]
         let bent = performance.bends[strike.slot]
         let length = Double(off - start + tail.count) * (bent ? 1.14 : 1)

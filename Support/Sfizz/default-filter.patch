@@ -1,0 +1,30 @@
+--- a/src/sfizz/FilterDescription.h
++++ b/src/sfizz/FilterDescription.h
+@@ -15,6 +15,7 @@
+ struct FilterDescription
+ {
+     float cutoff { Default::filterCutoff };
++    bool hasCutoff { false };
+     float resonance { Default::filterCutoff };
+     float gain { Default::filterGain };
+     float keytrack { Default::filterKeytrack };
+--- a/src/sfizz/Region.cpp
++++ b/src/sfizz/Region.cpp
+@@ -644,6 +644,7 @@
+             if (!extendIfNecessary(filters, filterIndex + 1, Default::numFilters))
+                 return ParseResult::UnknownOpcode;
+             filters[filterIndex].cutoff = opcode.read(Default::filterCutoff);
++            filters[filterIndex].hasCutoff = true;
+         }
+         break;
+     case hash("resonance&"): // also resonance
+--- a/src/sfizz/FilterPool.cpp
++++ b/src/sfizz/FilterPool.cpp
+@@ -29,3 +29,6 @@
+     this->description = &region.filters[filterId];
+-    filter->setType(description->type);
++    // SFZ leaves the filter disabled until a cutoff is supplied. An
++    // explicit zero is still a cutoff. Pink noise has no cutoff parameter.
++    const bool enabled = description->hasCutoff || description->type == kFilterPink;
++    filter->setType(enabled ? description->type : kFilterNone);
+     filter->setChannels(region.isStereo() ? 2 : 1);

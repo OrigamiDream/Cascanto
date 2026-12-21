@@ -23,11 +23,13 @@ with (app / "Contents/Info.plist").open("rb") as file:
 expected_version = f"Cascanto {info['CFBundleShortVersionString']} ({info['CFBundleVersion']})"
 version = subprocess.check_output([app / "Contents/MacOS/Cascanto", "--version"], text=True, timeout=15)
 require(version.strip() == expected_version, f"Unexpected launch output: {version!r}")
+# The audio engines and codecs are statically linked. A stale copy of
+# either old codec framework would hide a packaging regression.
+for name in ("ogg", "vorbis"):
+    require(not (app / f"Contents/Frameworks/{name}.framework").exists(), f"Unexpected {name} framework")
 sparkle = app / "Contents/Frameworks/Sparkle.framework/Versions/Current"
 for binary in (
     app / "Contents/MacOS/Cascanto",
-    app / "Contents/Frameworks/ogg.framework/ogg",
-    app / "Contents/Frameworks/vorbis.framework/vorbis",
     sparkle / "Sparkle",
     sparkle / "Autoupdate",
     sparkle / "Updater.app/Contents/MacOS/Updater",
@@ -48,7 +50,8 @@ expected = {
     "Resources/Bravura.otf",
     "Resources/Bravura-LICENSE.txt",
     "Resources/Sparkle-LICENSE.txt",
-    "Resources/Xiph-LICENSE.txt",
+    "Resources/Polyphone-LICENSE.txt",
+    "Resources/Sfizz-LICENSE.txt",
     "Resources/ZIPFoundation-LICENSE.txt",
     "Resources/Cascanto.metal",
     "Resources/SoundFonts/CREDITS.txt",

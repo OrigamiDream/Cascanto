@@ -1,5 +1,5 @@
 import AVFoundation
-import AudioToolbox
+import Accelerate
 
 protocol PCMRenderer: AnyObject {
     func render(_ buffer: AVAudioPCMBuffer) throws
@@ -7,14 +7,15 @@ protocol PCMRenderer: AnyObject {
 
 extension PianoMixer: PCMRenderer {}
 
-/// One Apple DLS synth per active MIDI port. All ports share the sample clock and
-/// the existing producer, limiter and device clock. No work runs on the UI thread.
+/// Each port has independent MIDI state. All ports share the loaded banks,
+/// and all of them render against the same clock for playback and export.
 final class GeneralMIDIMixer: PCMRenderer {
     private struct Event {
-        let frame: Int, port: Int
+        let frame: Int
         let status, a, b: UInt8
+        var patch: SoundFontProgram.ID?
+        var fallback = false
 
-        // Release a previous note before changing its program or striking it again.
         var order: Int {
             switch status >> 4 {
             case 8: 0
@@ -24,130 +25,106 @@ final class GeneralMIDIMixer: PCMRenderer {
         }
     }
 
-    private final class Synth {
-        let unit: AudioUnit
-        init(format: AVAudioFormat) throws { unit = try makeSynth(format: format) }
-        deinit {
-            AudioUnitUninitialize(unit)
-            AudioComponentInstanceDispose(unit)
+    private final class Port {
+        let synth: PolyphoneSynth
+        let events: [Event]
+        var next = 0
+
+        init(synth: PolyphoneSynth, events: [Event]) {
+            self.synth = synth
+            self.events = events.sorted { $0.frame == $1.frame ? $0.order < $1.order : $0.frame < $1.frame }
+        }
+
+        func render(into output: AVAudioPCMBuffer, frame: Int, count: Int) {
+            let samples = output.floatChannelData!
+            var offset = 0
+            while offset < count {
+                while next < events.count, events[next].frame <= frame + offset {
+                    let event = events[next]
+                    if let patch = event.patch {
+                        synth.select(patch, channel: event.status & 15, fallback: event.fallback)
+                    }
+                    synth.send(event.status, event.a, event.b)
+                    next += 1
+                }
+                let end = next < events.count ? min(count, events[next].frame - frame) : count
+                synth.render(samples[0] + offset, samples[1] + offset, count: end - offset)
+                offset = end
+            }
         }
     }
 
-    private let synths: [Int: Synth]
-    private let ports: [Int]
-    private let mixBuffer: AVAudioPCMBuffer?
-    private var events: [Event] = []
-    private var next = 0
+    private var ports = [Port]()
+    private let scratch: AVAudioPCMBuffer
     private var frame = 0
 
-    private static func check(_ status: OSStatus) throws {
-        if status != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-    }
-
-    private static func makeSynth(format: AVAudioFormat) throws -> AudioUnit {
-        var description = AudioComponentDescription(
-            componentType: kAudioUnitType_MusicDevice, componentSubType: kAudioUnitSubType_DLSSynth,
-            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-        guard let component = AudioComponentFindNext(nil, &description) else { throw CocoaError(.featureUnsupported) }
-        var instance: AudioUnit?
-        try check(AudioComponentInstanceNew(component, &instance))
-        guard let unit = instance else { throw CocoaError(.featureUnsupported) }
-        do {
-            try check(
-                AudioUnitSetProperty(
-                    unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0,
-                    format.streamDescription, UInt32(MemoryLayout<AudioStreamBasicDescription>.size)))
-            try check(AudioUnitInitialize(unit))
-            return unit
-        } catch {
-            AudioComponentInstanceDispose(unit)
-            throw error
-        }
-    }
-
-    init(song: Song, position: Double, format: AVAudioFormat, settings: Settings) throws {
-        ports = Set(song.midiChannels.map(MIDIRoute.port)).sorted()
-        synths = try Dictionary(uniqueKeysWithValues: ports.map { ($0, try Synth(format: format)) })
-        if ports.count > 1 {
-            guard
-                let mix = AVAudioPCMBuffer(
-                    pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
-            else { throw CocoaError(.featureUnsupported) }
-            mixBuffer = mix
-        } else {
-            mixBuffer = nil
-        }
+    init(song: Song, position: Double, format: AVAudioFormat, settings: Settings, instruments: SoundFontEnsemble) throws
+    {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
+        else { throw CocoaError(.featureUnsupported) }
+        scratch = buffer
         let slope = format.sampleRate / settings.rate
-        // A short discarded pre-roll restores attacks and reverb on a seek.
-        // Reconstruct earlier channel state in musical order, including the
-        // program at which an already sounding note was struck.
-        let warmup = min(Int((position * slope).rounded()), Int(format.sampleRate * 0.3))
+        let warmup = min(max(0, Int((position * slope).rounded())), Int(format.sampleRate * 0.3))
         let origin = position - Double(warmup) / slope
         func at(_ time: Double) -> Int { Int(((time - position) * slope).rounded()) + warmup }
-        for c in song.playbackControls {
-            // PianoPerformance already extends release times through pedal-up.
-            if c.status >> 4 == 11 && (c.a == 64 || c.a == 2) { continue }
-            guard synths[Int(c.port)] != nil else { continue }
-            events.append(
-                Event(frame: at(song.map.seconds(c.tick)), port: Int(c.port), status: c.status, a: c.a, b: c.b))
-        }
+        var events = [Int: [Event]]()
         func add(_ strike: PianoPerformance.Strike) {
             let start = at(strike.start)
             let end = max(start + 1, at(strike.end))
             guard end > 0 else { return }
-            let ch = UInt8(strike.channel)
+            let patch = instruments.patch(route: strike.route, at: strike.start)
+            let primary = instruments.patches.contains(patch)
+            // sfizz already plays program zero when an SFZ bank is selected.
+            guard instruments.bank != nil || !primary else { return }
+            let channel = UInt8(strike.channel)
             let port = MIDIRoute.port(strike.route)
             let key = UInt8(strike.pitch)
-            let force = UInt8(max(1, min(127, (Double(strike.velocity) * settings.velocity).rounded())))
-            events.append(Event(frame: start, port: port, status: 0x90 | ch, a: key, b: force))
-            events.append(Event(frame: end, port: port, status: 0x80 | ch, a: key, b: 0))
+            let velocity = UInt8(max(1, min(127, Double(strike.velocity) * settings.velocity)))
+            events[port, default: []].append(
+                Event(
+                    frame: start, status: 0x90 | channel, a: key, b: velocity,
+                    patch: patch, fallback: !primary && instruments.bank != nil))
+            events[port, default: []].append(Event(frame: end, status: 0x80 | channel, a: key, b: 0))
         }
         for strike in song.audio.held(at: origin) { add(strike) }
         let first = song.audio.strikes.boundary { $0.start >= origin }
         for strike in song.audio.strikes[first...] { add(strike) }
-        events.sort { lhs, rhs in
-            lhs.frame == rhs.frame ? lhs.order < rhs.order : lhs.frame < rhs.frame
+        for c in song.playbackControls {
+            let port = Int(c.port)
+            guard events[port] != nil else { continue }
+            // Gates include the sustain pedal. Bank and program choices
+            // are resolved at each attack, including notes held on a seek.
+            if c.status >> 4 == 12 || (c.status >> 4 == 11 && [0, 32, 64].contains(c.a)) { continue }
+            events[port]!.append(Event(frame: at(song.map.seconds(c.tick)), status: c.status, a: c.a, b: c.b))
         }
-        if warmup > 0 {
-            guard let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512) else {
-                throw CocoaError(.featureUnsupported)
+        if let bank = instruments.bank ?? instruments.systemBank {
+            for port in events.keys.sorted() {
+                try Task.checkCancellation()
+                let fallback = instruments.bank == nil ? nil : instruments.systemBank
+                let synth = try PolyphoneSynth(bank: bank, fallback: fallback, rate: format.sampleRate, voices: 512)
+                ports.append(Port(synth: synth, events: events[port]!))
             }
-            while frame < warmup { try render(scratch, count: min(512, warmup - frame)) }
+        }
+        while frame < warmup {
+            render(scratch, count: min(PerformanceAudio.chunk, warmup - frame))
         }
     }
 
-    func render(_ buffer: AVAudioPCMBuffer) throws {
-        try render(buffer, count: Int(buffer.frameCapacity))
+    func render(_ buffer: AVAudioPCMBuffer) {
+        render(buffer, count: Int(buffer.frameCapacity))
     }
 
-    private func render(_ buffer: AVAudioPCMBuffer, count: Int) throws {
-        while next < events.count && events[next].frame < frame + count {
-            let event = events[next]
-            let offset = UInt32(max(0, event.frame - frame))
-            try Self.check(
-                MusicDeviceMIDIEvent(
-                    synths[event.port]!.unit, UInt32(event.status), UInt32(event.a), UInt32(event.b), offset))
-            next += 1
-        }
-        var stamp = AudioTimeStamp()
-        stamp.mFlags = .sampleTimeValid
-        stamp.mSampleTime = Double(frame)
+    private func render(_ buffer: AVAudioPCMBuffer, count: Int) {
         buffer.frameLength = AVAudioFrameCount(count)
         if ports.isEmpty {
             for ch in 0..<2 { buffer.floatChannelData![ch].update(repeating: 0, count: count) }
         }
         for (i, port) in ports.enumerated() {
-            let output = i == 0 ? buffer : mixBuffer!
-            output.frameLength = buffer.frameLength
-            var flags: AudioUnitRenderActionFlags = []
-            try Self.check(
-                AudioUnitRender(
-                    synths[port]!.unit, &flags, &stamp, 0, buffer.frameLength, output.mutableAudioBufferList))
-            if i > 0 {
+            port.render(into: i == 0 ? buffer : scratch, frame: frame, count: count)
+            if i > 0 && buffer !== scratch {
                 for ch in 0..<2 {
                     let dst = buffer.floatChannelData![ch]
-                    let src = output.floatChannelData![ch]
-                    for j in 0..<count { dst[j] += src[j] }
+                    vDSP_vadd(scratch.floatChannelData![ch], 1, dst, 1, dst, 1, vDSP_Length(count))
                 }
             }
         }
@@ -155,23 +132,21 @@ final class GeneralMIDIMixer: PCMRenderer {
     }
 }
 
-/// Resolve programs at the original attack time, including notes held through
-/// a seek. Cascanto mixes the voices so a busy channel cannot steal another's
-/// notes, and a program change never changes the sound of a held note.
+/// Resolve each patch at the original attack time. Missing programs play
+/// through the system DLS file, using the same Polyphone engine.
 final class SoundFontEnsemble {
-    private typealias Patch = SoundFontProgram.ID
-    private let file: URL
-    private let format: AVAudioFormat
-    private let patches: Set<Patch>
+    typealias Patch = SoundFontProgram.ID
+    let bank: PolyphoneBank?
+    let patches: Set<Patch>
+    private(set) var systemBank: PolyphoneBank?
     private var changes = [Int: [(time: Double, patch: Patch)]]()
-    private var samplers = [(patch: Patch, samples: PianoSamples)]()
 
-    init(file: URL, song: Song, format: AVAudioFormat, overrides: [Int: SoundFontProgram.ID]) throws {
-        self.format = format
-        self.file = try SoundFont3.playableFile(file)
-        patches = Set(try SoundFontLibrary.programs(in: self.file).map(\.id))
+    init(bank: PolyphoneBank?, song: Song, overrides: [Int: SoundFontProgram.ID]) throws {
+        self.bank = bank
+        patches = bank.map { Set($0.programs.map(\.id)) } ?? [.standard(channel: 0)]
         let available = patches
         var systemPatches: Set<Patch>?
+
         func resolve(_ id: Patch, channel: Int) throws -> Patch {
             if id.percussion == MIDIRoute.percussion(channel), available.contains(id) { return id }
             // SoundFonts expose variations as an LSB. GS files often send that
@@ -181,8 +156,16 @@ final class SoundFontEnsemble {
             variation.lsb = id.lsb == 0 && id.msb < 120 ? id.msb : id.lsb
             if available.contains(variation) { return variation }
             if available.contains(base) { return base }
-            let system = try systemPatches ?? Set(SoundFontLibrary.programs(in: PianoBank.system.url).map(\.id))
-            systemPatches = system
+            if bank?.file == PianoBank.system.url { return .standard(channel: channel) }
+            let system: Set<Patch>
+            if let systemPatches {
+                system = systemPatches
+            } else {
+                let fallback = try PolyphoneBank(file: PianoBank.system.url)
+                systemBank = fallback
+                system = Set(fallback.programs.map(\.id))
+                systemPatches = system
+            }
             if system.contains(variation) { return variation }
             return system.contains(base) ? base : .standard(channel: channel)
         }
@@ -209,22 +192,8 @@ final class SoundFontEnsemble {
         }
     }
 
-    func samples(for strike: PianoPerformance.Strike) throws -> PianoSamples {
-        let timeline = changes[strike.route]!
-        let index = timeline.boundary { $0.time > strike.start } - 1
-        let patch = timeline[index].patch
-        if let cached = samplers.firstIndex(where: { $0.patch == patch }) {
-            let entry = samplers.remove(at: cached)
-            samplers.append(entry)
-            return entry.samples
-        }
-        // Keep at most one full ensemble of samplers. Playing voices retain
-        // their own PCM even when a new instrument evicts an older one.
-        if samplers.count == 16 { samplers.removeFirst() }
-        let samples = try PianoSamples(format: format)
-        try samples.load(file: patches.contains(patch) ? file : PianoBank.system.url, patch: patch)
-        samplers.append((patch, samples))
-        for entry in samplers { entry.samples.shareCache(among: samplers.count) }
-        return samples
+    func patch(route: Int, at time: Double) -> SoundFontProgram.ID {
+        let timeline = changes[route]!
+        return timeline[timeline.boundary { $0.time > time } - 1].patch
     }
 }

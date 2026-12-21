@@ -1,0 +1,7 @@
+module CSfizz {
+    header "sfizz.h"
+    header "CascantoSFZ.h"
+    link "c++"
+    link framework "CoreFoundation"
+    export *
+}
