@@ -144,7 +144,7 @@ final class MetalStage {
     @discardableResult func draw(
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
         pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil,
-        video: VideoFrame? = nil
+        video: VideoFrame? = nil, videoOpacity: Double = 1
     ) -> MTLCommandBuffer? {
         guard slots.wait(timeout: .now()) == .success else { return nil }
         var uniforms = frame.make(
@@ -204,7 +204,7 @@ final class MetalStage {
         let options = settings.backgroundVideo
         if let video, let options {
             (backdrop.videoX, backdrop.videoY) = video.mapping(stage: stage, sizing: options.sizing)
-            backdrop.videoOpacity = Float(options.opacity)
+            backdrop.videoOpacity = Float(options.opacity * videoOpacity)
         }
         if let video, let options, options.blur > 0 {
             let shortSide = min(video.texture.width, video.texture.height)

@@ -32,6 +32,7 @@ import UniformTypeIdentifiers
     var includeAudio = true
     var leadingMargin = MovieSettings().leadingMargin
     var trailingMargin = MovieSettings().trailingMargin
+    var fadeBackgroundVideo = MovieSettings().fadeBackgroundVideo
     private(set) var progress = 0.0
     private(set) var destination: URL?
     private(set) var task: Task<Void, Never>?
@@ -41,7 +42,7 @@ import UniformTypeIdentifiers
             width: resolution == .custom ? Int(customWidth) ?? 0 : resolution.width,
             height: resolution == .custom ? Int(customHeight) ?? 0 : resolution.rawValue,
             fps: fps, quality: quality, includeAudio: includeAudio,
-            leadingMargin: leadingMargin, trailingMargin: trailingMargin)
+            leadingMargin: leadingMargin, trailingMargin: trailingMargin, fadeBackgroundVideo: fadeBackgroundVideo)
     }
 
     var valid: Bool { format == .midi || video.valid }
@@ -208,6 +209,9 @@ struct ExportInspector: View {
         Section {
             margin("Leading margin", $session.leadingMargin)
             margin("Trailing margin", $session.trailingMargin)
+            Toggle("Fade background video", isOn: $session.fadeBackgroundVideo)
+                .disabled(session.trailingMargin == 0)
+                .help("Fade the video into the background color over the trailing margin during playback and export.")
             if let song = player.song, session.task == nil {
                 let movie = MovieExport(
                     song: song, settings: appearance.apply(to: player.settings), video: session.video)

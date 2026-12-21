@@ -91,10 +91,13 @@ struct BackgroundVideo: Codable, Equatable, Sendable {
         set { gaussianBlur = newValue == 0 ? nil : newValue }
     }
 
-    func time(at songTime: Double, duration: Double) -> Double? {
+    func time(at songTime: Double, duration: Double, fadingFrom songEnd: Double? = nil) -> Double? {
         let time = songTime + offset
         guard time >= 0, duration > 0 else { return nil }
         if loop { return time.truncatingRemainder(dividingBy: duration) }
+        // Hold the final frame if the clip runs out during the fade, without
+        // bringing back a video that already ended before the song.
+        if let songEnd, songEnd + offset <= duration, time >= duration { return duration.nextDown }
         return time < duration ? time : nil
     }
 

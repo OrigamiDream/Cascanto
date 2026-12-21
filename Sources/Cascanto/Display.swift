@@ -16,7 +16,7 @@ struct Display: NSViewRepresentable {
     }
     func updateNSView(_ view: Screen, context: Context) {
         view.split.reduceMotion = context.environment.accessibilityReduceMotion
-        view.update(song: song, clock: clock, position: position, settings: settings)
+        view.update(song: song, clock: clock, position: position, settings: settings, videoFade: player.videoFade)
     }
     static func dismantleNSView(_ view: Screen, coordinator: ()) { view.shutdown() }
 }
@@ -34,6 +34,7 @@ struct Display: NSViewRepresentable {
     private var position = 0.0
     private var settings = Settings()
     private var background: LiveVideo?
+    private var videoFade: VideoFade?
     private var cached = [SystemKey: MetalStage.Page]()
     private var pending = [SystemKey: Task<Void, Never>]()
     private var requested: SystemKey?
@@ -105,10 +106,11 @@ struct Display: NSViewRepresentable {
         requested = nil
         previous = nil
     }
-    func update(song: Song, clock: Playhead?, position: Double, settings: Settings) {
+    func update(song: Song, clock: Playhead?, position: Double, settings: Settings, videoFade: VideoFade?) {
         self.song = song
         self.clock = clock
         self.position = position
+        self.videoFade = videoFade
         if settings.backgroundVideo?.source != self.settings.backgroundVideo?.source {
             if let source = settings.backgroundVideo?.source, let device {
                 background = LiveVideo(source: source, device: device)
@@ -174,7 +176,8 @@ struct Display: NSViewRepresentable {
     func draw(in view: MTKView) {
         guard let song, let stageGPU, drawableSize.width >= 32, drawableSize.height >= 32, window != nil else { return }
         let now = CACurrentMediaTime()
-        let time = min(song.duration, clock?.seconds(at: now) ?? position)
+        let songTime = clock?.seconds(at: now) ?? position
+        let time = min(song.duration, songTime)
         let stage = Stage(
             width: Int(drawableSize.width), height: Int(drawableSize.height), divider: split.displayedFraction)
         // Frame scales the page to each intermediate height without re-engraving it.
@@ -182,9 +185,16 @@ struct Display: NSViewRepresentable {
         let key = layout.key(
             song: song, tick: Int(song.map.tick(time)), options: settings.score, style: settings.scoreStyle)
         let image = page(key, song)
+        let fade = videoFade ?? (songTime >= song.duration ? player?.endingVideoFade(at: now, songTime: songTime) : nil)
+        let opacity = fade?.opacity(at: now) ?? 1
+        let fading = fade != nil && opacity > 0
         var video: VideoFrame?
-        if let options = settings.backgroundVideo {
-            video = background?.frame(at: time, options: options, playing: clock != nil) { [weak self] error in
+        if opacity > 0, let options = settings.backgroundVideo {
+            let videoTime = fade.map { song.duration + (now - $0.start) * settings.rate } ?? time
+            video = background?.frame(
+                at: videoTime, options: options, playing: clock != nil || fading,
+                fadingFrom: fading ? song.duration : nil
+            ) { [weak self] error in
                 guard let self else { return }
                 if let error {
                     self.player?.message = "Couldn’t load the background video. \(error.localizedDescription) "
@@ -203,9 +213,9 @@ struct Display: NSViewRepresentable {
         }
         let command = stageGPU.draw(
             stage: stage, song: song, time: time, settings: settings, page: image, pass: pass, drawable: drawable,
-            sample: PlaybackSample(now: now, clock: clock), video: video)
+            sample: PlaybackSample(now: now, clock: clock), video: video, videoOpacity: opacity)
         // Submit the first clear frame before putting the display link to sleep.
-        if command != nil && clock == nil && dividerLink == nil { isPaused = !stageGPU.animating }
+        if command != nil && clock == nil && dividerLink == nil { isPaused = !stageGPU.animating && !fading }
     }
 }
 

@@ -7,6 +7,17 @@ struct VideoError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Both clocks measure the trailing margin in real seconds, regardless of song speed.
+struct VideoFade: Sendable {
+    let start: Double
+    let duration: Double
+
+    func opacity(at time: Double) -> Double {
+        let remaining = max(0, min(1, 1 - (time - start) / duration))
+        return remaining * remaining * (3 - 2 * remaining)
+    }
+}
+
 /// The buffer and Core Video texture remain immutable until the GPU completes.
 final class VideoFrame: @unchecked Sendable {
     private let buffer: CVPixelBuffer
@@ -213,14 +224,17 @@ actor VideoReader {
 
     deinit { job?.cancel() }
 
-    func frame(at position: Double, options: BackgroundVideo, playing: Bool, refresh: @escaping (Error?) -> Void)
-        -> VideoFrame?
-    {
+    func frame(
+        at position: Double, options: BackgroundVideo, playing: Bool, fadingFrom end: Double? = nil,
+        refresh: @escaping (Error?) -> Void
+    ) -> VideoFrame? {
         guard !failed else { return nil }
         var prefetch: Double?
         var visible: VideoFrame?
         if let reader {
-            guard let target = options.time(at: position, duration: reader.duration) else { return nil }
+            guard let target = options.time(at: position, duration: reader.duration, fadingFrom: end) else {
+                return nil
+            }
             if let upcoming, upcoming.covers(target) {
                 image = upcoming
                 self.upcoming = nil
@@ -250,7 +264,7 @@ actor VideoReader {
                     decoder = try await VideoReader(source: source, device: device)
                 }
                 try Task.checkCancellation()
-                let target = prefetch ?? options.time(at: position, duration: decoder.duration)
+                let target = prefetch ?? options.time(at: position, duration: decoder.duration, fadingFrom: end)
                 var result: VideoFrame?
                 if let target { result = try await decoder.frame(at: target) }
                 guard let self, !Task.isCancelled else { return }

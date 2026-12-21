@@ -109,6 +109,8 @@ struct BackgroundVideoTests {
         #expect(video.time(at: 0.99, duration: 4) == nil)
         #expect(video.time(at: 1, duration: 4) == 0)
         #expect(video.time(at: 5, duration: 4) == nil)
+        #expect(video.time(at: 5.5, duration: 4, fadingFrom: 4.5) == Double(4).nextDown)
+        #expect(video.time(at: 5.5, duration: 4, fadingFrom: 5.1) == nil)
         video.loop = true
         #expect(video.time(at: 0, duration: 4) == nil)
         #expect(video.time(at: 5, duration: 4) == 0)
@@ -390,6 +392,56 @@ extension BackgroundVideoTests {
         let video = try #require(reopened.player.settings.backgroundVideo?.source)
         let reader = try await VideoReader(source: video, device: device)
         #expect(try await reader.frame(at: 0.75).covers(0.75))
+    }
+
+    @Test(arguments: [(true, false), (false, false), (true, true)])
+    func movieFadesMovingVideoOverTheTrailingMargin(enabled: Bool, longTrails: Bool) async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        let result = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: result)
+        }
+        try await clip(at: source)
+        let song = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [Note(tick: 0, off: 500, pitch: 60, track: 0, channel: 0, velocity: 100)],
+            tempos: [0: 500000], meters: [0: Meter(count: 1)], keys: [0: 0], markers: [], controls: [])
+        var settings = Settings()
+        settings.divider = 0
+        settings.scoreStyle = .nocturne
+        settings.nocturne.video = BackgroundVideo(file: source, opacity: 0.6, offset: -0.25, loop: true)
+        if !longTrails { settings.nocturne.video.embed(try EmbeddedVideo(contentsOf: source)) }
+        settings.look.background = Tint(0.12, 0.2, 0.36)
+        settings.look.guides = false
+        settings.glow = longTrails ? 1 : 0
+        settings.look.trailLength = 1.5
+        settings.rate = 2
+        let output = MovieSettings(
+            width: 320, height: 240, fps: 24, includeAudio: false, leadingMargin: 0.25, trailingMargin: 0.5,
+            fadeBackgroundVideo: enabled)
+        try await MovieExport(song: song, settings: settings, video: output).write(to: result)
+        let reader = try await VideoReader(source: .linked(result), device: device)
+        let duration = await reader.duration
+        #expect(abs(duration * 24 - (longTrails ? 43 : 24)) < 0.01)
+
+        // Six lead-in frames and six frames of music. During the twelve-frame
+        // fade the source cuts to gray at frame 15 and loops to white at 21.
+        var samples = [(11, 1.0), (12, 1), (15, 0.84375), (18, 0.5), (21, 0.15625)]
+        // When strike effects extend the movie, the fade still ends at frame 24.
+        samples += longTrails ? [(24, 0), (30, 0), (42, 0)] : [(23, 0)]
+        for (index, fade) in samples {
+            let frame = try await reader.frame(at: Double(index) / 24)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            frame.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(300, 4, 1, 1), mipmapLevel: 0)
+            let alpha = 0.6 * (enabled ? fade : 1)
+            let source = (15..<21).contains(index) ? 128.0 : 255.0
+            for (channel, background) in [0.36, 0.2, 0.12].enumerated() {
+                let expected = background * 255 * (1 - alpha) + source * alpha
+                #expect(abs(Double(pixel[channel]) - expected) < 12)
+            }
+        }
     }
 
     @Test func localImportAndSynchronizedMovie() async throws {

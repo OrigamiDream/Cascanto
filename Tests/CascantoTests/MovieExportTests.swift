@@ -209,9 +209,14 @@ struct MovieExportTests {
         player.showExport()
         #expect(player.inspector && player.inspectorTab == .export)
         #expect(player.export.video.leadingMargin == 1 && player.export.video.trailingMargin == 2)
+        #expect(player.export.video.fadeBackgroundVideo)
+        player.export.fadeBackgroundVideo = false
+        #expect(player.export.video.videoFade(startingAt: 1) == nil)
+        player.export.fadeBackgroundVideo = true
         player.export.leadingMargin = 1.5
         player.export.trailingMargin = 0
         #expect(player.export.video.leadingMargin == 1.5 && player.export.video.trailingMargin == 0)
+        #expect(player.export.video.videoFade(startingAt: 1) == nil)
         #expect(!MovieSettings(leadingMargin: -1).valid)
         #expect(!MovieSettings(trailingMargin: .infinity).valid)
         for size in ExportSession.Resolution.allCases {

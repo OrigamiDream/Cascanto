@@ -25,6 +25,12 @@ struct MovieSettings: Sendable {
     var includeAudio = true
     var leadingMargin = 1.0
     var trailingMargin = 2.0
+    var fadeBackgroundVideo = true
+
+    func videoFade(startingAt end: Double) -> VideoFade? {
+        guard fadeBackgroundVideo, trailingMargin > 0 else { return nil }
+        return VideoFade(start: end, duration: trailingMargin)
+    }
 
     var valid: Bool {
         (320...3840).contains(width) && (240...3840).contains(height)
@@ -110,6 +116,7 @@ struct MovieExport: Sendable {
         writer.startSession(atSourceTime: .zero)
 
         let count = frameCount
+        let fade = video.videoFade(startingAt: songStart.seconds + song.duration / settings.rate)
         let samplesPerFrame = MovieAudio.rate / video.fps
         let samples = audio == nil ? 0 : count * samplesPerFrame
         var frame = 0
@@ -126,14 +133,19 @@ struct MovieExport: Sendable {
             let audioReady = sample < samples && audio?.input.isReadyForMoreMediaData == true
             if videoReady && (!audioReady || frame * samplesPerFrame <= sample) {
                 let timestamp = time(frame)
+                // The last encoded frame starts just before the end of the margin.
+                // Show the clean background there and throughout any extra effects tail.
+                let opacity = fade.map { frame == count - 1 ? 0 : $0.opacity(at: timestamp.seconds) } ?? 1
                 var image: VideoFrame?
-                if let background, let options = settings.backgroundVideo,
-                    let target = options.time(at: (timestamp - songStart).seconds * settings.rate, duration: background.duration)
+                if opacity > 0, let background, let options = settings.backgroundVideo,
+                    let target = options.time(
+                        at: (timestamp - songStart).seconds * settings.rate, duration: background.duration,
+                        fadingFrom: fade == nil ? nil : song.duration)
                 {
                     image = try await background.frame(at: target)
                 }
                 try autoreleasepool {
-                    guard try frames.append(at: timestamp, background: image) else {
+                    guard try frames.append(at: timestamp, background: image, opacity: opacity) else {
                         throw writer.error ?? MovieError(reason: "Couldn’t encode a video frame.")
                     }
                 }
@@ -212,7 +224,7 @@ private final class MovieFrames {
         writer.add(input)
     }
 
-    func append(at timestamp: CMTime, background: VideoFrame?) throws -> Bool {
+    func append(at timestamp: CMTime, background: VideoFrame?, opacity: Double) throws -> Bool {
         let song = movie.song
         let settings = movie.settings
         let now = (timestamp - movie.songStart).seconds
@@ -238,7 +250,8 @@ private final class MovieFrames {
         guard
             let command = renderer.draw(
                 stage: stage, song: song, time: time, settings: settings, page: page,
-                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock), video: background)
+                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock),
+                video: background, videoOpacity: opacity)
         else { throw GPUError(message: "Couldn’t draw a movie frame.") }
         withExtendedLifetime(surface) { command.waitUntilCompleted() }
         guard command.status == .completed else {

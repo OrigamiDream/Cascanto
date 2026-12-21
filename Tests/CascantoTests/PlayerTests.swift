@@ -99,6 +99,42 @@ import Testing
         #expect(song.map.tick(player.duration) == 96)
     }
 
+    @Test func onlyNaturalPlaybackEndStartsTheBackgroundVideoFade() async throws {
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        let song = try SongDecoder().decode(Example.daybreak.file)
+        player.song = song
+        player.settings.scoreStyle = .nocturne
+        player.settings.nocturne.video = BackgroundVideo(file: URL(filePath: "/tmp/Background.mov"))
+        player.settings.rate = 2
+        player.export.trailingMargin = 1.5
+        player.seek(song.duration)
+        #expect(player.videoFade == nil)
+
+        output.deviceTime = { _ in song.duration / 2 }
+        player.play()
+        await player.preparing?.value
+        let early = try #require(player.endingVideoFade(at: 10, songTime: song.duration + 0.0625))
+        #expect(early.start == 9.96875)
+        player.settings.repeatSong = true
+        #expect(player.endingVideoFade(at: 10, songTime: song.duration) == nil)
+        player.settings.repeatSong = false
+        for _ in 0..<200 where player.playing { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!player.playing && player.position == song.duration)
+        let fade = try #require(player.videoFade)
+        #expect(fade.opacity(at: fade.start) == 1)
+        #expect(fade.opacity(at: fade.start + 0.75) == 0.5)
+        #expect(fade.opacity(at: fade.start + 1.5) == 0)
+        #expect(fade.opacity(at: fade.start + 2) == 0)
+        player.seek(0)
+        #expect(player.videoFade == nil)
+        player.export.fadeBackgroundVideo = false
+        player.play()
+        for _ in 0..<200 where player.playing { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!player.playing && player.videoFade == nil)
+    }
+
     @Test func presentationClockWaitsForTheDeviceAndIgnoresSmallJitter() {
         var progress = DeviceProgress(origin: 10)
         #expect(progress.update(host: 9.9, presentationOrigin: 10, delivered: 0.1) == 0)

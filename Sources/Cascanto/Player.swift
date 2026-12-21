@@ -26,6 +26,7 @@ import Observation
         project.files.indices.contains(project.selected) ? project.files[project.selected] : nil
     }
     var clock: Playhead?
+    private(set) var videoFade: VideoFade?
     var position = 0.0
     // A pending render is part of playback. Pause, seek and rate changes
     // must be able to cancel it before a clock has been published.
@@ -70,8 +71,19 @@ import Observation
         setUpOutput()
         output?.prime(song, at: position >= duration ? 0 : position, settings: settings)
     }
+
+    // The display may reach the end between transport updates. Anchor the
+    // fade to the same instant before and after the audio clock stops.
+    func endingVideoFade(at now: Double, songTime: Double) -> VideoFade? {
+        guard let clock, songTime >= duration, settings.backgroundVideo != nil,
+            !settings.repeatSong, project.selected + 1 >= project.files.count
+        else { return nil }
+        return export.video.videoFade(startingAt: now - (songTime - duration) / clock.rate)
+    }
+
     func play() {
         guard let song, !playing else { return }
+        videoFade = nil
         if position >= duration { position = 0 }
         setUpOutput()
         let start = position
@@ -100,14 +112,17 @@ import Observation
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(40))
-                guard !Task.isCancelled, let self, self.clock != nil else { return }
+                guard !Task.isCancelled, let self, let clock = self.clock else { return }
                 if let error = self.output?.playbackError {
                     self.stop()
                     self.message = "Playback stopped. " + error.localizedDescription
                     return
                 }
-                self.position = self.time()
+                let now = CACurrentMediaTime()
+                let songTime = clock.seconds(at: now)
+                self.position = min(self.duration, songTime)
                 if self.position >= self.duration {
+                    self.videoFade = self.endingVideoFade(at: now, songTime: songTime)
                     self.stop()
                     if self.settings.repeatSong {
                         self.play()
@@ -139,6 +154,7 @@ import Observation
     }
 
     func seek(_ seconds: Double) {
+        videoFade = nil
         let active = playing
         if active { stop() }
         position = min(max(0, seconds), duration)
@@ -160,6 +176,7 @@ import Observation
         seek(index >= song.measures.count ? duration : song.map.seconds(song.measures[index].start))
     }
     private func apply(_ old: Settings) {
+        if old.backgroundVideo?.source != settings.backgroundVideo?.source { videoFade = nil }
         if old.volume != settings.volume { output?.volume = Float(settings.volume) }
         guard !settings.rendersLike(old) else { return }
         if playing {
@@ -189,6 +206,7 @@ import Observation
     }
 
     private func replacePerformance(_ revised: Song) {
+        videoFade = nil
         let active = playing
         if active { stop() }
         song = revised
@@ -211,6 +229,7 @@ import Observation
     }
 
     func cleanup() {
+        videoFade = nil
         task?.cancel()
         task = nil
         setup?.cancel()
