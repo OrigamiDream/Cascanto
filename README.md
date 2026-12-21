@@ -6,7 +6,7 @@
 
 Cascanto plays MIDI, MusicXML, and MuseScore files on your Mac. Follow the score as notes fall onto the piano keys, or slow down a tricky passage to play along.
 
-<img src=".github/Cascanto-Screenshot.png" alt="Cascanto playing Night of Nights with synchronized sheet music and a color-coded piano roll. The app supports MIDI, MusicXML, and MuseScore, project folders, note editing, 25–200% playback speed, SoundFonts, and 4K MP4 export at 60 fps.">
+<img src=".github/Cascanto-Screenshot.png" alt="Cascanto playing Night of Nights with synchronized sheet music and a color-coded piano roll. Surrounding tiles show MIDI, MusicXML and MuseScore support, the MIDI editor, track colors, SoundFonts, 4K MP4 export at 60 fps, a sunset video background and project folders.">
 
 ## Download
 
