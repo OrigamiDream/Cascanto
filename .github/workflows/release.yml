@@ -30,7 +30,7 @@ jobs:
           python-version: '3.13'
 
       - name: Run Swift tests
-        run: swift test -c release
+        run: swift test -c release --no-parallel
       - name: Build and verify universal installer
         run: ./build-dmg.sh
       - name: Sign the installer and Sparkle feed
