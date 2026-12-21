@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 import Metal
 import Testing
 
@@ -33,8 +34,7 @@ struct BackgroundVideoTests {
         project.settings.nocturne.video = video
         project.settings.nocturne.video.offset = .infinity
         #expect(throws: CocoaError.self) { try project.settings.validate() }
-        project.settings.nocturne.video = video
-        project.settings.nocturne.video.file = URL(string: "https://example.com/file.mp4")
+        project.settings.nocturne.video = BackgroundVideo(file: URL(string: "https://example.com/file.mp4"))
         #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
     }
 
@@ -59,6 +59,41 @@ struct BackgroundVideoTests {
         }
         let unrelated = try VideoImport.link("https://youtube.com.example.org/watch?v=\(id)")
         #expect(try YouTubeVideo.id(in: unrelated) == nil)
+    }
+
+    @Test func embeddedMovieSurvivesHiddenSettingsReplacementAndRemoval() throws {
+        let original = EmbeddedVideo(name: "밤하늘.mov", data: Data([1, 2, 3, 4]))
+        var project = Project(files: [Example.daybreak.file])
+        project.settings.nocturne.video = BackgroundVideo(embedded: original, opacity: 0, sizing: .fit)
+        project.settings.nocturne.video.blur = 0.4
+        #expect(project.settings.backgroundVideo == nil)
+        let saved = try project.encoded()
+        let reopened = try Project.read(saved)
+        #expect(reopened.version == 2)
+        #expect(reopened.settings == project.settings)
+        #expect(reopened.files == project.files)
+        var replacement = reopened
+        let other = EmbeddedVideo(name: original.name, data: Data([4, 3, 2, 1]))
+        replacement.settings.nocturne.video.embed(other)
+        #expect(try Project.read(replacement.encoded()).settings.nocturne.video.embedded == other)
+        #expect(reopened.settings.nocturne.video.embedded == original)
+        replacement.settings.nocturne.video = BackgroundVideo()
+        let removed = try Project.read(replacement.encoded())
+        #expect(removed.version == 1)
+        #expect(removed.settings.nocturne.video.source == nil)
+    }
+
+    @Test func rejectsInvalidOrAmbiguousAttachments() throws {
+        var project = Project()
+        for name in ["", "..", "/private/movie.mov", "folder/movie.mov", "clip\0.mp4"] {
+            project.settings.nocturne.video.embed(EmbeddedVideo(name: name, data: Data([1])))
+            #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
+        }
+        project.settings.nocturne.video.embed(EmbeddedVideo(name: "clip.mp4", data: Data()))
+        #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
+        let movie = EmbeddedVideo(name: "clip.mp4", data: Data([1]))
+        project.settings.nocturne.video = BackgroundVideo(file: URL(filePath: "/tmp/private.mp4"), embedded: movie)
+        #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
     }
 
     @Test func videoLinksAndOffsets() throws {
@@ -271,7 +306,7 @@ extension BackgroundVideoTests {
         let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: source) }
         try await clip(at: source, darkLeftHalf: true)
-        let reader = try await VideoReader(file: source, device: device)
+        let reader = try await VideoReader(source: .linked(source), device: device)
         let video = try await reader.frame(at: 0)
         let song = try SongDecoder().decode(Example.daybreak.file)
         let stage = Stage(width: 320, height: 240, divider: 0.5)
@@ -304,6 +339,59 @@ extension BackgroundVideoTests {
         #expect(try sample(0, frame: video) == sharp)
     }
 
+    @MainActor @Test func embedLinkedMovieAndMoveDocument() async throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        _ = NSApplication.shared
+        _ = TestDocuments()
+        let document = CascantoDocument()
+        let reopened = CascantoDocument()
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        let original = folder.appending(component: "Private")
+        let source = original.appending(component: "Night Sky.mp4")
+        let saved = original.appending(component: "Before.cascanto")
+        let moved = folder.appending(component: "After.cascanto")
+        defer {
+            document.close()
+            reopened.close()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try FileManager.default.createDirectory(at: original, withIntermediateDirectories: true)
+        var legacy = Project(files: [Example.daybreak.file])
+        legacy.settings.scoreStyle = .nocturne
+        legacy.settings.nocturne.video = BackgroundVideo(
+            file: source, opacity: 0.45, offset: -0.25, sizing: .fit, loop: true)
+        legacy.settings.nocturne.video.blur = 0.35
+        let type = CascantoDocument.typeName
+        try document.read(from: PropertyListEncoder().encode(legacy), ofType: type)
+        let player = document.player
+        #expect(player.settings.nocturne.video.source == .linked(source))
+
+        // A missing original must not block opening, remove the link, or reset adjustments.
+        player.videoImport.add(source, to: player)
+        await player.videoImport.task?.value
+        #expect(player.message != nil && player.settings == legacy.settings)
+        player.message = nil
+        try await clip(at: source)
+        let data = try Data(contentsOf: source)
+        player.videoImport.add(source, to: player)
+        await player.videoImport.task?.value
+        #expect(player.message == nil)
+        var expected = legacy.settings
+        expected.nocturne.video.embed(EmbeddedVideo(name: source.lastPathComponent, data: data))
+        #expect(player.settings == expected)
+        try document.data(ofType: type).write(to: saved)
+        try FileManager.default.moveItem(at: saved, to: moved)
+        try FileManager.default.removeItem(at: original)
+        let bytes = try Data(contentsOf: moved)
+        #expect(bytes.range(of: Data(original.absoluteString.utf8)) == nil)
+        try reopened.read(from: bytes, ofType: type)
+        #expect(reopened.player.settings == expected)
+        #expect(reopened.player.project.files == legacy.files)
+        let video = try #require(reopened.player.settings.backgroundVideo?.source)
+        let reader = try await VideoReader(source: video, device: device)
+        #expect(try await reader.frame(at: 0.75).covers(0.75))
+    }
+
     @Test func localImportAndSynchronizedMovie() async throws {
         guard let device = MTLCreateSystemDefaultDevice() else { return }
         let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
@@ -313,8 +401,19 @@ extension BackgroundVideoTests {
             try? FileManager.default.removeItem(at: result)
         }
         try await clip(at: source)
-        let file = try await VideoImport.prepare(source)
-        let reader = try await VideoReader(file: file, device: device)
+        let movieData = try await VideoImport.prepare(source)
+        #expect(try movieData.data == Data(contentsOf: source))
+        try FileManager.default.removeItem(at: source)
+        var project = Project()
+        project.settings.scoreStyle = .nocturne
+        project.settings.nocturne.video = BackgroundVideo(embedded: movieData, offset: -0.5, loop: true)
+        project.settings.nocturne.video.blur = 0.65
+        let saved = try project.encoded()
+        #expect(saved.range(of: Data(source.deletingLastPathComponent().path.utf8)) == nil)
+        let reopened = try Project.read(saved)
+        #expect(reopened.settings.nocturne.video.file == nil)
+        #expect(reopened.settings.nocturne.video.embedded == movieData)
+        let reader = try await VideoReader(source: #require(reopened.settings.backgroundVideo?.source), device: device)
         for time in [0.0, 0.71, 0.72, 0.99, 0.15, 0.01] {
             let frame = try await reader.frame(at: time)
             #expect(frame.start <= time && frame.end > time)
@@ -324,10 +423,7 @@ extension BackgroundVideoTests {
             id: UUID(), ppq: 500, tracks: 1,
             notes: [Note(tick: 0, off: 1900, pitch: 60, track: 0, channel: 0, velocity: 100)],
             tempos: [0: 500000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
-        var settings = Settings()
-        settings.scoreStyle = .nocturne
-        settings.nocturne.video = BackgroundVideo(file: file, offset: -0.5, loop: true)
-        settings.nocturne.video.blur = 0.65
+        var settings = reopened.settings
         settings.look.guides = false
         settings.glow = 0
         settings.rate = 2
@@ -426,14 +522,20 @@ extension BackgroundVideoTests {
         }
         try await clip(at: VideoLinkProtocol.movie)
         let url = try VideoImport.link("https://example.com/clip.mp4?token=temporary")
-        let local = try await VideoImport.prepare(url, session: session, directory: folder)
-        #expect(local.isFileURL && local.lastPathComponent == "clip.mp4")
-        #expect(FileManager.default.contentsEqual(atPath: local.path, andPath: VideoLinkProtocol.movie.path))
+        let movie = try await VideoImport.prepare(url, session: session, directory: folder)
+        #expect(movie.name == "clip.mp4")
+        #expect(try movie.data == Data(contentsOf: VideoLinkProtocol.movie))
         let page = try VideoImport.link("https://example.com/watch")
         await #expect(throws: VideoError.self) {
             try await VideoImport.prepare(page, session: session, directory: folder)
         }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        try FileManager.default.removeItem(at: VideoLinkProtocol.movie)
+        var project = Project()
+        project.settings.nocturne.video.embed(movie)
+        let saved = try project.encoded()
+        #expect(saved.range(of: Data("token=temporary".utf8)) == nil)
+        #expect(try Project.read(saved).settings.nocturne.video.embedded == movie)
     }
 
     @MainActor @Test func youTubeImportSavesOnlyCompleteMovies() async throws {
@@ -456,12 +558,16 @@ extension BackgroundVideoTests {
             return YouTubeVideo(url: stream, title: "../Title: Remix")
         }
         var updates = [Double]()
-        let file = try await VideoImport.prepare(
+        let movie = try await VideoImport.prepare(
             source, session: session, directory: folder, resolveYouTube: resolver, progress: { updates.append($0) })
-        #expect(file.isFileURL && file.lastPathComponent == "-Title- Remix.mp4")
-        let root = file.deletingLastPathComponent().deletingLastPathComponent()
-        #expect(root.standardizedFileURL == folder.standardizedFileURL)
-        #expect(FileManager.default.contentsEqual(atPath: file.path, andPath: VideoLinkProtocol.youTubeMovie.path))
+        #expect(movie.name == "-Title- Remix.mp4")
+        #expect(try movie.data == Data(contentsOf: VideoLinkProtocol.youTubeMovie))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        var project = Project()
+        project.settings.nocturne.video.embed(movie)
+        let bytes = try project.encoded()
+        #expect(bytes.range(of: Data("temporary=token".utf8)) == nil)
+        #expect(try Project.read(bytes).settings.nocturne.video.embedded == movie)
         #expect(updates.count == 2 && updates.last == 1)
 
         await #expect(throws: VideoError.self) {
@@ -475,16 +581,16 @@ extension BackgroundVideoTests {
                 progress: { _ in withUnsafeCurrentTask { $0?.cancel() } })
         }
         await #expect(throws: CancellationError.self) { try await cancelled.value }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
-        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 
         // Some servers ignore the initial range and return the full movie.
         let complete = try #require(URL(string: "https://media.example.org/complete"))
         let whole = try await VideoImport.prepare(
             source, session: session, directory: folder,
             resolveYouTube: { _ in YouTubeVideo(url: complete, title: nil) })
-        #expect(whole.lastPathComponent == "YouTube aB_12-xyZ90.mp4")
-        #expect(FileManager.default.contentsEqual(atPath: whole.path, andPath: file.path))
+        #expect(whole.name == "YouTube aB_12-xyZ90.mp4")
+        #expect(whole.data == movie.data)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
     @MainActor @Test func liveSampleFollowsPauseRapidSeeksAndLoop() async throws {
@@ -492,8 +598,10 @@ extension BackgroundVideoTests {
         let source = URL.temporaryDirectory.appending(component: "\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: source) }
         try await clip(at: source)
-        let live = LiveVideo(file: source, device: device)
-        let options = BackgroundVideo(file: source, offset: -0.25, loop: true)
+        let movie = try await VideoImport.prepare(source)
+        try FileManager.default.removeItem(at: source)
+        let options = BackgroundVideo(embedded: movie, offset: -0.25, loop: true)
+        let live = LiveVideo(source: try #require(options.source), device: device)
         func request(_ time: Double, playing: Bool = false) -> VideoFrame? {
             live.frame(at: time, options: options, playing: playing) { error in
                 if let error { Issue.record(error) }
@@ -530,14 +638,15 @@ extension BackgroundVideoTests {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let directory = URL.temporaryDirectory.appending(component: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = try await VideoImport.prepare(source, directory: directory)
+        let movie = try await VideoImport.prepare(source, directory: directory)
         var project = Project()
         project.settings.scoreStyle = .nocturne
-        project.settings.nocturne.video.file = file
+        project.settings.nocturne.video.embed(movie)
         let settings = try Project.read(project.encoded()).settings
-        let saved = try #require(settings.backgroundVideo?.file)
-        #expect(saved.isFileURL && saved.pathExtension == "mp4")
-        let reader = try await VideoReader(file: saved, device: device)
+        let saved = try #require(settings.backgroundVideo?.embedded)
+        #expect(saved.name.hasSuffix(".mp4") && saved.data == movie.data)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        let reader = try await VideoReader(source: .embedded(saved), device: device)
         let duration = await reader.duration
         let middle = duration / 2
         #expect(try await reader.frame(at: middle).covers(middle))
@@ -552,7 +661,7 @@ extension BackgroundVideoTests {
             width: 320, height: 240, fps: 24, includeAudio: false, leadingMargin: 0, trailingMargin: 0)
         let result = directory.appending(component: "Export.mp4")
         try await MovieExport(song: song, settings: settings, video: output).write(to: result)
-        let export = try await VideoReader(file: result, device: device)
+        let export = try await VideoReader(source: .linked(result), device: device)
         #expect(try await export.frame(at: 0).covers(0))
     }
 }

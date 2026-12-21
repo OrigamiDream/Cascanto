@@ -19,37 +19,36 @@ import UniformTypeIdentifiers
     // provider, even when the original file link was temporary or signed.
     nonisolated static func prepare(
         _ source: URL, session: URLSession = .shared,
-        directory: URL = URL.applicationSupportDirectory
-            .appending(path: "Cascanto/Backgrounds", directoryHint: .isDirectory),
+        directory: URL = .temporaryDirectory,
         resolveYouTube: @Sendable (String) async throws -> YouTubeVideo = YouTubeVideo.resolve,
         progress: @MainActor @Sendable (Double) -> Void = { _ in }
-    ) async throws -> URL {
+    ) async throws -> EmbeddedVideo {
+        try Task.checkCancellation()
         let files = FileManager.default
-        let folder = directory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
-        do {
-            try Task.checkCancellation()
+        let movie: EmbeddedVideo
+        if source.isFileURL {
+            movie = try EmbeddedVideo(contentsOf: source)
+        } else {
+            let folder = directory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? files.removeItem(at: folder) }
             let file: URL
-            if source.isFileURL {
-                file = source
+            if let id = try YouTubeVideo.id(in: source) {
+                let video = try await resolveYouTube(id)
+                file = try await video.download(id: id, into: folder, session: session, progress: progress)
             } else {
-                try files.createDirectory(at: folder, withIntermediateDirectories: true)
-                if let id = try YouTubeVideo.id(in: source) {
-                    let video = try await resolveYouTube(id)
-                    file = try await video.download(id: id, into: folder, session: session, progress: progress)
-                } else {
-                    file = try await download(source, into: folder, session: session)
-                }
+                file = try await download(source, into: folder, session: session)
             }
             try Task.checkCancellation()
-            guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError(message: "Video requires Metal.") }
-            let reader = try await VideoReader(file: file, device: device)
-            _ = try await reader.frame(at: 0)
-            try Task.checkCancellation()
-            return file
-        } catch {
-            if !source.isFileURL { try? files.removeItem(at: folder) }
-            throw error
+            movie = try EmbeddedVideo(contentsOf: file)
         }
+        // Validate the actual snapshot the project will play, after download cleanup.
+        try Task.checkCancellation()
+        guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError(message: "Video requires Metal.") }
+        let reader = try await VideoReader(source: .embedded(movie), device: device)
+        _ = try await reader.frame(at: 0)
+        try Task.checkCancellation()
+        return movie
     }
 
     private nonisolated static func download(_ source: URL, into folder: URL, session: URLSession) async throws -> URL {
@@ -79,12 +78,9 @@ import UniformTypeIdentifiers
                 progress = nil
             }
             do {
-                let file = try await Self.prepare(source, progress: { self.progress = $0 })
-                guard let player, !Task.isCancelled else {
-                    if !source.isFileURL { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                    return
-                }
-                player.settings.nocturne.video.file = file
+                let movie = try await Self.prepare(source, progress: { self.progress = $0 })
+                guard let player, !Task.isCancelled else { return }
+                player.settings.nocturne.video.embed(movie)
             } catch {
                 if !Task.isCancelled { player?.message = "Couldn’t add video. " + error.localizedDescription }
             }
@@ -104,14 +100,17 @@ struct VideoInspector: View {
 
     var body: some View {
         Section {
-            if let file = video.wrappedValue.file {
+            if let source = video.wrappedValue.source {
                 HStack {
-                    Label(file.lastPathComponent, systemImage: "film")
-                        .lineLimit(1).truncationMode(.middle).help(file.path)
+                    Label(source.name, systemImage: "film")
+                        .lineLimit(1).truncationMode(.middle).help(video.wrappedValue.file?.path ?? source.name)
                     Spacer()
-                    Button("Show in Finder", systemImage: "magnifyingglass") {
-                        NSWorkspace.shared.activateFileViewerSelecting([file])
-                    }.buttonStyle(.borderless).labelStyle(.iconOnly).help("Show in Finder")
+                    if case .linked(let file) = source {
+                        Button("Embed") { session.add(file, to: player) }
+                        Button("Show in Finder", systemImage: "magnifyingglass") {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        }.buttonStyle(.borderless).labelStyle(.iconOnly).help("Show in Finder")
+                    }
                     Button("Remove video", systemImage: "xmark.circle.fill") {
                         video.wrappedValue = BackgroundVideo()
                     }.buttonStyle(.borderless).labelStyle(.iconOnly).help("Remove video")
@@ -143,7 +142,7 @@ struct VideoInspector: View {
                     }.popover(isPresented: $showLink) { linkForm }
                 }
             }
-            if video.wrappedValue.file != nil {
+            if video.wrappedValue.source != nil {
                 adjustment("Video opacity", video.opacity)
                 adjustment("Video blur", video.blur)
                 Picker("Scaling", selection: video.sizing) {
@@ -155,10 +154,14 @@ struct VideoInspector: View {
         } header: {
             Text("Background video")
         } footer: {
-            if video.wrappedValue.file == nil {
+            switch video.wrappedValue.source {
+            case nil:
                 Text("Choose a movie on this Mac or paste a link to a YouTube video or video file.")
-            } else {
-                Text("Video plays silently and is included in MP4 exports. Keep the file in place for this project.")
+            case .linked:
+                Text("This older project links to a movie on this Mac. Click Embed to save a copy in the project.")
+            case .embedded(let movie):
+                let size = movie.data.count.formatted(.byteCount(style: .file))
+                Text("The project includes the full movie (\(size)). It plays silently and appears in MP4 exports.")
             }
         }
     }
@@ -198,7 +201,7 @@ struct VideoInspector: View {
             TextField("https://…", text: $link).textFieldStyle(.roundedBorder)
                 .accessibilityLabel("YouTube or direct video link").onSubmit(addLink)
             Text(
-                "Paste a YouTube link or a direct MP4 or MOV link. Cascanto saves a local copy for playback and export. "
+                "Paste a YouTube link or a direct MP4 or MOV link. Cascanto saves the movie inside the project. "
                     + "Only import videos you have permission to download and use."
             )
             .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)

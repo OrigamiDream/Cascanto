@@ -26,7 +26,9 @@ YouTube watch links, `youtu.be` share links, Shorts and embeds work for individu
 
 The video starts at 50% opacity and follows the song silently during playback and MP4 export. Adjust **Video blur** to soften just the movie, or set it to 0% for a sharp picture. **Fill** crops to the window, **Fit** shows the whole frame, and **Loop video** repeats short clips. A positive **Offset** skips ahead in the video. A negative offset delays the video by that many seconds of song time.
 
-The project remembers the file location. Keep local movies in place. Link imports are saved in `~/Library/Application Support/Cascanto/Backgrounds` for offline use. **Show in Finder** locates the file. Removing a video from the project leaves the file on disk.
+Cascanto embeds the full movie in the `.cascanto` file, including videos imported with **Add Link**. Once you save, you can move the project or delete the original movie. Playback and MP4 export work offline. The project grows by about the size of the movie. If you share the project, it includes any audio tracks and metadata in the imported file, even though the background plays silently.
+
+For an older project that links to a movie, choose **Score → Nocturne → Background video → Embed** and save. If the movie has moved, use **Choose File** to locate it. Both options keep your video settings. Older versions of Cascanto can’t open projects with embedded video.
 
 ## Using SoundFonts
 

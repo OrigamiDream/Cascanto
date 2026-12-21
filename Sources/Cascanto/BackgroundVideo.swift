@@ -1,5 +1,6 @@
 import AVFoundation
 import Metal
+import UniformTypeIdentifiers
 
 struct VideoError: LocalizedError {
     let message: String
@@ -56,9 +57,56 @@ final class VideoFrame: @unchecked Sendable {
     }
 }
 
+/// Serve AVFoundation's byte-range requests directly from the project. Neither
+/// the original filename nor a temporary file is used as a playback location.
+private final class MovieDataLoader: NSObject, AVAssetResourceLoaderDelegate {
+    private let movie: EmbeddedVideo
+    private let type: UTType?
+
+    init(_ movie: EmbeddedVideo) {
+        self.movie = movie
+        type = UTType(filenameExtension: (movie.name as NSString).pathExtension, conformingTo: .movie)
+    }
+
+    func asset() -> AVURLAsset {
+        let url = URL(string: "cascanto-video://local/\(UUID())")!
+        let asset = AVURLAsset(
+            url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
+        asset.resourceLoader.setDelegate(self, queue: DispatchQueue(label: "Cascanto.Video"))
+        return asset
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        let data = movie.data
+        if let info = request.contentInformationRequest {
+            info.contentType = type?.identifier
+            info.contentLength = Int64(data.count)
+            info.isByteRangeAccessSupported = true
+        }
+        if let range = request.dataRequest {
+            let offset = Int(range.currentOffset)
+            guard (0...data.count).contains(offset), range.requestedLength >= 0 else {
+                request.finishLoading(with: CocoaError(.fileReadCorruptFile))
+                return true
+            }
+            let remaining = data.count - offset
+            let count = range.requestsAllDataToEndOfResource ? remaining : min(remaining, range.requestedLength)
+            let start = data.startIndex + offset
+            range.respond(with: data[start..<(start + count)])
+        }
+        request.finishLoading()
+        return true
+    }
+}
+
 /// Decode against song timestamps, without a second playback clock or audio
 /// output. Playback and export each own a reader and at most one lookahead.
 actor VideoReader {
+    // AVAssetResourceLoader holds its delegate weakly.
+    private let loader: MovieDataLoader?
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     private let transform: CGAffineTransform
@@ -69,8 +117,17 @@ actor VideoReader {
     private var next: CMSampleBuffer?
     private var current: VideoFrame?
 
-    init(file: URL, device: MTLDevice) async throws {
-        let asset = AVURLAsset(url: file)
+    init(source: BackgroundVideo.Source, device: MTLDevice) async throws {
+        let asset: AVURLAsset
+        switch source {
+        case .linked(let file):
+            loader = nil
+            asset = AVURLAsset(url: file)
+        case .embedded(let movie):
+            let loader = MovieDataLoader(movie)
+            self.loader = loader
+            asset = loader.asset()
+        }
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw VideoError(message: "Choose a movie with a video track.")
         }
@@ -141,7 +198,7 @@ actor VideoReader {
 /// Keep all decoder work off the display link. When several seeks arrive
 /// during one read, refresh at the newest position as soon as it finishes.
 @MainActor final class LiveVideo {
-    private let file: URL
+    private let source: BackgroundVideo.Source
     private let device: MTLDevice
     private var reader: VideoReader?
     private var image: VideoFrame?
@@ -149,8 +206,8 @@ actor VideoReader {
     private var job: Task<Void, Never>?
     private var failed = false
 
-    init(file: URL, device: MTLDevice) {
-        self.file = file
+    init(source: BackgroundVideo.Source, device: MTLDevice) {
+        self.source = source
         self.device = device
     }
 
@@ -184,10 +241,14 @@ actor VideoReader {
             }
         }
         guard job == nil else { return visible }
-        job = Task { [weak self, reader, device, file] in
+        job = Task { [weak self, reader, device, source] in
             do {
                 let decoder: VideoReader
-                if let reader { decoder = reader } else { decoder = try await VideoReader(file: file, device: device) }
+                if let reader {
+                    decoder = reader
+                } else {
+                    decoder = try await VideoReader(source: source, device: device)
+                }
                 try Task.checkCancellation()
                 let target = prefetch ?? options.time(at: position, duration: decoder.duration)
                 var result: VideoFrame?

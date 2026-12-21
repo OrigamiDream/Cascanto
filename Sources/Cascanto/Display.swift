@@ -109,9 +109,9 @@ struct Display: NSViewRepresentable {
         self.song = song
         self.clock = clock
         self.position = position
-        if settings.backgroundVideo?.file != self.settings.backgroundVideo?.file {
-            if let file = settings.backgroundVideo?.file, let device {
-                background = LiveVideo(file: file, device: device)
+        if settings.backgroundVideo?.source != self.settings.backgroundVideo?.source {
+            if let source = settings.backgroundVideo?.source, let device {
+                background = LiveVideo(source: source, device: device)
             } else {
                 background = nil
             }

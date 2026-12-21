@@ -26,14 +26,60 @@ enum ScoreStyle: String, Codable, CaseIterable, Sendable {
     case nocturne = "Nocturne"
 }
 
+/// Immutable snapshots are shared by the player, undo history and in-flight exports.
+struct EmbeddedVideo: Codable, Equatable, Sendable {
+    let name: String
+    let data: Data
+
+    var valid: Bool {
+        !data.isEmpty && !name.isEmpty && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\0")
+    }
+}
+
+extension EmbeddedVideo {
+    init(contentsOf file: URL) throws {
+        guard file.isFileURL, try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw VideoError(message: "Choose a movie file.")
+        }
+        // Don't memory-map the user's original. Later edits must not affect this snapshot.
+        self.init(name: file.lastPathComponent, data: try Data(contentsOf: file))
+        guard valid else { throw VideoError(message: "Choose a nonempty movie file.") }
+    }
+}
+
 struct BackgroundVideo: Codable, Equatable, Sendable {
     enum Sizing: String, Codable, CaseIterable, Sendable {
         case fill = "Fill"
         case fit = "Fit"
     }
 
+    enum Source: Equatable, Sendable {
+        case linked(URL)
+        case embedded(EmbeddedVideo)
+
+        var name: String {
+            switch self {
+            case .linked(let file): file.lastPathComponent
+            case .embedded(let movie): movie.name
+            }
+        }
+    }
+
     static let offsets = -86400.0...86400.0
-    var file: URL?
+    // Only older projects use the file key. Never save a source URL alongside a movie.
+    private(set) var file: URL?
+    private(set) var embedded: EmbeddedVideo?
+    var source: Source? {
+        if let embedded { return .embedded(embedded) }
+        return file.map(Source.linked)
+    }
+
+    mutating func embed(_ movie: EmbeddedVideo) {
+        file = nil
+        embedded = movie
+    }
+
     var opacity = 0.5
     var offset = 0.0
     var sizing = Sizing.fill
@@ -54,6 +100,7 @@ struct BackgroundVideo: Codable, Equatable, Sendable {
 
     var valid: Bool {
         (0...1).contains(opacity) && (0...1).contains(blur) && Self.offsets.contains(offset)
+            && (embedded.map { file == nil && $0.valid } ?? true)
             && (file.map { $0.isFileURL && ($0.host()?.isEmpty ?? true) && $0.path.hasPrefix("/") } ?? true)
     }
 }
@@ -144,7 +191,8 @@ struct Settings: Codable, Equatable, Sendable {
         set { night = newValue }
     }
     var backgroundVideo: BackgroundVideo? {
-        guard scoreStyle == .nocturne, let video = night?.video, video.file != nil, video.opacity > 0 else { return nil }
+        guard scoreStyle == .nocturne, let video = night?.video, video.source != nil, video.opacity > 0
+        else { return nil }
         return video
     }
     var divider = 0.52
@@ -269,14 +317,19 @@ struct Project: Codable, Sendable {
     var selected = 0
     var settings = Settings()
 
+    // Older builds ignore unfamiliar settings and would discard the movie on autosave.
+    private var requiredVersion: Int { settings.nocturne.video.embedded == nil ? 1 : 2 }
+
     func encoded() throws -> Data {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        return try encoder.encode(self)
+        var saved = self
+        if version == 1 || version == 2 { saved.version = requiredVersion }
+        return try encoder.encode(saved)
     }
     static func read(_ data: Data) throws -> Self {
         let project = try PropertyListDecoder().decode(Self.self, from: data)
-        guard project.version == 1, Set(project.files.map(\.id)).count == project.files.count,
+        guard project.version == project.requiredVersion, Set(project.files.map(\.id)).count == project.files.count,
             project.files.allSatisfy({ $0.hasValidHeader }),
             project.files.indices.contains(project.selected) || (project.files.isEmpty && project.selected == 0)
         else { throw CocoaError(.fileReadCorruptFile) }

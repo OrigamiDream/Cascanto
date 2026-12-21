@@ -100,8 +100,8 @@ struct MovieExport: Sendable {
     private func encode(_ writer: AVAssetWriter, progress: @MainActor @Sendable (Double) -> Void) async throws {
         let frames = try MovieFrames(movie: self, writer: writer)
         let background: VideoReader?
-        if let file = settings.backgroundVideo?.file {
-            background = try await VideoReader(file: file, device: frames.renderer.device)
+        if let source = settings.backgroundVideo?.source {
+            background = try await VideoReader(source: source, device: frames.renderer.device)
         } else {
             background = nil
         }
