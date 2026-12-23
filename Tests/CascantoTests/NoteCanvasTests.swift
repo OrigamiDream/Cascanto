@@ -36,6 +36,77 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(closed.zoom == 40 && closed.rolls.isEmpty && closed.offset(of: 2) == 180)
     }
 
+    @Test func playbackHighlightsHeldKeysOnTheExpandedLaneAndRestoresSelection() throws {
+        _ = NSApplication.shared
+        let song = try Song(
+            id: UUID(), ppq: 100, tracks: 2,
+            notes: [
+                Note(tick: 0, off: 100, pitch: 60, track: 0, channel: 0, velocity: 80),
+                Note(tick: 0, off: 50, pitch: 61, track: 0, channel: 0, velocity: 80),
+                Note(tick: 0, off: 200, pitch: 64, track: 0, channel: 1, velocity: 80),
+                Note(tick: 0, off: 200, pitch: 64, track: 1, channel: 0, velocity: 80),
+                Note(tick: 0, off: 200, pitch: 64, track: 0, channel: 0, velocity: 80, port: 1),
+                Note(tick: 25, off: 150, pitch: 60, track: 0, channel: 0, velocity: 80),
+                Note(tick: 200, off: 250, pitch: 64, track: 0, channel: 0, velocity: 80),
+                Note(tick: 253, off: 254, pitch: 61, track: 0, channel: 0, velocity: 80),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        let player = Player()
+        player.song = song
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        canvas.reduceMotion = true
+        canvas.toggleFocusedTrack(nil)
+        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let notes = elements.filter { $0.accessibilityRole() == .button }
+        try #require(notes.count == 5)
+
+        // Sample the keyboard next to the C, C-sharp and E note rows.
+        func colors(at tick: Int, startedAt start: Int? = 0) throws -> [NSColor] {
+            canvas.update(
+                song: song, position: song.map.seconds(tick), zoom: tools.zoom, grid: tools.grid,
+                playbackStart: start.map(song.map.seconds))
+            let rect = canvas.visibleRect
+            let image = try #require(canvas.bitmapImageRepForCachingDisplay(in: rect))
+            canvas.cacheDisplay(in: rect, to: image)
+            return try [notes[0], notes[1], notes[3]].map { note in
+                let frame = canvas.convert(window.convertFromScreen(note.accessibilityFrame()), from: nil)
+                let y = Int((frame.midY - rect.minY) * Double(image.pixelsHigh) / rect.height)
+                return try #require(image.colorAt(x: 70, y: y))
+            }
+        }
+        let idle = try colors(at: 0, startedAt: nil)
+        let chord = try colors(at: 0)
+        #expect(chord[0] != idle[0] && chord[1] != idle[1] && chord[2] == idle[2])
+        #expect(try colors(at: 50) == [chord[0], idle[1], idle[2]])
+        #expect(try colors(at: 100) == [chord[0], idle[1], idle[2]])
+        #expect(try colors(at: 150) == idle)
+        #expect(try colors(at: 200) == [idle[0], idle[1], chord[0]])
+        #expect(try colors(at: 250) == idle)
+        #expect(try colors(at: 258) == [idle[0], chord[1], idle[2]])
+        #expect(try colors(at: 266) == idle)
+        #expect(try colors(at: 0) == chord)
+        #expect(try colors(at: 258, startedAt: 258) == idle)
+        #expect(try colors(at: 0) == chord)
+        #expect(try colors(at: 0, startedAt: nil) == idle)
+        #expect(tools.selectedIDs.isEmpty)
+
+        canvas.selectFirstNote(nil)
+        let selected = try colors(at: 0, startedAt: nil)
+        #expect(selected == [chord[0], idle[1], idle[2]])
+        #expect(try colors(at: 200, startedAt: 200) == [selected[0], idle[1], chord[0]])
+        #expect(try colors(at: 200, startedAt: nil) == selected)
+        #expect(tools.selectedIDs == [0])
+    }
+
     @Test func reduceMotionSettlesPendingTrackAndZoomChangesImmediately() throws {
         _ = NSApplication.shared
         let player = Player()
