@@ -212,7 +212,8 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         let song = try SongDecoder().decode(file)
         let original = song.notes.filter { $0.line == 0 }
         let other = song.notes.filter { $0.line != 0 }
-        let player = Player()
+        let output = TestOutput()
+        let player = Player(output: output)
         player.project = Project(files: [file])
         player.song = song
         player.editing = true
@@ -268,19 +269,29 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         let bounds = first.union(second).insetBy(dx: -3, dy: -3)
         let a = NSPoint(x: bounds.minX, y: bounds.minY)
         let b = NSPoint(x: bounds.maxX, y: bounds.maxY)
-        try sweep(b, a)
+        canvas.mouseDown(with: try event(.leftMouseDown, b))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, a))
+        #expect(output.auditions.isEmpty)
+        canvas.mouseUp(with: try event(.leftMouseUp, a))
+        #expect(output.auditions.count == 1)
+        #expect(output.auditions.first?.sorted { $0.tick < $1.tick } == Array(original.prefix(2)))
         #expect(try selected() == Array(original.prefix(2)))
         #expect(try buttons().map { $0.isAccessibilitySelected() } == [true, true, false])
         try click(2, .shift)
         #expect(try selected() == original)
+        #expect(output.auditions.last == [original[2]])
         // One point of drift during a Shift-click must not move the chord.
         let toggle = NSPoint(x: first.midX, y: first.midY)
         try sweep(toggle, NSPoint(x: toggle.x + 1, y: toggle.y), .shift)
         #expect(try selected() == Array(original.suffix(2)))
+        #expect(output.auditions.count == 2)
         try click(2)
+        try click(2)
+        #expect(output.auditions.count == 4 && output.auditions.last == [original[2]])
         #expect(try selected() == [original[2]])
         try sweep(a, b, .shift)
         #expect(try selected() == original)
+        #expect(output.auditions.last?.sorted { $0.tick < $1.tick } == original)
         try click(2, .shift)
         canvas.mouseDown(with: try event(.leftMouseDown, a))
         canvas.mouseDragged(with: try event(.leftMouseDragged, b))
@@ -293,6 +304,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)))
         canvas.mouseUp(with: try event(.leftMouseUp, a))
         #expect(try selected() == Array(original.prefix(2)))
+        #expect(output.auditions.count == 5 && output.starts.isEmpty && output.primes.isEmpty)
         #expect(changes == 0 && player.current?.edits == nil)
 
         let start = NSPoint(x: second.midX, y: second.midY)
@@ -308,6 +320,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         let moved = try frame(0)
         try sweep(NSPoint(x: moved.maxX - 2, y: moved.midY), NSPoint(x: moved.maxX + 9, y: moved.midY))
         #expect(changes == 2)
+        #expect(output.auditions.count == 5)
         #expect(try selected().map(\.tick) == [31, 127])
         #expect(try selected().map(\.off) == [85, 202])
         canvas.adjustSelection(.left, steps: 1)
@@ -350,7 +363,8 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         _ = NSApplication.shared
         let source = Example.daybreak.file
         let song = try SongDecoder().decode(source)
-        let player = Player()
+        let output = TestOutput()
+        let player = Player(output: output)
         player.project = Project(files: [source])
         player.song = song
         player.editing = true
@@ -450,12 +464,14 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(try selected().tick == 307)
         canvas.insertAtCursor()
         #expect(try selected().velocity == 111)
+        #expect(output.auditions.count == 1 && output.auditions.first?.first?.velocity == 111)
         tools.preferences.fixedNoteVelocity = nil
         #expect(Preferences(store: store).fixedNoteVelocity == nil)
         player.seek(song.map.seconds(308))
         canvas.insertAtCursor()
         let automatic = try selected()
         #expect(automatic.velocity == 56)
+        #expect(output.auditions.last?.first?.velocity == 56)
         canvas.setVelocity(80)
         canvas.matchVelocity()
         #expect(try selected() == automatic)
@@ -611,7 +627,8 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
 
     @Test func nativeTrackGesturesAndShortcuts() throws {
         _ = NSApplication.shared
-        let player = Player()
+        let output = TestOutput()
+        let player = Player(output: output)
         let source = Example.daybreak.file
         let song = try SongDecoder().decode(source)
         player.project = Project(files: [source])
@@ -673,6 +690,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(canvas.hasSelection && window.firstResponder === canvas)
         let added = try #require(player.song?.notes.first { $0.id < 0 })
         #expect(added.tick == 192 && added.off == 216 && added.track == 0)
+        #expect(output.auditions.map { $0.map(\.pitch) } == [[added.pitch]])
         try mouse(.leftMouseDown, 380, 220)
         try mouse(.leftMouseDragged, 424, 184)
         #expect(player.song?.notes.first { $0.id < 0 }?.tick == 192)
@@ -692,6 +710,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(!canvas.hasSelection && player.current?.edits == nil)
         try key(45, [], "n")
         #expect(player.song?.notes.count == song.notes.count + 1)
+        #expect(output.auditions.count == 2 && output.auditions.last?.first?.tick == 0)
         try key(30, [], "]")
         #expect(tools.selection != nil && tools.selection != -1)
         try mouse(.leftMouseDown, 370, 18)
