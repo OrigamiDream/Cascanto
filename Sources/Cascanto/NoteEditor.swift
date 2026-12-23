@@ -99,7 +99,8 @@ struct NoteEditor: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless).lineLimit(1)
             .padding(.horizontal, 16).frame(height: 42).background(.bar)
             Timeline(
-                player: player, song: song, tools: tools, position: player.position, zoom: tools.zoom, grid: tools.grid
+                player: player, song: song, tools: tools, playbackStart: player.clock?.position,
+                position: player.position, zoom: tools.zoom, grid: tools.grid
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -340,6 +341,7 @@ private struct VelocityControl: View {
 
 private struct Timeline: NSViewRepresentable {
     let player: Player, song: Song, tools: EditorTools
+    let playbackStart: Double?
     let position: Double, zoom: Double, grid: Int
 
     func makeNSView(context: Context) -> EditorScrollView {
@@ -357,7 +359,7 @@ private struct Timeline: NSViewRepresentable {
 
     func updateNSView(_ view: EditorScrollView, context: Context) {
         view.canvas?.reduceMotion = context.environment.accessibilityReduceMotion
-        view.canvas?.update(song: song, position: position, zoom: zoom, grid: grid)
+        view.canvas?.update(song: song, position: position, zoom: zoom, grid: grid, playbackStart: playbackStart)
     }
 }
 

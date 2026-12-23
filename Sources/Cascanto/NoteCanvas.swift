@@ -67,6 +67,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var marquee: Marquee?
     private var edgeScroll: EdgeScroll?
     private var selectedPitches = Set<Int>()
+    private var playbackPitches = Set<Int>()
     private var seeking = false
     private var focusedTrack = 0
     private var trackElements = [Int: EditorElement]()
@@ -330,7 +331,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         scrollTo(x: at - sidebar - width * 0.15, y: visibleRect.minY)
     }
 
-    func update(song: Song, position: Double, zoom: Double, grid: Int) {
+    func update(song: Song, position: Double, zoom: Double, grid: Int, playbackStart: Double? = nil) {
         if self.song.revision != song.revision {
             self.song = song
             stopEdgeScroll()
@@ -353,11 +354,27 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
                 to: target, anchor: zoomAnchor(at: anchor <= visibleRect.maxX ? anchor : left),
                 y: motion?.toY ?? visibleRect.minY, duration: 0.16)
         }
-        if self.position != position {
+        let previous = self.position
+        if previous != position {
             invalidatePlayhead()
             self.position = position
             if drag == nil && marquee == nil && pinch == nil && motion == nil { reveal(playhead) }
             invalidatePlayhead()
+        }
+        if let index = tools.expanded {
+            var pitches = Set<Int>()
+            if let playbackStart {
+                // Include short attacks between playhead updates, but never cross a seek.
+                let from = min(position, max(previous, playbackStart))
+                song.visit(from: from, through: position) { note in
+                    guard note.line == lanes[index].id, note.end > position || note.start > from else { return }
+                    pitches.insert(note.pitch)
+                }
+            }
+            if pitches != playbackPitches {
+                playbackPitches = pitches
+                setNeedsDisplay(NSRect(x: visibleRect.minX, y: rollY, width: visibleRect.width, height: rollHeight))
+            }
         }
     }
 
@@ -382,6 +399,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         marquee = nil
         tools.select()
         selectedPitches.removeAll()
+        playbackPitches.removeAll()
         tools.expanded = collapse ? nil : i
         tools.zoom = collapse ? overviewZoom : max(rollZoom, overviewZoom)
         let end = destination(zoom: tools.zoom, centeredAt: anchor.tick)
@@ -1328,7 +1346,11 @@ extension NoteCanvas {
         let row = keys.row
         fill(roll, Self.background)
         let origin = roll.minX
-        let selected = index == tools.expanded ? (drag.map { Set($0.preview.map(\.pitch)) } ?? selectedPitches) : []
+        var highlighted = Set<Int>()
+        if index == tools.expanded {
+            highlighted = drag.map { Set($0.preview.map(\.pitch)) } ?? selectedPitches
+            highlighted.formUnion(playbackPitches)
+        }
         let white = NSColor(white: 0.91, alpha: 1)
         let black = NSColor(white: 0.13, alpha: 1)
         let blackWidth = sidebar * 0.64
@@ -1340,7 +1362,7 @@ extension NoteCanvas {
             let blackBelow = PianoLayout.black(pitch - 1)
             let bottom = blackBelow ? y + row * 1.5 : y + row
             guard bottom >= roll.minY, top <= roll.maxY else { continue }
-            if selected.contains(pitch) {
+            if highlighted.contains(pitch) {
                 fill(NSRect(x: origin, y: top, width: sidebar, height: bottom - top), color(index))
             }
             let inset = blackBelow ? blackWidth - 3 : 0
@@ -1357,19 +1379,19 @@ extension NoteCanvas {
             let y = roll.minY + keys.keyOffset(pitch)
             guard y + row >= roll.minY, y <= roll.maxY else { continue }
             let sharp = PianoLayout.black(pitch)
-            let isSelected = selected.contains(pitch)
+            let isHighlighted = highlighted.contains(pitch)
             let line = NSRect(x: left, y: y, width: roll.width - sidebar, height: row)
             if sharp { fill(line, Self.ink.withAlphaComponent(highContrast ? 0.16 : 0.065)) }
-            if isSelected { fill(line, color(index).withAlphaComponent(0.14)) }
+            if isHighlighted { fill(line, color(index).withAlphaComponent(0.14)) }
             let c = pitch.isMultiple(of: 12)
             fill(
                 NSRect(x: left, y: y + row - 1, width: line.width, height: 1),
                 c ? Self.rule : Self.ink.withAlphaComponent(highContrast ? 0.18 : 0.06))
             if sharp {
                 let key = NSRect(x: origin - 3, y: y + 0.5, width: blackWidth, height: row - 1)
-                // Retain the half-point gap when neighboring keys share the selection color.
-                if isSelected { fill(key.insetBy(dx: -0.5, dy: -0.5), white, radius: 3.5) }
-                fill(key, isSelected ? color(index) : black, radius: 3)
+                // Retain the half-point gap when neighboring keys share the highlight color.
+                if isHighlighted { fill(key.insetBy(dx: -0.5, dy: -0.5), white, radius: 3.5) }
+                fill(key, isHighlighted ? color(index) : black, radius: 3)
             }
         }
         let height = roll.height * roll.height / (128 * row)
