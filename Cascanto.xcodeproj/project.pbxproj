@@ -49,6 +49,7 @@
 		3571B79C6F75A239DE7C3756 /* Build Metal.swift */ = { isa = PBXBuildFile; fileRef = E97CEA297F386A76791C8927 /* Metal.swift */; };
 		1AE8AFA6E906110151DDD85D /* Build Music.swift */ = { isa = PBXBuildFile; fileRef = 5C7934DBD7A77ADE9A741A49 /* Music.swift */; };
 		C5541B81EF68EE04A0086FEA /* Build Notation.swift */ = { isa = PBXBuildFile; fileRef = 77415BF9410F36158181A9C4 /* Notation.swift */; };
+		11D8456A81EE4DA3B1515E10 /* Build NoteAudition.swift */ = { isa = PBXBuildFile; fileRef = 3BB546A7753E4FF3A9FC2A0F /* NoteAudition.swift */; };
 		198E70BDFD86482682A9ABA1 /* Build NoteCanvas.swift */ = { isa = PBXBuildFile; fileRef = E359966F61574560BB783225 /* NoteCanvas.swift */; };
 		C24C33D6448D4E8C8B5960FD /* Build NoteClipboard.swift */ = { isa = PBXBuildFile; fileRef = D19E452D580047AFB4A250CC /* NoteClipboard.swift */; };
 		96284C7DAD2D435B8EE2F1D5 /* Build NoteEditor.swift */ = { isa = PBXBuildFile; fileRef = 3A90C115324E40E4A1735451 /* NoteEditor.swift */; };
@@ -82,6 +83,7 @@
 		E97CEA297F386A76791C8927 /* Metal.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Metal.swift"; sourceTree = "<group>"; };
 		5C7934DBD7A77ADE9A741A49 /* Music.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Music.swift"; sourceTree = "<group>"; };
 		77415BF9410F36158181A9C4 /* Notation.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notation.swift"; sourceTree = "<group>"; };
+		3BB546A7753E4FF3A9FC2A0F /* NoteAudition.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteAudition.swift"; sourceTree = "<group>"; };
 		E359966F61574560BB783225 /* NoteCanvas.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteCanvas.swift"; sourceTree = "<group>"; };
 		D19E452D580047AFB4A250CC /* NoteClipboard.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteClipboard.swift"; sourceTree = "<group>"; };
 		3A90C115324E40E4A1735451 /* NoteEditor.swift */ = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NoteEditor.swift"; sourceTree = "<group>"; };
@@ -133,6 +135,7 @@
 				E97CEA297F386A76791C8927 /* Metal.swift */,
 				5C7934DBD7A77ADE9A741A49 /* Music.swift */,
 				77415BF9410F36158181A9C4 /* Notation.swift */,
+				3BB546A7753E4FF3A9FC2A0F /* NoteAudition.swift */,
 				E359966F61574560BB783225 /* NoteCanvas.swift */,
 				D19E452D580047AFB4A250CC /* NoteClipboard.swift */,
 				3A90C115324E40E4A1735451 /* NoteEditor.swift */,
@@ -182,6 +185,7 @@
 				3571B79C6F75A239DE7C3756 /* Build Metal.swift */,
 				1AE8AFA6E906110151DDD85D /* Build Music.swift */,
 				C5541B81EF68EE04A0086FEA /* Build Notation.swift */,
+				11D8456A81EE4DA3B1515E10 /* Build NoteAudition.swift */,
 				198E70BDFD86482682A9ABA1 /* Build NoteCanvas.swift */,
 				C24C33D6448D4E8C8B5960FD /* Build NoteClipboard.swift */,
 				96284C7DAD2D435B8EE2F1D5 /* Build NoteEditor.swift */,

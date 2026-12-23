@@ -132,6 +132,21 @@ final class GeneralMIDIMixer: PCMRenderer {
     }
 }
 
+extension SoundFontProgram.ID {
+    // Bank Select takes effect only with the next Program Change.
+    mutating func receive(_ event: Change) -> Bool {
+        switch (event.status >> 4, event.a) {
+        case (11, 0): msb = event.b
+        case (11, 32): lsb = event.b
+        case (12, _):
+            program = event.a
+            return true
+        default: break
+        }
+        return false
+    }
+}
+
 /// Resolve each patch at the original attack time. Missing programs play
 /// through the system DLS file, using the same Polyphone engine.
 final class SoundFontEnsemble {
@@ -179,14 +194,8 @@ final class SoundFontEnsemble {
         for event in song.controls {
             let ch = event.route
             guard overrides[ch] == nil, var patch = pending[ch] else { continue }
-            // Bank Select takes effect only with the next Program Change.
-            switch (event.status >> 4, event.a) {
-            case (11, 0): patch.msb = event.b
-            case (11, 32): patch.lsb = event.b
-            case (12, _):
-                patch.program = event.a
+            if patch.receive(event) {
                 changes[ch, default: []].append((song.map.seconds(event.tick), try resolve(patch, channel: ch)))
-            default: continue
             }
             pending[ch] = patch
         }

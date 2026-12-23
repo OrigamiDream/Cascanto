@@ -385,6 +385,105 @@ struct AudioTests {
         #expect(error < 0.0001)
     }
 
+    @Test func editorAuditionsPlayTogetherWithoutConsumingThePrimedSong() async throws {
+        let out = try OfflinePiano()
+        let piano = out.piano
+        defer { piano.stop() }
+        let score = try song()
+        var settings = Settings()
+        settings.rate = 0.5
+        piano.prime(score, at: 0, settings: settings)
+        try piano.waitForAudio()
+        let buffered = piano.bufferedFrames
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: out.format, frameCapacity: 512))
+        func block() throws -> [Float] {
+            let status = try piano.engine.renderOffline(512, to: buffer)
+            try #require(status == .success && buffer.frameLength == 512)
+            return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: 512))
+        }
+        func audition(_ notes: [Note]) async throws -> [Float] {
+            piano.audition(notes, in: score, settings: settings)
+            await piano.auditionTask?.value
+            try #require(piano.engine.isRunning)
+            return try block() + block() + block()
+        }
+        let first = try await audition([score.notes[0]])
+        let second = try await audition([score.notes[1]])
+        let chord = try await audition(score.notes)
+        #expect(first.contains { abs($0) > 0.001 } && second.contains { abs($0) > 0.001 })
+        let difference = chord.indices.map { abs(chord[$0] - first[$0] - second[$0]) }
+        #expect((difference.max() ?? 1) < 0.0001)
+        for _ in 0..<Int(out.format.sampleRate * 0.6 / 512) { _ = try block() }
+        #expect(try block().allSatisfy { $0 == 0 })
+        settings.volume = 0
+        let muted = try await audition(score.notes)
+        #expect(muted.allSatisfy { $0 == 0 })
+        settings.volume = 0.65
+        _ = try await audition(score.notes)
+        piano.volume = 0
+        #expect(try block().allSatisfy { $0 == 0 })
+        #expect(piano.bufferedFrames == buffered && piano.renderedFrames == 0)
+
+        _ = try await piano.play(score, at: 0, settings: settings)
+        // The song has a silent lead-in. A preview should be audible over it.
+        let live = try await audition([score.notes[0]])
+        #expect(live.contains { abs($0) > 0.001 })
+        #expect(piano.renderedFrames == live.count)
+        piano.stopAudition()
+        #expect(try block().allSatisfy { $0 == 0 })
+        #expect(piano.renderedFrames == live.count + 512 && piano.underruns == 0)
+    }
+
+    @Test func leavingTheEditorCancelsPendingAndSoundingPreviews() async throws {
+        let out = try OfflinePiano()
+        let piano = out.piano
+        let player = Player(output: piano)
+        defer { player.cleanup() }
+        let score = try song()
+        player.song = score
+        player.editing = true
+        player.seek(0.5)
+        player.audition(score.notes)
+        let pending = try #require(piano.auditionTask)
+        player.editing = false
+        await pending.value
+        #expect(pending.isCancelled && !piano.engine.isRunning)
+
+        player.editing = true
+        player.audition([score.notes[0]])
+        let first = try #require(piano.auditionTask)
+        player.audition([score.notes[1]])
+        await piano.auditionTask?.value
+        #expect(first.isCancelled && piano.engine.isRunning)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: out.format, frameCapacity: 512))
+        player.editing = false
+        let status = try piano.engine.renderOffline(512, to: buffer)
+        try #require(status == .success && buffer.frameLength == 512)
+        #expect(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: 512).allSatisfy { $0 == 0 })
+        #expect(player.position == 0.5 && !player.playing && piano.renderedFrames == 0)
+    }
+
+    @Test func editorChordUsesTheOriginalProgramsAndBoundsRepeatedKeys() throws {
+        let score = try song([
+            Change(tick: 100, status: 0xc0, a: 40, b: 0),
+            Change(tick: 150, status: 0xb0, a: 32, b: 8),
+            Change(tick: 2_100, status: 0xc0, a: 73, b: 0),
+        ])
+        var settings = Settings()
+        var repeated = score.notes[0]
+        repeated.velocity = 21
+        let chord = try NoteAudition.chord(score.notes + [repeated], in: score, settings: &settings)
+        #expect(chord.notes.map(\.pitch) == [60, 74] && chord.notes.map(\.velocity) == [95, 80])
+        #expect(chord.notes.allSatisfy { $0.start == 0 && $0.end == 0.32 })
+        #expect(settings.instruments == .generalMIDI)
+        #expect(settings.channelPrograms[chord.notes[0].route] == .standard(channel: 0, program: 40))
+        #expect(settings.channelPrograms[chord.notes[1].route] == SoundFontProgram.ID(msb: 121, lsb: 8, program: 73))
+        let override = SoundFontProgram.ID.standard(channel: 0, program: 55)
+        settings.channelPrograms = [0: override]
+        let forced = try NoteAudition.chord(score.notes, in: score, settings: &settings)
+        #expect(forced.midiChannels == [0] && settings.channelPrograms == [0: override])
+    }
+
     @Test func primedSFZStartsOnceAndResumesFromThePresentedFrame() async throws {
         let out = try OfflinePiano()
         let score = try song()
