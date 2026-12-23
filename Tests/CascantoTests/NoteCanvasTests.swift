@@ -21,7 +21,12 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
             0, 0x90, 63, 88, 96, 0x80, 63, 0, 0, 255, 47, 0,
         ]
         let song = try SongDecoder().decode(SongFile(name: "D4", data: Data(smf([events]))))
-        let canvas = NoteCanvas(player: Player(), song: song, tools: EditorTools())
+        let output = TestOutput()
+        let player = Player(output: output)
+        player.song = song
+        player.editing = true
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
         let frame = NSRect(x: 0, y: 0, width: 480, height: 322)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         let controller = StudioWindow(window: window)
@@ -48,6 +53,35 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
             #expect(pixel(80, inside) != selection)
             #expect(pixel(140, center + direction * 28) != selection)
         }
+
+        // Click C♯ during D playback. Both keys light up, but only C♯ is selected and auditioned.
+        let selectedRow = try #require(pixel(340, center))
+        canvas.update(song: song, position: 0, zoom: tools.zoom, grid: tools.grid, playbackStart: 0)
+        let children = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let notes = children.filter { $0.accessibilityRole() == .button }
+        try #require(notes.count == 3)
+        let sharp = window.convertFromScreen(notes[1].accessibilityFrame())
+        func click(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: sharp.midX, y: sharp.midY), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        canvas.mouseDown(with: try click(.leftMouseDown))
+        canvas.mouseUp(with: try click(.leftMouseUp))
+        canvas.cacheDisplay(in: frame, to: bitmap)
+        #expect(pixel(140, center - 16) == selection && pixel(140, center + 16) == selection)
+        #expect(pixel(80, center - 16) != selection && pixel(80, center + 16) == selection)
+        #expect(pixel(80, center + 11) != selection)
+        #expect(pixel(340, center) == selectedRow)
+
+        canvas.update(song: song, position: 0, zoom: tools.zoom, grid: tools.grid)
+        canvas.cacheDisplay(in: frame, to: bitmap)
+        #expect(pixel(140, center + 16) != selection && pixel(80, center + 16) == selection)
+        #expect(pixel(340, center) != selectedRow)
+        #expect(tools.selectedIDs == [song.notes[1].id])
+        #expect(output.auditions == [[song.notes[1]]])
 
         // A selected black key still needs a visible edge against the same color.
         canvas.selectAll(nil)
