@@ -14,6 +14,48 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
 }
 
 @MainActor struct NoteCanvasTests {
+    @Test func selectedWhiteKeyFillsTheSpaceBehindBothBlackKeys() throws {
+        _ = NSApplication.shared
+        let events: [UInt8] = [
+            0, 0x90, 62, 88, 96, 0x80, 62, 0, 0, 0x90, 61, 88, 96, 0x80, 61, 0,
+            0, 0x90, 63, 88, 96, 0x80, 63, 0, 0, 255, 47, 0,
+        ]
+        let song = try SongDecoder().decode(SongFile(name: "D4", data: Data(smf([events]))))
+        let canvas = NoteCanvas(player: Player(), song: song, tools: EditorTools())
+        let frame = NSRect(x: 0, y: 0, width: 480, height: 322)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = NSScrollView(frame: frame)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        canvas.selectFirstNote(nil)
+
+        let bitmap = try #require(canvas.bitmapImageRepForCachingDisplay(in: frame))
+        canvas.cacheDisplay(in: frame, to: bitmap)
+        let scale = bitmap.pixelsWide / Int(frame.width)
+        func pixel(_ x: Int, _ y: Int) -> NSColor? {
+            bitmap.colorAt(x: x * scale, y: y * scale)
+        }
+
+        // D4 is the sixth 22-point row below the ruler and track header.
+        let center = 32 + 70 + 5 * 22 + 11
+        let selection = try #require(pixel(80, center))
+        for direction in [-1, 1] {
+            let inside = center + direction * 16
+            #expect(pixel(140, inside) == selection)
+            #expect(pixel(80, inside) != selection)
+            #expect(pixel(140, center + direction * 28) != selection)
+        }
+
+        // A selected black key still needs a visible edge against the same color.
+        canvas.selectAll(nil)
+        canvas.cacheDisplay(in: frame, to: bitmap)
+        #expect(pixel(80, center + 16) == selection)
+        #expect(pixel(80, center + 11) != selection)
+    }
+
     @Test func trackTransitionsKeepRollsAttachedToTheirHeadersAndCanReverse() throws {
         let overview = EditorLayout(zoom: 40, trackHeight: 90)
         let high = EditorLayout.Roll(height: 420, row: 22, topPitch: 84)
