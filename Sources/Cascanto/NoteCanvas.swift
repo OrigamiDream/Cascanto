@@ -1326,36 +1326,45 @@ extension NoteCanvas {
         let selected = index == tools.expanded ? (drag.map { Set($0.preview.map(\.pitch)) } ?? selectedPitches) : []
         let white = NSColor(white: 0.91, alpha: 1)
         let black = NSColor(white: 0.13, alpha: 1)
+        let blackWidth = sidebar * 0.64
         fill(NSRect(x: origin, y: roll.minY, width: sidebar, height: roll.height), white)
+        // White keys meet halfway behind each black key. Paint them first so the rounded ends stay visible.
+        for pitch in 0...127 where !PianoLayout.black(pitch) {
+            let y = roll.minY + keys.keyOffset(pitch)
+            let top = PianoLayout.black(pitch + 1) ? y - row / 2 : y
+            let blackBelow = PianoLayout.black(pitch - 1)
+            let bottom = blackBelow ? y + row * 1.5 : y + row
+            guard bottom >= roll.minY, top <= roll.maxY else { continue }
+            if selected.contains(pitch) {
+                fill(NSRect(x: origin, y: top, width: sidebar, height: bottom - top), color(index))
+            }
+            let inset = blackBelow ? blackWidth - 3 : 0
+            fill(
+                NSRect(x: origin + inset, y: bottom - 1, width: sidebar - inset, height: 1),
+                NSColor(white: 0.57, alpha: 1))
+            if pitch.isMultiple(of: 12) {
+                text(
+                    "C\(pitch / 12 - 1)", x: left - 30, y: (top + bottom) / 2, width: 30, size: 11, color: black,
+                    weight: .semibold)
+            }
+        }
         for pitch in 0...127 {
             let y = roll.minY + keys.keyOffset(pitch)
             guard y + row >= roll.minY, y <= roll.maxY else { continue }
             let sharp = PianoLayout.black(pitch)
+            let isSelected = selected.contains(pitch)
             let line = NSRect(x: left, y: y, width: roll.width - sidebar, height: row)
             if sharp { fill(line, Self.ink.withAlphaComponent(highContrast ? 0.16 : 0.065)) }
-            if selected.contains(pitch) { fill(line, color(index).withAlphaComponent(0.14)) }
+            if isSelected { fill(line, color(index).withAlphaComponent(0.14)) }
             let c = pitch.isMultiple(of: 12)
             fill(
                 NSRect(x: left, y: y + row - 1, width: line.width, height: 1),
                 c ? Self.rule : Self.ink.withAlphaComponent(highContrast ? 0.18 : 0.06))
             if sharp {
-                let key = NSRect(x: origin - 3, y: y + 0.5, width: sidebar * 0.64, height: row - 1)
-                fill(key, selected.contains(pitch) ? color(index) : black, radius: 3)
-            } else {
-                let top = PianoLayout.black(pitch + 1) ? y - row / 2 : y
-                let bottom = PianoLayout.black(pitch - 1) ? y + row * 1.5 : y + row
-                if selected.contains(pitch) {
-                    fill(NSRect(x: origin, y: y, width: sidebar, height: row), color(index))
-                }
-                let inset = PianoLayout.black(pitch - 1) ? sidebar * 0.64 - 3 : 0
-                fill(
-                    NSRect(x: origin + inset, y: bottom - 1, width: sidebar - inset, height: 1),
-                    NSColor(white: 0.57, alpha: 1))
-                if c {
-                    text(
-                        "C\(pitch / 12 - 1)", x: left - 30, y: (top + bottom) / 2, width: 30, size: 11, color: black,
-                        weight: .semibold)
-                }
+                let key = NSRect(x: origin - 3, y: y + 0.5, width: blackWidth, height: row - 1)
+                // Retain the half-point gap when neighboring keys share the selection color.
+                if isSelected { fill(key.insetBy(dx: -0.5, dy: -0.5), white, radius: 3.5) }
+                fill(key, isSelected ? color(index) : black, radius: 3)
             }
         }
         let height = roll.height * roll.height / (128 * row)
