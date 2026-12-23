@@ -4,8 +4,11 @@ import Testing
 
 @testable import Cascanto
 
-@MainActor private final class TestOutput: PlaybackOutput {
+@MainActor final class TestOutput: PlaybackOutput {
     var volume: Float = 0
+    var auditions = [[Note]]()
+    func audition(_ notes: [Note], in song: Song, settings: Settings) { auditions.append(notes) }
+    func stopAudition() {}
     var primes = [(revision: UUID, position: Double, settings: Settings)]()
     var starts = [Playhead]()
     var revisions = [UUID]()

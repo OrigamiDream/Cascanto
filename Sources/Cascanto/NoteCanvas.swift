@@ -690,7 +690,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             player.scrub(false)
         }
         if let box = marquee {
-            if !box.rect.isEmpty { updateMarquee(to: convert(event.locationInWindow, from: nil)) }
+            if !box.rect.isEmpty {
+                updateMarquee(to: convert(event.locationInWindow, from: nil))
+                player.audition(tools.selectedNotes(in: song, edits: player.current?.edits))
+            }
             marquee = nil
             needsDisplay = true
         }
@@ -699,13 +702,13 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             if drag.preview != drag.original {
                 commit(drag.preview, followStart: false)
             } else if !drag.moved {
+                let clicked = selection
                 changeSelection(drag.click, primary: tools.selection)
+                if let clicked, drag.click.contains(clicked.id) { player.audition([clicked]) }
             }
             needsDisplay = true
         }
     }
-
-    private func commit(_ note: Note) { commit([note]) }
 
     private func commit(_ notes: [Note], selectAll: Bool = true, followStart: Bool = true) {
         guard let first = notes.first, player.song?.id == song.id else { return }
@@ -753,7 +756,9 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let note = Note(
             tick: start, off: end, pitch: pitch, track: lane.track, channel: lane.channel, velocity: velocity,
             id: nextID, port: lane.port)
-        commit(note)
+        let revision = song.revision
+        commit([note])
+        if song.revision != revision { player.audition([note]) }
     }
 
     func setVelocity(_ value: Int) {

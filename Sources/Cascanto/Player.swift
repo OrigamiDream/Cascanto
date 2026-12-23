@@ -6,7 +6,9 @@ import Observation
     var loading = false
     private(set) var importingBank = false
     var message: String?
-    var editing = false
+    var editing = false {
+        didSet { if !editing { stopAudition() } }
+    }
     var inspector = false
     var inspectorTab = InspectorTab.roll
     let export = ExportSession()
@@ -40,6 +42,7 @@ import Observation
     @ObservationIgnored private let decoder: any SongDecoding
     @ObservationIgnored private var output: (any PlaybackOutput)?
     @ObservationIgnored private var setup: Task<Void, Never>?
+    @ObservationIgnored private var pendingAudition: [Note]?
 
     init(decoder: any SongDecoding = SongDecoder(), output: (any PlaybackOutput)? = nil) {
         self.decoder = decoder
@@ -64,7 +67,24 @@ import Observation
             self.output = piano
             self.setup = nil
             self.prime()
+            if let notes = self.pendingAudition {
+                self.pendingAudition = nil
+                self.audition(notes)
+            }
         }
+    }
+    func audition(_ notes: [Note]) {
+        guard editing, let song, !notes.isEmpty else { return }
+        guard let output else {
+            pendingAudition = notes
+            setUpOutput()
+            return
+        }
+        output.audition(notes, in: song, settings: settings)
+    }
+    private func stopAudition() {
+        pendingAudition = nil
+        output?.stopAudition()
     }
     private func prime() {
         guard let song, !playing, playingBeforeScrub == nil else { return }
@@ -179,6 +199,7 @@ import Observation
         if old.backgroundVideo?.source != settings.backgroundVideo?.source { videoFade = nil }
         if old.volume != settings.volume { output?.volume = Float(settings.volume) }
         guard !settings.rendersLike(old) else { return }
+        stopAudition()
         if playing {
             stop()
             play()
@@ -230,6 +251,7 @@ import Observation
 
     func cleanup() {
         videoFade = nil
+        stopAudition()
         task?.cancel()
         task = nil
         setup?.cancel()

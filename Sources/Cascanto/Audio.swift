@@ -330,6 +330,8 @@ private final class Producer: @unchecked Sendable {
 }
 
 @MainActor protocol PlaybackOutput: AnyObject {
+    func audition(_ notes: [Note], in song: Song, settings: Settings)
+    func stopAudition()
     func prime(_ song: Song, at position: Double, settings: Settings)
     func play(_ song: Song, at position: Double, settings: Settings) async throws -> Playhead
     func pause()
@@ -360,11 +362,14 @@ extension Settings {
     private struct Device: @unchecked Sendable {
         let engine: AVAudioEngine
         let source: AVAudioSourceNode
+        let preview: AVAudioPlayerNode
     }
     private let device: Device
     var engine: AVAudioEngine { device.engine }
     private let stream: PCMStream
     private let producer: Producer
+    private var auditionRenderer: NoteAudition?
+    private(set) var auditionTask: Task<Void, Never>?
     private var request = 0
     private var waking: Task<Void, Never>?
     private var idle: Task<Void, Never>?
@@ -372,7 +377,11 @@ extension Settings {
     private var latency = 0.0, nextLatencyCheck = 0.0
     var volume: Float {
         get { stream.volume.load(ordering: .relaxed) }
-        set { stream.volume.store(max(0, min(1, newValue)), ordering: .relaxed) }
+        set {
+            let level = max(0, min(1, newValue))
+            stream.volume.store(level, ordering: .relaxed)
+            if level == 0 { stopAudition() } else { device.preview.volume = level }
+        }
     }
     var underruns: Int { stream.underruns.load(ordering: .relaxed) }
     var bufferedFrames: Int { stream.available }
@@ -393,7 +402,10 @@ extension Settings {
         let source = Self.makeSource(format, stream)
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
-        device = Device(engine: engine, source: source)
+        let preview = AVAudioPlayerNode()
+        engine.attach(preview)
+        engine.connect(preview, to: engine.mainMixerNode, format: format)
+        device = Device(engine: engine, source: source, preview: preview)
     }
 
     private nonisolated static func makeSource(_ format: AVAudioFormat, _ stream: PCMStream) -> AVAudioSourceNode {
@@ -401,6 +413,50 @@ extension Settings {
             stream.render(stamp.pointee, count: Int(count), into: output, silence: silence)
             return noErr
         }
+    }
+
+    func audition(_ notes: [Note], in song: Song, settings: Settings) {
+        cancelPreview()
+        // AVAudioPlayerNode ramps gain changes over the first few frames.
+        guard settings.volume > 0, !notes.isEmpty else { return }
+        let renderer = auditionRenderer ?? NoteAudition(rate: stream.rate)
+        auditionRenderer = renderer
+        device.preview.volume = Float(settings.volume)
+        // Only extend an existing idle timeout. During playback the transport
+        // owns the device, even while its first samples are being prepared.
+        let wasIdle = idle != nil
+        wakeDevice()
+        if wasIdle { releaseWhenIdle() }
+        auditionTask = Task { [weak self, waking] in
+            guard let samples = try? await renderer.render(notes, in: song, settings: settings) else { return }
+            await waking?.value
+            guard !Task.isCancelled else { return }
+            try? self?.playPreview(samples)
+        }
+    }
+
+    private func playPreview(_ samples: KeySample) throws {
+        let format = device.preview.outputFormat(forBus: 0)
+        let count = samples.left.count
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count))!
+        buffer.frameLength = buffer.frameCapacity
+        buffer.floatChannelData![0].update(from: samples.left, count: count)
+        buffer.floatChannelData![1].update(from: samples.right, count: count)
+        if !engine.isRunning { try engine.start() }
+        device.preview.scheduleBuffer(buffer)
+        device.preview.play()
+    }
+
+    func stopAudition() {
+        cancelPreview()
+        auditionRenderer = nil
+    }
+
+    private func cancelPreview() {
+        guard auditionTask != nil else { return }
+        auditionTask?.cancel()
+        auditionTask = nil
+        device.preview.stop()
     }
 
     func prime(_ song: Song, at position: Double, settings: Settings) {
@@ -443,6 +499,7 @@ extension Settings {
     }
 
     private func halt(keepingBuffer: Bool) {
+        cancelPreview()
         request &+= 1
         // Only an in-flight reader must drain before we can reuse the ring.
         if stream.silence() || (waking == nil && engine.isInManualRenderingMode && engine.isRunning) {

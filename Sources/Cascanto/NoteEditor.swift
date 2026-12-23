@@ -34,6 +34,10 @@ import SwiftUI
         selection.flatMap { note($0, in: song, edits: edits) }
     }
 
+    func selectedNotes(in song: Song, edits: NoteEdits?) -> [Note] {
+        selectedIDs.compactMap { note($0, in: song, edits: edits) }
+    }
+
     // Resolve stable IDs again after undo or redo. A later insertion may reuse
     // a negative ID that has disappeared from the document.
     func reconcile(in song: Song, edits: NoteEdits?) {
@@ -142,7 +146,7 @@ struct NoteEditor: View {
                 .help("Adjust pitch, position, duration, and velocity")
                 .popover(isPresented: $tools.adjustingNote) {
                     let edits = player.current?.edits
-                    let notes = tools.selectedIDs.compactMap { tools.note($0, in: song, edits: edits) }
+                    let notes = tools.selectedNotes(in: song, edits: edits)
                     NoteControls(tools: tools, song: song, notes: notes, lead: note)
                 }
             } else {
