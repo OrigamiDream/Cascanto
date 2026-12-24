@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 
 @testable import Cascanto
@@ -6,6 +6,34 @@ import Testing
 @MainActor struct PreferencesTests {
     private let suite = "CascantoTests.\(UUID().uuidString)"
     private var store: UserDefaults { UserDefaults(suiteName: suite)! }
+
+    @Test func settingsUsesOneNonmodalWindowForMenuActions() throws {
+        _ = NSApplication.shared
+        // A regression to runModal would block this test as well as SwiftUI menu actions.
+        let timeout = Timer(timeInterval: 1, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                Issue.record("Settings entered a modal event loop")
+                NSApp.stopModal()
+            }
+        }
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        defer {
+            timeout.invalidate()
+            PreferencesPanel.window?.close()
+        }
+
+        PreferencesPanel.show(about: false, updater: nil)
+        let window = try #require(PreferencesPanel.window)
+        let tabs = try #require(window.contentViewController as? PreferencesPanel)
+        #expect(window.isVisible && NSApp.modalWindow == nil)
+        PreferencesPanel.show(about: true, updater: nil)
+        #expect(PreferencesPanel.window === window)
+        #expect(tabs.tabView.selectedTabViewItem?.identifier as? String == "About")
+        PreferencesPanel.show(about: false, updater: nil)
+        #expect(tabs.tabView.selectedTabViewItem?.identifier as? String == "General")
+        window.close()
+        #expect(PreferencesPanel.window == nil)
+    }
 
     @Test func onlyNewProjectsInheritPreviewSettings() throws {
         defer { store.removePersistentDomain(forName: suite) }

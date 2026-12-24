@@ -440,12 +440,20 @@ struct SFZTests {
         let children = try #require(restored.soundFontTree.first?.children)
         #expect(children.map(\.name) == ["Acoustic", "Electric.SF2"])
         #expect(children[0].children?.first?.name == "Grand")
-        #expect(children[0].children?.first?.children?.first?.file == prior)
+        let preset = try #require(children[0].children?.first?.children?.first?.file)
+        #expect(preset == prior)
         let tree = restored.soundFontTree
         #expect(SoundFontNode.visible(tree, expanded: []).map(\.depth) == [0])
         let expanded = SoundFontNode.visible(tree, expanded: [tree[0].id, children[0].id])
         #expect(expanded.map(\.depth) == [0, 1, 2, 1])
         #expect(expanded.map(\.name) == ["Source", "Acoustic", "Grand", "Electric.SF2"])
+
+        let preview = restored.makePreview()
+        preview.settings.bankChoice = .file(preset)
+        let reopened = Preferences(store: store, soundFontDirectory: library)
+        #expect(reopened.makePreview().settings.bankChoice == .file(prior))
+        #expect(reopened.newProject().settings.bankChoice == .file(prior))
+
         restored.removeSoundFont(prior)
         #expect(restored.soundFontTree.first?.children?.map(\.name) == ["Electric.SF2"])
         #expect(manager.fileExists(atPath: prior.path))
