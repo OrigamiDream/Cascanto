@@ -650,6 +650,7 @@ struct Inspector: View {
             .accessibilityLabel("Bank").accessibilityValue(title)
             .help(current?.lastPathComponent ?? title)
         }
+        .accessibilityElement(children: .contain)
         if let path, path.count > 1 {
             Label(path.dropLast().joined(separator: " › "), systemImage: "folder")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -268,6 +268,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         if menu.items.isEmpty { menu.addItem(withTitle: "No Recent Projects", action: nil, keyEquivalent: "") }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(command), PreferencesPanel.window?.isKeyWindow == true { return false }
         if item.action == #selector(command), item.tag == 17 {
             item.title = player?.editing == true ? "Done Editing Notes" : "Edit Notes"
             return player?.song != nil

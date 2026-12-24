@@ -121,9 +121,19 @@ import SwiftUI
 }
 
 final class PreferencesPanel: NSTabViewController, NSWindowDelegate {
+    private(set) static var window: NSWindow?
     private let preview = Preferences.shared.makePreview()
 
     static func show(about: Bool, updater: SPUUpdater?) {
+        if let window, let tabs = window.contentViewController as? PreferencesPanel {
+            if about {
+                tabs.selectedTabViewItemIndex = tabs.tabViewItems.count - 1
+            } else if tabs.selectedTabViewItemIndex == tabs.tabViewItems.count - 1 {
+                tabs.selectedTabViewItemIndex = 0
+            }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         let tabs = PreferencesPanel()
         tabs.tabStyle = .toolbar
         tabs.transitionOptions = []
@@ -133,19 +143,19 @@ final class PreferencesPanel: NSTabViewController, NSWindowDelegate {
         tabs.add("About", "info.circle", AboutPreferences(updater: updater), width: 500, height: 330)
         tabs.selectedTabViewItemIndex = about ? tabs.tabViewItems.count - 1 : 0
 
-        let panel = NSPanel(
+        // SwiftUI Menu actions (including bank and channel selections) need the
+        // normal app event loop while the Settings window is open.
+        let panel = NSWindow(
             contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = "Settings"
+        panel.isReleasedWhenClosed = false
         panel.toolbarStyle = .preference
         panel.delegate = tabs
         panel.contentViewController = tabs
         tabs.resize(panel)
         panel.center()
-        let result = NSApp.runModal(for: panel)
-        tabs.preview.cleanup()
-        panel.orderOut(nil)
-        // Let Sparkle present its own windows outside the modal event loop.
-        if result == .OK { updater?.checkForUpdates() }
+        window = panel
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func add(_ name: String, _ icon: String, _ content: some View, width: CGFloat, height: CGFloat) {
@@ -176,7 +186,10 @@ final class PreferencesPanel: NSTabViewController, NSWindowDelegate {
         window.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
     }
 
-    func windowWillClose(_ notification: Notification) { NSApp.stopModal() }
+    func windowWillClose(_ notification: Notification) {
+        preview.cleanup()
+        Self.window = nil
+    }
 }
 
 private struct GeneralPreferences: View {
@@ -262,9 +275,12 @@ private struct AboutPreferences: View {
                 Text("Version \(CascantoApp.version)").foregroundStyle(.secondary).textSelection(.enabled)
             }
             if let updater {
-                Button("Check for Updates…") { NSApp.stopModal(withCode: .OK) }
-                    .disabled(!canCheck)
-                    .onReceive(updater.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
+                Button("Check for Updates…") {
+                    PreferencesPanel.window?.close()
+                    updater.checkForUpdates()
+                }
+                .disabled(!canCheck)
+                .onReceive(updater.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
                 Toggle(
                     "Automatically check for updates",
                     isOn: Binding(
