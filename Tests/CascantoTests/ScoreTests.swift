@@ -215,6 +215,83 @@ struct ScoreTests {
         #expect(staff.count == 16)
     }
 
+    @Test(arguments: [96, 480, 960])
+    func articulatedRunsCanHandOffToAnotherTrackWithoutChangingTheSound(ppq: Int) throws {
+        let slot = ppq / 2, gate = ppq / 3
+        // The first handoff precedes the pair that establishes this line's articulation.
+        let notes = [0, 2, 3].map { ($0 * slot, $0 * slot + gate, 72) }
+        let midi = try song(notes, ppq: ppq, additionalTracks: [[(slot, 2 * slot, 67), (4 * slot, 5 * slot, 69)]])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true)
+        let run = staff.prefix { $0.tick < 5 * slot }
+        #expect(run.count == 5)
+        #expect(run.allSatisfy { !$0.rest && $0.rhythm.denominator == 8 && $0.rhythm.dots == 0 })
+        #expect(run.flatMap(\.heads).map(\.off) == [gate, 2 * slot, 2 * slot + gate, 3 * slot + gate, 5 * slot])
+        let image = try page(midi)
+        #expect(active(image, Double(gate - 1)).count == 1)
+        #expect(active(image, Double(gate)).isEmpty)
+        #expect(active(image, Double(slot)).count == 1)
+        let manual = Notation(song: midi, options: ScoreOptions(grid: 32)).staff(0, upper: true)
+        #expect(manual.contains { $0.rest && $0.end == slot })
+    }
+
+    @Test func articulatedSixteenthChordsKeepTheirIndividualReleases() throws {
+        let midi = try song(
+            [(0, 95, 40), (0, 98, 44), (120, 215, 42), (120, 218, 46)],
+            additionalTracks: [[(240, 360, 48)]])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: false)
+        #expect(staff[1].tick == 120 && staff[1].end == 240)
+        #expect(staff[1].rhythm.denominator == 16 && staff[1].rhythm.dots == 0)
+        #expect(staff[1].heads.map(\.off) == [215, 218])
+    }
+
+    @Test func crossTrackArticulationRequiresLocalEvidenceAndPreservesExactRests() throws {
+        for gate in [120, 121, 180, 210] {
+            let midi = try song(
+                [(0, gate, 72), (240, 240 + gate, 74)], additionalTracks: [[(480, 720, 69)]])
+            let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true)
+            #expect(staff.contains { $0.rest && $0.tick == 240 + (gate == 121 ? 120 : gate) && $0.end == 480 })
+        }
+        let dotted = try song([(0, 45, 74), (60, 105, 72)], additionalTracks: [[(120, 180, 69)]])
+        let fine = Notation(song: dotted, options: ScoreOptions()).staff(0, upper: true)
+        #expect(fine.contains { $0.rest && $0.tick == 105 && $0.end == 120 })
+        let midi = try song(
+            [(0, 160, 72), (480, 640, 74), (720, 880, 75)],
+            additionalTracks: [[(240, 480, 48), (1080, 1200, 69)]])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true)
+        #expect(staff.contains { $0.rest && $0.end == 480 })
+        #expect(staff.contains { $0.rest && $0.end == 1080 })
+        let isolated = try song([(0, 160, 72)], additionalTracks: [[(240, 480, 67), (480, 640, 69), (720, 880, 71)]])
+        let single = Notation(song: isolated, options: ScoreOptions()).staff(0, upper: true)
+        #expect(single.contains { $0.rest && $0.end == 240 })
+    }
+
+    @Test func threeTracksCanShareATripletWithoutAbsorbingStraightNotes() throws {
+        let midi = try song(
+            [(0, 144, 38), (0, 144, 42), (480, 960, 38)],
+            additionalTracks: [[(160, 304, 40)], [(320, 464, 41)], [(0, 240, 52), (240, 360, 53)], [(0, 120, 48)]])
+        let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: false)
+        let triplet = staff.filter { $0.rhythm.tuplet == 3 }
+        #expect(triplet.map(\.tick) == [0, 160, 320])
+        #expect(triplet.map(\.end) == [160, 320, 480])
+        #expect(triplet.flatMap(\.heads).map(\.off) == [144, 144, 304, 464])
+        #expect(Set(triplet.map(\.voice)).count == 1)
+        #expect(!staff.contains { $0.rest && $0.tick < 480 })
+        #expect(staff.contains { $0.rhythm.tuplet == 0 && $0.tick == 0 && $0.end == 240 })
+        #expect(staff.contains { $0.rhythm.tuplet == 0 && $0.tick == 0 && $0.end == 120 })
+        let manual = Notation(song: midi, options: ScoreOptions(grid: 32)).staff(0, upper: false)
+        #expect(manual.allSatisfy { $0.rhythm.tuplet == 0 })
+    }
+
+    @Test func incompleteOrStraightInterleavedAttacksDoNotMakeATriplet() throws {
+        for length in [0, 120] {
+            let middle: [Event] = length == 0 ? [] : [(160, 160 + length, 67)]
+            let midi = try song([(0, 144, 60)], additionalTracks: [middle, [(320, 464, 64)]])
+            let staff = Notation(song: midi, options: ScoreOptions()).staff(0, upper: true)
+            #expect(staff.allSatisfy { $0.rhythm.tuplet == 0 })
+            #expect(staff.contains { $0.rest && $0.end == 320 })
+        }
+    }
+
     @Test func tinyReleaseOverlapKeepsItsGateWithoutPrintingATie() throws {
         let midi = try song([(1441, 1921, 60), (1920, 2400, 64)])
         let score = Notation(song: midi, options: ScoreOptions())
