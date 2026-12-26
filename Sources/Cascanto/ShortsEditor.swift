@@ -4,16 +4,28 @@ import SwiftUI
 /// A separate transport keeps scrubbing, repetition and clip settings out of
 /// the document's undo history. The song snapshot includes unsaved note edits.
 @MainActor @Observable final class ShortsSession: Identifiable {
-    enum Page: String, CaseIterable {
-        case clipping = "Clipping"
-        case design = "Design"
-        case preview = "Preview"
+    enum Page: Int, CaseIterable {
+        case clipping, design, preview
+
+        var title: String {
+            switch self {
+            case .clipping: "Clipping"
+            case .design: "Design"
+            case .preview: "Preview"
+            }
+        }
+
+        var previous: Self? { Self(rawValue: rawValue - 1) }
+        var next: Self? { Self(rawValue: rawValue + 1) }
     }
 
     let player = Player()
     let song: Song
+    private(set) var visited: Set<Page> = [.clipping]
     var page = Page.clipping {
         didSet {
+            guard page != oldValue else { return }
+            visited.insert(page)
             player.pause()
             player.seek(clip.songStart)
         }
@@ -58,11 +70,10 @@ import SwiftUI
 }
 
 struct ShortsEditor: View {
-    @Bindable var session: ShortsSession
+    let session: ShortsSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var designWidth: CGFloat?
-    private var appearance = PerformanceAppearance()
     private var player: Player { session.player }
     private var exporting: Bool { player.export.task != nil }
 
@@ -85,7 +96,7 @@ struct ShortsEditor: View {
                 ClipTransport(session: session)
             }
         }
-        .frame(minWidth: 720, idealWidth: 900, minHeight: 500, idealHeight: 660)
+        .frame(minWidth: 720, idealWidth: 900, minHeight: 520, idealHeight: 682)
         .presentationSizing(.fitted)
         .interactiveDismissDisabled(exporting)
         .onExitCommand { if !exporting { dismiss() } }
@@ -95,38 +106,27 @@ struct ShortsEditor: View {
 
     private var navigation: some View {
         HStack(spacing: 10) {
-            Button("Close", systemImage: "xmark") { dismiss() }
-                .labelStyle(.iconOnly).editorButton(primary: false).help("Close Shorts Editor")
-                .disabled(exporting)
-            Text("Shorts Editor").font(.headline)
-            Spacer()
-            if player.export.destination == nil {
-                Button {
-                    switch session.page {
-                    case .clipping: session.page = .design
-                    case .design: session.page = .preview
-                    case .preview:
-                        player.pause()
-                        player.export.chooseDestination(
-                            for: player, settings: appearance.apply(to: player.settings), short: session.movie)
-                    }
-                } label: {
-                    if session.page == .preview {
-                        Label("Export…", systemImage: "square.and.arrow.up")
-                    } else {
-                        Text("Next").frame(minWidth: 54)
-                    }
-                }.editorButton(primary: true)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark").font(.body.weight(.medium)).imageScale(.large)
+                    .frame(width: 18, height: 18)
             }
+            .editorButton(.close).accessibilityLabel("Close").help("Close Shorts Editor")
+            .disabled(exporting)
+            Text("Shorts Editor")
+                .font(Font(NSFont.titleBarFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize)))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
         }
         .overlay {
             if player.export.destination == nil {
-                Picker("Step", selection: $session.page) {
-                    ForEach(ShortsSession.Page.allCases, id: \.self) { Text($0.rawValue) }
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
+                EditorSteps(session: session).padding(.horizontal, 148)
             }
         }
-        .padding(.horizontal, 16).frame(height: 58).background(.bar)
+        .padding(.horizontal, 16)
+        .frame(height: player.export.destination == nil ? 80 : 58)
+        .background(.bar)
     }
 
     // Keep one live Metal display as the performance moves between the wide
@@ -184,11 +184,12 @@ struct ShortsEditor: View {
             if exporting {
                 ProgressView(value: export.progress)
                 Text(export.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                Button("Cancel Export", action: export.cancel)
+                Button("Cancel Export", action: export.cancel).editorButton(.secondary)
             } else {
                 HStack {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([destination]) }
-                    Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+                        .editorButton(.secondary)
+                    Button("Done") { dismiss() }.editorButton(.primary)
                 }
             }
         }
@@ -197,18 +198,102 @@ struct ShortsEditor: View {
     }
 }
 
-extension View {
-    @ViewBuilder fileprivate func editorButton(primary: Bool) -> some View {
-        if #available(macOS 26, *) {
-            if primary {
-                buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
-            } else {
-                buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+private struct EditorSteps: View {
+    let session: ShortsSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let stepWidth: CGFloat = 100
+    private let markerSize: CGFloat = 18
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(ShortsSession.Page.allCases, id: \.self) { page in
+                if page.previous != nil { Spacer(minLength: 0) }
+                let current = page == session.page
+                let visited = session.visited.contains(page)
+                Button {
+                    session.page = page
+                } label: {
+                    VStack(spacing: 4) {
+                        Text(page.title).font(.callout.weight(current ? .semibold : .medium))
+                            .foregroundStyle(visited ? Color.primary : .secondary)
+                        marker(current: current, visited: visited)
+                            .frame(width: markerSize, height: markerSize)
+                    }
+                    .frame(width: stepWidth)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(page.title)
+                .accessibilityValue(current ? "Current step" : visited ? "Completed" : "Not visited")
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .accessibilityRemoveTraits(current ? [] : .isSelected)
             }
-        } else if primary {
-            buttonStyle(.borderedProminent)
+        }
+        .background(alignment: .bottom) {
+            // End each connector at the ring so its center shows the glass.
+            HStack(spacing: 0) {
+                ForEach(ShortsSession.Page.allCases.dropFirst(), id: \.self) { page in
+                    Rectangle().fill(.quaternary)
+                        .overlay {
+                            Rectangle().fill(.tint)
+                                .scaleEffect(x: page.rawValue <= session.page.rawValue ? 1 : 0, anchor: .leading)
+                        }
+                        .padding(.horizontal, 5)
+                }
+            }
+            .frame(height: 2)
+            .padding(.horizontal, stepWidth / 2)
+            .padding(.bottom, markerSize / 2 - 1)
+        }
+        .padding(.vertical, 9)
+        .background {
+            // A single glass surface travels behind the labels and markers.
+            // Its position uses the same equal spacing as the step buttons.
+            GeometryReader { geometry in
+                let travel = geometry.size.width - stepWidth
+                let progress = CGFloat(session.page.rawValue) / CGFloat(ShortsSession.Page.allCases.count - 1)
+                Color.clear.frame(width: stepWidth, height: geometry.size.height)
+                    .controlGlass()
+                    .offset(x: travel * progress)
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 8)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: session.page)
+    }
+
+    @ViewBuilder private func marker(current: Bool, visited: Bool) -> some View {
+        if current {
+            Circle().strokeBorder(.tint, lineWidth: 4)
+        } else if visited {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 16)).symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .tint)
         } else {
-            buttonStyle(.borderless)
+            Circle().strokeBorder(.secondary, lineWidth: 2).frame(width: 12, height: 12)
+        }
+    }
+}
+
+private enum EditorButton { case close, secondary, primary }
+
+extension View {
+    @ViewBuilder fileprivate func editorButton(_ role: EditorButton) -> some View {
+        if #available(macOS 26, *) {
+            switch role {
+            case .close:
+                buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            case .secondary:
+                buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+            case .primary:
+                buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
+            }
+        } else {
+            switch role {
+            case .close: buttonStyle(.borderless)
+            case .secondary: buttonStyle(.bordered)
+            case .primary: buttonStyle(.borderedProminent)
+            }
         }
     }
 }
@@ -314,6 +399,7 @@ private func clipTime(_ seconds: Double) -> String {
 
 private struct ClipTransport: View {
     let session: ShortsSession
+    private var appearance = PerformanceAppearance()
 
     var body: some View {
         let player = session.player
@@ -329,13 +415,35 @@ private struct ClipTransport: View {
                 .frame(width: 20)
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
-            .padding(.horizontal, 12).padding(.vertical, 7).transportMaterial()
+            .padding(.horizontal, 12).padding(.vertical, 7).controlGlass()
             Text(clipTime((player.position - clip.songStart) / clip.rate))
             Slider(
                 value: Binding(get: { player.position }, set: player.seek),
                 in: clip.songStart...clip.songEnd, onEditingChanged: player.scrub
             ).accessibilityLabel("Clip position")
             Text(clipTime(clip.duration)).foregroundStyle(.secondary)
+            Divider().frame(height: 22)
+            HStack(spacing: 8) {
+                Button {
+                    if let previous = session.page.previous { session.page = previous }
+                } label: {
+                    Text("Back").frame(minWidth: 54)
+                }
+                .editorButton(.secondary).disabled(session.page.previous == nil)
+                let next = session.page.next
+                Button {
+                    if let next {
+                        session.page = next
+                    } else {
+                        player.pause()
+                        player.export.chooseDestination(
+                            for: player, settings: appearance.apply(to: player.settings), short: session.movie)
+                    }
+                } label: {
+                    Text(next == nil ? "Export…" : "Next").frame(minWidth: 54)
+                }
+                .editorButton(.primary)
+            }
         }
         .monospacedDigit()
         .padding(.horizontal, 20).padding(.vertical, 12)

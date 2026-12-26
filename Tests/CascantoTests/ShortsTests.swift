@@ -102,6 +102,40 @@ struct ShortsTests {
         #expect(source.export.destination == nil && source.clip == nil)
     }
 
+    @MainActor @Test func editorStepsTrackVisitsAndKeepEditsWhenGoingBack() throws {
+        let file = Example.daybreak.file
+        let session = ShortsSession(
+            song: try SongDecoder().decode(file), file: file, title: "Study",
+            settings: Settings(), position: 1, video: MovieSettings())
+        defer { session.cleanup() }
+
+        #expect(session.page == .clipping && session.page.previous == nil)
+        #expect(session.visited == [.clipping])
+        session.player.position = 2
+        session.page = .clipping
+        #expect(session.player.position == 2)
+
+        // The step buttons allow skipping a page without marking it complete.
+        session.page = .preview
+        #expect(session.visited == [.clipping, .preview])
+        #expect(session.player.position == session.clip.songStart)
+        #expect(session.page.next == nil)
+        session.page = try #require(session.page.previous)
+        #expect(session.page == .design)
+        #expect(session.visited == Set(ShortsSession.Page.allCases))
+        session.design.subtitle = "Piano"
+        session.setFade(\.video.fadeIn, seconds: 0.5)
+        let clip = session.clip
+        session.page = try #require(session.page.previous)
+        #expect(session.page == .clipping)
+        session.page = try #require(session.page.next)
+        #expect(session.page == .design)
+        session.page = try #require(session.page.next)
+        #expect(session.page == .preview)
+        #expect(session.visited == Set(ShortsSession.Page.allCases))
+        #expect(session.movie.clip == clip && session.design.subtitle == "Piano")
+    }
+
     @Test func fontWeightAppliesToBothCaptionsAndRespectsTheFamily() {
         var design = ShortsDesign(video: MovieSettings(), title: "Title")
         #expect(design.captionFont(size: 60, defaultWeight: .bold) == NSFont.systemFont(ofSize: 60, weight: .bold))

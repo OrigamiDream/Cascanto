@@ -281,12 +281,12 @@ private struct PlaybackButtons: View {
         .labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.large)
         .font(.title3)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .transportMaterial()
+        .controlGlass()
     }
 }
 
 extension View {
-    @ViewBuilder func transportMaterial() -> some View {
+    @ViewBuilder func controlGlass() -> some View {
         if #available(macOS 26, *) { glassEffect() } else { self }
     }
 }
