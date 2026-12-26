@@ -102,6 +102,7 @@ struct ExportDialog: View {
     let player: Player
     @Bindable var session: ExportSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var appearance = PerformanceAppearance()
 
     var body: some View {
@@ -121,14 +122,12 @@ struct ExportDialog: View {
                     .frame(height: 280)
             } else {
                 songSummary
-                if session.format == .mp4 {
-                    Form {
-                        videoOptions
-                        timingOptions
-                    }
-                    .formStyle(.grouped)
-                    .frame(height: 462)
+                Form {
+                    videoOptions
+                    timingOptions
                 }
+                .formStyle(.grouped)
+                .modifier(VideoOptionsReveal(expansion: session.format == .mp4 ? 1 : 0))
                 Divider()
                 HStack(spacing: 16) {
                     formatSummary
@@ -147,6 +146,7 @@ struct ExportDialog: View {
         }
         .frame(width: 484)
         .fixedSize()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: session.format)
         .onExitCommand { dismiss() }
         .playerAlerts(player)
     }
@@ -169,7 +169,7 @@ struct ExportDialog: View {
             Text(Duration.seconds(ceil(player.duration / rate)), format: .time(pattern: .minuteSecond))
                 .monospacedDigit().foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, session.format == .mp4 ? 0 : 18)
+        .padding(.horizontal, 20).padding(.top, 18)
     }
 
     @ViewBuilder private var formatSummary: some View {
@@ -251,9 +251,35 @@ struct ExportDialog: View {
     }
 }
 
+/// Interpolate the form's layout height so the native sheet follows each frame.
+/// Animating the insertion of the form alone snaps the window to its final size.
+private struct VideoOptionsReveal: ViewModifier, Animatable {
+    nonisolated var expansion: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { expansion }
+        set { expansion = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let margin: CGFloat = 18
+        let formHeight: CGFloat = 462
+        if expansion > 0 {
+            content
+                .frame(height: formHeight)
+                .opacity(expansion)
+                .frame(height: margin + (formHeight - margin) * expansion, alignment: .top)
+                .clipped()
+                .allowsHitTesting(expansion >= 1)
+                .accessibilityHidden(expansion < 1)
+        } else {
+            Color.clear.frame(height: margin)
+        }
+    }
+}
+
 private struct ExportFormatPicker: View {
     @Binding var selection: ExportSession.Format
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let width: CGFloat = 72
 
     var body: some View {
@@ -276,7 +302,6 @@ private struct ExportFormatPicker: View {
             .background { EditorSelection(width: width, progress: selection == .mp4 ? 0 : 1) }
             .padding(2)
             .background(.quaternary.opacity(0.55), in: Capsule())
-            .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: selection)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Format")
         } else {
