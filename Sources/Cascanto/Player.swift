@@ -12,7 +12,10 @@ import Observation
     var inspector = false
     var inspectorTab = InspectorTab.roll
     let export = ExportSession()
-    var shorts: ShortsSession?
+    private(set) var shorts: ShortsSession?
+    var showingShorts = false {
+        didSet { if !showingShorts { releaseHiddenShorts() } }
+    }
     var clip: ShortsClip?
     private var playbackStart: Double { clip?.songStart ?? 0 }
     private var playbackEnd: Double { min(duration, clip?.songEnd ?? duration) }
@@ -52,27 +55,54 @@ import Observation
         self.decoder = decoder
         self.output = output
     }
-    var hasEditorSheet: Bool { shorts != nil || export.isPresented }
+    var hasEditorSheet: Bool { showingShorts || export.isPresented }
     var canShowExport: Bool { !hasEditorSheet && (export.task != nil || (song != nil && current != nil)) }
-    var canShowShorts: Bool { !hasEditorSheet && duration > 0 && current != nil }
+    var canShowShorts: Bool { !hasEditorSheet && (shorts != nil || (duration > 0 && current != nil)) }
 
     func showShorts(projectName: String? = nil) {
-        guard canShowShorts, let song, let file = current else { return }
-        pause()
-        stopAudition()
-        shorts = ShortsSession(
-            song: song, file: file, title: projectName ?? file.name, settings: settings, position: position,
-            video: export.video)
+        guard canShowShorts else { return }
+        if shorts == nil {
+            guard let song, let file = current else { return }
+            pauseForEditor()
+            let session = ShortsSession(
+                song: song, file: file, title: projectName ?? file.name, settings: settings, position: position,
+                video: export.video)
+            session.export.onFinish = { [weak self] in self?.shortsExportFinished() }
+            shorts = session
+        }
+        showingShorts = true
     }
+
+    private func shortsExportFinished() {
+        guard let shorts else { return }
+        if !showingShorts {
+            if let error = shorts.player.message { message = error }
+            releaseHiddenShorts()
+        } else if shorts.export.destination == nil {
+            // Cancel or failure brings the interactive clip preview back.
+            pauseForEditor()
+        }
+    }
+
+    // Keep the original clip and transport until both the sheet and the render are finished.
+    private func releaseHiddenShorts() {
+        guard !showingShorts, let shorts, shorts.export.task == nil else { return }
+        shorts.cleanup()
+        self.shorts = nil
+    }
+
     func showExport(_ format: ExportSession.Format? = nil) {
         guard canShowExport else { return }
-        if export.task == nil {
-            // Keep the selected song from advancing while choosing export options.
-            pause()
-            stopAudition()
-        }
+        if export.task == nil { pauseForEditor() }
         export.present(format)
     }
+
+    // Checking a running export can leave the document playing.
+    private func pauseForEditor() {
+        pause()
+        stopAudition()
+    }
+
     func time(_ host: Double = CACurrentMediaTime()) -> Double {
         min(playbackEnd, clock?.seconds(at: host) ?? position)
     }
@@ -276,6 +306,11 @@ import Observation
     func cleanup() {
         shorts?.cleanup()
         shorts = nil
+        showingShorts = false
+        resetPlayback()
+    }
+
+    private func resetPlayback() {
         videoFade = nil
         stopAudition()
         task?.cancel()
@@ -286,7 +321,8 @@ import Observation
         stop()
     }
     func load(autoplay: Bool = false) {
-        cleanup()
+        // Playlist changes don't invalidate a Shorts export's snapshot.
+        resetPlayback()
         song = nil
         position = 0
         loading = false

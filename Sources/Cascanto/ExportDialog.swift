@@ -38,6 +38,7 @@ import UniformTypeIdentifiers
     private(set) var destination: URL?
     private(set) var task: Task<Void, Never>?
     var activeProgress: Double? { task == nil ? nil : progress }
+    @ObservationIgnored var onFinish: (() -> Void)?
 
     var video: MovieSettings {
         MovieSettings(
@@ -76,7 +77,10 @@ import UniformTypeIdentifiers
         destination = url
         progress = 0
         task = Task { [weak player] in
-            defer { task = nil }
+            defer {
+                task = nil
+                onFinish?()
+            }
             do {
                 switch format {
                 case .mp4:
@@ -373,9 +377,7 @@ struct ExportStatus: View {
                 }
                 HStack {
                     Button("Cancel Export", action: session.cancel).editorButton(.secondary)
-                    if !isShort {
-                        Button("Run in Background") { dismiss() }.editorButton(.primary)
-                    }
+                    Button("Run in Background") { dismiss() }.editorButton(.primary)
                 }
             } else {
                 HStack {

@@ -57,8 +57,8 @@ struct Studio: View {
         .sheet(isPresented: $export.isPresented) {
             ExportDialog(player: player, session: export)
         }
-        .sheet(item: $player.shorts) { session in
-            ShortsEditor(session: session)
+        .sheet(isPresented: $player.showingShorts) {
+            if let session = player.shorts { ShortsEditor(session: session) }
         }
     }
 }
