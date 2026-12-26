@@ -55,6 +55,7 @@ expected = {
     "Resources/YouTubeKit-LICENSE.txt",
     "Resources/ZIPFoundation-LICENSE.txt",
     "Resources/Cascanto.metal",
+    "Resources/Shorts.png",
     "Resources/SoundFonts/CREDITS.txt",
     "Resources/SoundFonts/JV1080_Nice_Piano_m.sf2",
     "YouTubeKit_YouTubeKit.bundle/Contents/Info.plist",
