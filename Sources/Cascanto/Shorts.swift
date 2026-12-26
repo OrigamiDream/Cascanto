@@ -10,8 +10,19 @@ struct ShortsClip: Equatable, Sendable {
     let totalFrames: Int
     private(set) var start: Int
     private(set) var end: Int
-    var fadeIn = 0.0
-    var fadeOut = 0.0
+
+    struct Fades: Equatable, Sendable {
+        var fadeIn = 1.5
+        var fadeOut = 1.5
+
+        mutating func limit(to duration: Double) {
+            fadeIn = min(fadeIn, duration)
+            fadeOut = min(fadeOut, duration)
+        }
+    }
+
+    var audio = Fades()
+    var video = Fades()
 
     init(duration: Double, rate: Double, fps: Int, position: Double = 0) {
         self.rate = rate
@@ -20,6 +31,12 @@ struct ShortsClip: Equatable, Sendable {
         let initial = Int((position / rate * Double(fps)).rounded())
         start = initial < totalFrames ? max(0, initial) : 0
         end = min(totalFrames, start + Self.maximumSeconds * fps)
+        limitFades()
+    }
+
+    private mutating func limitFades() {
+        audio.limit(to: duration)
+        video.limit(to: duration)
     }
 
     var frameCount: Int { end - start }
@@ -29,15 +46,39 @@ struct ShortsClip: Equatable, Sendable {
     var songEnd: Double { seconds(end) * rate }
     var lastFrameTime: Double { seconds(end - 1) * rate }
 
+    /// The first and last frame are the black endpoints. Shorten overlapping
+    /// ramps proportionally so even a very short video reaches full brightness.
+    func videoOpacity(at elapsed: Double) -> Double {
+        guard frameCount > 1 else { return 1 }
+        let last = seconds(frameCount - 1)
+        var leading = min(last, video.fadeIn)
+        var trailing = min(last, video.fadeOut)
+        if leading > 0 && trailing > 0 && leading + trailing > last {
+            guard frameCount > 2 else { return 1 }
+            let peak = (Double(frameCount - 1) * leading / (leading + trailing)).rounded()
+            leading = seconds(max(1, min(frameCount - 2, Int(peak))))
+            trailing = last - leading
+        }
+        if leading > 0 && elapsed < leading {
+            return 1 - VideoFade(start: 0, duration: leading).opacity(at: elapsed)
+        }
+        if trailing > 0 {
+            return VideoFade(start: last - trailing, duration: trailing).opacity(at: elapsed)
+        }
+        return 1
+    }
+
     mutating func moveStart(to frame: Int) {
         let previousLength = frameCount
         start = max(0, min(frame, totalFrames - 1))
         if start >= end { end = min(totalFrames, start + previousLength) }
         end = min(end, start + Self.maximumSeconds * fps)
+        limitFades()
     }
 
     mutating func moveEnd(to frame: Int) {
         end = min(totalFrames, start + Self.maximumSeconds * fps, max(start + 1, frame))
+        limitFades()
     }
 
     mutating func slide(to frame: Int) {
@@ -53,6 +94,47 @@ struct ShortsDesign: Equatable, Sendable {
     var title: String
     var subtitle = ""
     var font = ""
+    var weight = Weight.automatic
+
+    enum Weight: String, CaseIterable, Sendable {
+        case automatic = "Automatic"
+        case ultraLight = "Ultra Light"
+        case thin = "Thin"
+        case light = "Light"
+        case regular = "Regular"
+        case medium = "Medium"
+        case semibold = "Semibold"
+        case bold = "Bold"
+        case heavy = "Heavy"
+        case black = "Black"
+
+        var value: NSFont.Weight? {
+            switch self {
+            case .automatic: nil
+            case .ultraLight: .ultraLight
+            case .thin: .thin
+            case .light: .light
+            case .regular: .regular
+            case .medium: .medium
+            case .semibold: .semibold
+            case .bold: .bold
+            case .heavy: .heavy
+            case .black: .black
+            }
+        }
+    }
+
+    func captionFont(size: CGFloat, defaultWeight: NSFont.Weight) -> NSFont {
+        let weight = weight.value ?? defaultWeight
+        if !font.isEmpty {
+            // Resolve the nearest installed face in the chosen family.
+            let descriptor = NSFontDescriptor(fontAttributes: [
+                .family: font, .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue],
+            ])
+            if let face = NSFont(descriptor: descriptor, size: size) { return face }
+        }
+        return NSFont.systemFont(ofSize: size, weight: weight)
+    }
 
     init(video: MovieSettings, title: String) {
         self.title = title
@@ -96,7 +178,7 @@ struct ShortsDesign: Equatable, Sendable {
         paragraph.alignment = .center
         var size = size
         while true {
-            let face = NSFont(name: font, size: size) ?? NSFont.systemFont(ofSize: size, weight: weight)
+            let face = captionFont(size: size, defaultWeight: weight)
             let string = NSAttributedString(
                 string: text, attributes: [.font: face, .foregroundColor: NSColor.white, .paragraphStyle: paragraph])
             let typesetter = CTFramesetterCreateWithAttributedString(string)

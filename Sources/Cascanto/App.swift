@@ -33,6 +33,10 @@ enum CascantoApp {
 final class CascantoDocument: NSDocument {
     static let typeName = "org.cascanto.project"
     let player = Player()
+    var projectName: String {
+        guard let fileURL, !isDraft else { return displayName }
+        return Project.name(for: fileURL)
+    }
     private var reverting = false
     override class var autosavesInPlace: Bool { true }
     override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
@@ -548,7 +552,9 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         player.editing.toggle()
         window?.toolbar?.validateVisibleItems()
     }
-    @objc private func showShorts() { player?.showShorts() }
+    @objc private func showShorts() {
+        player?.showShorts(projectName: (document as? CascantoDocument)?.projectName)
+    }
     @objc private func choose() { player?.chooseFiles() }
     @objc private func showExport() { player?.showExport() }
     @objc private func toggle() { player?.inspector.toggle() }

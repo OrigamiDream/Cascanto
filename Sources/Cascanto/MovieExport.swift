@@ -283,24 +283,20 @@ private final class MovieFrames {
             let surface, let texture = CVMetalTextureGetTexture(surface)
         else { throw GPUError(message: "Couldn’t allocate a movie frame.") }
 
+        let output: MetalStage.Canvas?
+        if let canvas, let short = movie.short {
+            output = MetalStage.Canvas(
+                artwork: canvas, destination: texture, inset: short.design.inset,
+                opacity: short.clip.videoOpacity(at: timestamp.seconds))
+        } else {
+            output = nil
+        }
         let clock = Playhead(position: movie.position, hostTime: 0, rate: settings.rate)
         guard
             let command = renderer.draw(
                 stage: stage, song: song, time: time, settings: settings, page: page,
                 pass: renderer.renderPass(for: performance ?? texture), sample: PlaybackSample(now: now, clock: clock),
-                video: background, videoOpacity: opacity,
-                composite: { [self] command in
-                    guard let canvas, let performance, let inset = movie.short?.design.inset else { return true }
-                    guard let blit = command.makeBlitCommandEncoder() else { return false }
-                    blit.copy(from: canvas, to: texture)
-                    blit.copy(
-                        from: performance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                        sourceSize: MTLSize(width: stage.width, height: stage.height, depth: 1),
-                        to: texture, destinationSlice: 0, destinationLevel: 0,
-                        destinationOrigin: MTLOrigin(x: Int(inset.x), y: Int(inset.y), z: 0))
-                    blit.endEncoding()
-                    return true
-                })
+                video: background, videoOpacity: opacity, canvas: output)
         else { throw GPUError(message: "Couldn’t draw a movie frame.") }
         withExtendedLifetime(surface) { command.waitUntilCompleted() }
         guard command.status == .completed else {

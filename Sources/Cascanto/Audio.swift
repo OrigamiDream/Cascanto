@@ -162,8 +162,8 @@ struct AudioEnvelope {
     init(clip: ShortsClip, position: Double, sampleRate: Double) {
         self.init(sampleRate: sampleRate, count: Int((clip.duration * sampleRate).rounded()))
         offset = Int(((position - clip.songStart) / clip.rate * sampleRate).rounded())
-        leading = Int((min(clip.fadeIn, clip.duration) * sampleRate).rounded())
-        trailing = max(trailing, Int((min(clip.fadeOut, clip.duration) * sampleRate).rounded()))
+        leading = Int((min(clip.audio.fadeIn, clip.duration) * sampleRate).rounded())
+        trailing = max(trailing, Int((min(clip.audio.fadeOut, clip.duration) * sampleRate).rounded()))
     }
 
     mutating func apply(to buffer: AVAudioPCMBuffer, volume: Float = 1) {

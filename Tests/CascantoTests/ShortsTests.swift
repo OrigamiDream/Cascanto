@@ -80,22 +80,70 @@ struct ShortsTests {
         source.export.resolution = .custom
         source.export.customWidth = "1440"
         source.export.customHeight = "1080"
-        source.showShorts()
+        let document = CascantoDocument()
+        defer { document.close() }
+        document.displayName = "New arrangement"
+        #expect(document.projectName == "New arrangement")
+        document.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("Evening.Study.cascanto")
+        source.showShorts(projectName: document.projectName)
         let session = try #require(source.shorts)
+        #expect(session.design.title == "Evening.Study")
         #expect(session.clip.fps == 24 && session.clip.songStart == 3)
         #expect(session.design.performance == CGSize(width: 1080, height: 810))
         #expect(session.player.song?.revision == source.song?.revision)
         session.design.title = "Edited"
+        session.player.clock = Playhead(position: 3, hostTime: CACurrentMediaTime(), rate: 1.5)
+        session.setFade(\.video.fadeOut, seconds: 0.48)
+        #expect(session.player.clock != nil)
+        #expect(session.movie.clip.video.fadeOut == 0.5 && session.movie.clip.audio.fadeOut == 1.5)
+        session.player.clock = nil
         session.player.position = 6
         #expect(source.position == 3 && source.current?.name == file.name)
         #expect(source.export.destination == nil && source.clip == nil)
     }
 
+    @Test func fontWeightAppliesToBothCaptionsAndRespectsTheFamily() {
+        var design = ShortsDesign(video: MovieSettings(), title: "Title")
+        #expect(design.captionFont(size: 60, defaultWeight: .bold) == NSFont.systemFont(ofSize: 60, weight: .bold))
+        #expect(design.captionFont(size: 60, defaultWeight: .medium) == NSFont.systemFont(ofSize: 60, weight: .medium))
+        design.weight = .light
+        #expect(design.captionFont(size: 60, defaultWeight: .bold) == NSFont.systemFont(ofSize: 60, weight: .light))
+        design.font = "Helvetica Neue"
+        design.weight = .bold
+        let face = design.captionFont(size: 52, defaultWeight: .medium)
+        #expect(face.familyName == design.font && face.fontDescriptor.symbolicTraits.contains(.bold))
+    }
+
+    @Test func independentFadesUseOutputSecondsAndFitShortClips() {
+        var clip = ShortsClip(duration: 14, rate: 2, fps: 24, position: 2)
+        #expect(clip.audio.fadeIn == 1.5 && clip.audio.fadeOut == 1.5)
+        #expect(clip.video.fadeIn == 1.5 && clip.video.fadeOut == 1.5)
+        let last = clip.seconds(clip.frameCount - 1)
+        #expect(clip.videoOpacity(at: 0) == 0 && clip.videoOpacity(at: last) == 0)
+        #expect(clip.videoOpacity(at: 0.75) == 0.5)
+        #expect(clip.videoOpacity(at: 1.5) == 1)
+        #expect(abs(clip.videoOpacity(at: last - 0.75) - 0.5) < 0.0001)
+        clip.video.fadeIn = 0
+        #expect(clip.videoOpacity(at: 0) == 1 && clip.videoOpacity(at: last) == 0)
+        clip.video.fadeOut = 0
+        #expect(clip.videoOpacity(at: last) == 1)
+        #expect(clip.audio.fadeIn == 1.5 && clip.audio.fadeOut == 1.5)
+        clip.video.fadeIn = 1
+        #expect(clip.videoOpacity(at: 0) == 0 && clip.videoOpacity(at: last) == 1)
+        clip.video.fadeOut = 1
+        clip.moveEnd(to: clip.start + 4)
+        #expect(clip.audio.fadeIn == clip.duration && clip.video.fadeOut == clip.duration)
+        #expect(clip.videoOpacity(at: 0) == 0 && clip.videoOpacity(at: clip.seconds(3)) == 0)
+        #expect(clip.videoOpacity(at: clip.seconds(2)) == 1)
+        clip.moveEnd(to: clip.start + 1)
+        #expect(clip.videoOpacity(at: 0) == 1)
+    }
+
     @Test func fadesUseClipTimeAfterSeekingAndSilencePastTheCut() throws {
         var clip = ShortsClip(duration: 10, rate: 2, fps: 30, position: 2)
         clip.moveEnd(to: 60)
-        clip.fadeIn = 0.25
-        clip.fadeOut = 0.5
+        clip.audio.fadeIn = 0.25
+        clip.audio.fadeOut = 0.5
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let block = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_512))
         block.frameLength = block.frameCapacity
@@ -128,10 +176,13 @@ struct ShortsTests {
         settings.divider = 0
         settings.look.background = Tint(0.1, 0.15, 0.65)
         var clip = ShortsClip(duration: song.duration, rate: 2, fps: 24, position: 1)
-        clip.fadeOut = 0.1
+        clip.audio.fadeOut = 0.1
+        clip.video.fadeIn = clip.seconds(4)
+        clip.video.fadeOut = clip.seconds(4)
         let video = MovieSettings(fps: 24, leadingMargin: 4, trailingMargin: 5)
         var design = ShortsDesign(video: video, title: "Test Title")
         design.subtitle = "Lower caption · 字幕"
+        design.weight = .heavy
         let movie = MovieExport(
             song: song, settings: settings, video: video, short: ShortsMovie(clip: clip, design: design))
         #expect(movie.frameCount == 12)
@@ -145,22 +196,37 @@ struct ShortsTests {
         #expect(size == CGSize(width: 1080, height: 1920))
         let sounds = try await asset.loadTracks(withMediaType: .audio)
         let decoded = try DecodedMovie(asset: asset, track: track, audio: #require(sounds.first))
-        let frame = try #require(decoded.frames.copyNextSampleBuffer()?.imageBuffer)
-        CVPixelBufferLockBaseAddress(frame, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
-        let base = try #require(CVPixelBufferGetBaseAddress(frame)).assumingMemoryBound(to: UInt8.self)
-        let stride = CVPixelBufferGetBytesPerRow(frame)
-        func containsWhite(_ rows: Range<Int>) -> Bool {
-            for y in rows {
-                for x in 50..<1030 where base[y * stride + x * 4 + 1] > 220 { return true }
+        var count = 0
+        while let buffer = decoded.frames.copyNextSampleBuffer() {
+            let index = count
+            count += 1
+            guard [0, 2, 5, 9, 11].contains(index) else { continue }
+            let frame = try #require(buffer.imageBuffer)
+            CVPixelBufferLockBaseAddress(frame, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+            let base = try #require(CVPixelBufferGetBaseAddress(frame)).assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(frame)
+            func brightestCaption(in rows: Range<Int>) -> UInt8 {
+                var peak: UInt8 = 0
+                for y in rows {
+                    for x in 50..<1030 { peak = max(peak, base[y * stride + x * 4 + 1]) }
+                }
+                return peak
             }
-            return false
+            let top = brightestCaption(in: 200..<450)
+            let bottom = brightestCaption(in: 1460..<1750)
+            let performance = base[665 * stride + 32]
+            #expect(base[100 * stride] < 10 && base[1800 * stride] < 10 && base[650 * stride + 32] < 10)
+            switch index {
+            case 0, 11:
+                #expect(top < 10 && bottom < 10 && performance < 10)
+            case 2, 9:
+                #expect((105...165).contains(top) && (105...165).contains(bottom))
+                #expect((60...110).contains(performance))
+            default:
+                #expect(top > 220 && bottom > 220 && performance > 130)
+            }
         }
-        #expect(containsWhite(200..<450) && containsWhite(1460..<1750))
-        #expect(base[100 * stride] < 10 && base[1800 * stride] < 10)
-        #expect(base[650 * stride + 32] < 10 && base[665 * stride + 32] > 130)
-        var count = 1
-        while decoded.frames.copyNextSampleBuffer() != nil { count += 1 }
         #expect(count == movie.frameCount)
         let onset = try decoded.soundTimes().first
         #expect(abs(onset - 0.25) < 0.01)

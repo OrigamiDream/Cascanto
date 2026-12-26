@@ -95,8 +95,8 @@ struct AudioTests {
         var clip = ShortsClip(duration: score.duration, rate: 1, fps: 60, position: 0.1)
         clip.moveEnd(to: 18)
         let full = try await out.render(score, at: clip.songStart)
-        clip.fadeIn = 0.05
-        clip.fadeOut = 0.1
+        clip.audio.fadeIn = 0.05
+        clip.audio.fadeOut = 0.1
         out.piano.clip = clip
         let preview = try await out.render(score, at: clip.songStart)
         let rate = out.format.sampleRate

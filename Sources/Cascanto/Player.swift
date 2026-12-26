@@ -52,11 +52,13 @@ import Observation
         self.decoder = decoder
         self.output = output
     }
-    func showShorts() {
+    func showShorts(projectName: String? = nil) {
         guard let song, let file = current, duration > 0, shorts == nil else { return }
         pause()
         stopAudition()
-        shorts = ShortsSession(song: song, file: file, settings: settings, position: position, video: export.video)
+        shorts = ShortsSession(
+            song: song, file: file, title: projectName ?? file.name, settings: settings, position: position,
+            video: export.video)
     }
     func showExport(_ format: ExportSession.Format? = nil) {
         if let format, export.task == nil { export.format = format }

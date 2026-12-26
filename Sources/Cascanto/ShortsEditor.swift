@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 /// A separate transport keeps scrubbing, repetition and clip settings out of
@@ -21,12 +22,12 @@ import SwiftUI
     private(set) var clip: ShortsClip
     var movie: ShortsMovie { ShortsMovie(clip: clip, design: design) }
 
-    init(song: Song, file: SongFile, settings: Settings, position: Double, video: MovieSettings) {
+    init(song: Song, file: SongFile, title: String, settings: Settings, position: Double, video: MovieSettings) {
         self.song = song
         let video = video.valid ? video : MovieSettings()
         let selection = ShortsClip(duration: song.duration, rate: settings.rate, fps: video.fps, position: position)
         clip = selection
-        design = ShortsDesign(video: video, title: file.name)
+        design = ShortsDesign(video: video, title: title)
         player.project = Project(files: [file], settings: settings)
         player.song = song
         player.clip = selection
@@ -35,12 +36,19 @@ import SwiftUI
     }
 
     func select(_ selection: ShortsClip, at position: Double) {
-        var selection = selection
-        selection.fadeIn = min(selection.fadeIn, selection.duration)
-        selection.fadeOut = min(selection.fadeOut, selection.duration)
         clip = selection
         player.clip = selection
         player.seek(position)
+    }
+
+    // Video adjustments only affect the overlay. Audio adjustments also
+    // need to refresh the player's buffered samples.
+    func setFade(_ key: WritableKeyPath<ShortsClip, Double>, seconds: Double) {
+        let previousAudio = clip.audio
+        let precision = clip.duration < 1 ? 100.0 : 10.0
+        clip[keyPath: key] = min(clip.duration, max(0, (seconds * precision).rounded() / precision))
+        player.clip = clip
+        if previousAudio != clip.audio { player.seek(player.position) }
     }
 
     func cleanup() {
@@ -52,6 +60,8 @@ import SwiftUI
 struct ShortsEditor: View {
     @Bindable var session: ShortsSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var designWidth: CGFloat?
     private var appearance = PerformanceAppearance()
     private var player: Player { session.player }
     private var exporting: Bool { player.export.task != nil }
@@ -63,21 +73,14 @@ struct ShortsEditor: View {
             if let destination = player.export.destination {
                 exportStatus(destination)
             } else {
-                switch session.page {
-                case .clipping:
-                    performance
-                        .aspectRatio(session.design.performance, contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.black)
-                    ClipTimeline(session: session)
-                case .design:
-                    HSplitView {
-                        canvas.frame(minWidth: 300)
-                        DesignForm(session: session).frame(minWidth: 310, idealWidth: 360, maxWidth: 480)
+                VStack(spacing: 0) {
+                    preview
+                    if session.page == .clipping {
+                        ClipTimeline(session: session).transition(.opacity)
                     }
-                case .preview:
-                    canvas
                 }
+                .clipped()
+                .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: session.page)
                 Divider()
                 ClipTransport(session: session)
             }
@@ -93,7 +96,7 @@ struct ShortsEditor: View {
     private var navigation: some View {
         HStack(spacing: 10) {
             Button("Close", systemImage: "xmark") { dismiss() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Close Shorts Editor")
+                .labelStyle(.iconOnly).editorButton(primary: false).help("Close Shorts Editor")
                 .disabled(exporting)
             Text("Shorts Editor").font(.headline)
             Spacer()
@@ -113,40 +116,62 @@ struct ShortsEditor: View {
                     } else {
                         Text("Next").frame(minWidth: 54)
                     }
-                }.buttonStyle(.borderedProminent)
+                }.editorButton(primary: true)
             }
         }
         .overlay {
             if player.export.destination == nil {
                 Picker("Step", selection: $session.page) {
                     ForEach(ShortsSession.Page.allCases, id: \.self) { Text($0.rawValue) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }.labelsHidden().pickerStyle(.segmented).controlSize(.large).fixedSize()
             }
         }
-        .padding(.horizontal, 18).frame(height: 54).background(.bar)
+        .padding(.horizontal, 16).frame(height: 58).background(.bar)
     }
 
-    private var performance: some View {
-        Performance(player: player, song: session.song, movieSize: session.design.performance)
-            .allowsHitTesting(false)
-    }
-
-    private var canvas: some View {
-        let size = session.design.performance
-        return CaptionCanvas(design: session.design, player: player)
-            .overlay {
-                GeometryReader { geometry in
-                    let scale = geometry.size.width / CGFloat(ShortsDesign.width)
-                    performance
-                        .frame(width: size.width * scale, height: size.height * scale)
-                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+    // Keep one live Metal display as the performance moves between the wide
+    // trim view, the resizable design pane and the centered portrait preview.
+    private var preview: some View {
+        ZStack {
+            if session.page == .design {
+                HSplitView {
+                    Color.clear.frame(minWidth: 300)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.width
+                        } action: {
+                            designWidth = $0
+                        }
+                    DesignForm(session: session).frame(minWidth: 310, idealWidth: 360, maxWidth: 480)
                 }
+                .transition(.opacity)
             }
-            .aspectRatio(CGFloat(ShortsDesign.width) / CGFloat(ShortsDesign.height), contentMode: .fit)
-            .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
-            .padding(18)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.quaternary.opacity(0.5))
+            GeometryReader { geometry in
+                let width = session.page == .design ? designWidth ?? geometry.size.width / 2 : geometry.size.width
+                let area = CGRect(x: 0, y: 0, width: width, height: geometry.size.height)
+                let wide = session.page == .clipping
+                let portrait = CGSize(width: ShortsDesign.width, height: ShortsDesign.height)
+                let size = session.design.performance
+                let bounds = AVMakeRect(
+                    aspectRatio: wide ? size : portrait, insideRect: wide ? area : area.insetBy(dx: 18, dy: 18))
+                let scale = bounds.width / (wide ? size.width : portrait.width)
+                ZStack {
+                    CaptionCanvas(design: session.design, player: player).opacity(wide ? 0 : 1)
+                    Performance(player: player, song: session.song, movieSize: size)
+                        .frame(width: size.width * scale, height: size.height * scale)
+                    if !wide {
+                        VideoFadeOverlay(player: player, clip: session.clip, editing: session.page == .design)
+                    }
+                }
+                .frame(width: bounds.width, height: bounds.height)
+                .clipShape(RoundedRectangle(cornerRadius: wide ? 0 : 18, style: .continuous))
+                .shadow(color: .black.opacity(wide ? 0 : 0.22), radius: 8, y: 3)
+                .position(x: bounds.midX, y: bounds.midY)
+            }
+            .allowsHitTesting(false)
+        }
+        .background(.quaternary.opacity(0.5))
+        .background(Color.black.opacity(session.page == .clipping ? 1 : 0))
+        .clipped()
     }
 
     private func exportStatus(_ destination: URL) -> some View {
@@ -169,6 +194,38 @@ struct ShortsEditor: View {
         }
         .frame(width: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+extension View {
+    @ViewBuilder fileprivate func editorButton(primary: Bool) -> some View {
+        if #available(macOS 26, *) {
+            if primary {
+                buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
+            } else {
+                buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            }
+        } else if primary {
+            buttonStyle(.borderedProminent)
+        } else {
+            buttonStyle(.borderless)
+        }
+    }
+}
+
+private struct VideoFadeOverlay: View {
+    let player: Player
+    let clip: ShortsClip
+    let editing: Bool
+
+    var body: some View {
+        // Show an unshaded poster at rest so the captions remain editable.
+        // Sample the same device clock as the performance during playback.
+        TimelineView(.animation(minimumInterval: 1 / Double(clip.fps), paused: player.clock == nil)) { _ in
+            let elapsed = (player.time() - clip.songStart) / clip.rate
+            let poster = !player.playing && (elapsed <= 0 || (editing && player.position >= clip.songEnd))
+            Color.black.opacity(poster ? 0 : 1 - clip.videoOpacity(at: elapsed))
+        }
     }
 }
 
@@ -207,40 +264,46 @@ private struct DesignForm: View {
                     Divider()
                     ForEach(Self.families, id: \.self) { name in Text(name).tag(name) }
                 }
+                Picker("Font weight", selection: $session.design.weight) {
+                    ForEach(ShortsDesign.Weight.allCases, id: \.self) { weight in Text(weight.rawValue).tag(weight) }
+                }
             }
             Section("Audio") {
-                fade("Fade in", \.fadeIn)
-                fade("Fade out", \.fadeOut)
+                fade("Fade in", \.audio.fadeIn, audio: true)
+                fade("Fade out", \.audio.fadeOut, audio: true)
                 if session.player.settings.volume == 0 {
                     Label("Volume is muted in Sound.", systemImage: "speaker.slash")
                         .foregroundStyle(.secondary)
                 }
             }
-            Section("Movie") {
-                LabeledContent("Portrait", value: "\(ShortsDesign.width) × \(ShortsDesign.height)")
-                LabeledContent("Frame rate", value: "\(session.clip.fps) fps")
-                LabeledContent("Duration", value: clipTime(session.clip.duration))
+            Section {
+                fade("Fade in", \.video.fadeIn, audio: false)
+                fade("Fade out", \.video.fadeOut, audio: false)
+            } header: {
+                Text("Video")
+            } footer: {
+                let size = "\(ShortsDesign.width) × \(ShortsDesign.height)"
+                Text("\(size)  ·  \(session.clip.fps) fps  ·  \(clipTime(session.clip.duration))")
+                    .monospacedDigit()
             }
         }
         .formStyle(.grouped)
     }
 
-    private func fade(_ title: String, _ key: WritableKeyPath<ShortsClip, Double>) -> some View {
+    private func fade(_ title: String, _ key: WritableKeyPath<ShortsClip, Double>, audio: Bool) -> some View {
         let value = Binding(
             get: { session.clip[keyPath: key] },
-            set: { seconds in
-                var clip = session.clip
-                let precision = clip.duration < 1 ? 100.0 : 10.0
-                clip[keyPath: key] = (seconds * precision).rounded() / precision
-                session.select(clip, at: session.player.position)
-            })
-        return VStack(spacing: 4) {
-            LabeledContent(title) {
-                Text("\(value.wrappedValue, format: .number.precision(.fractionLength(1...2))) s")
-                    .monospacedDigit().foregroundStyle(.secondary)
+            set: { session.setFade(key, seconds: $0) })
+        let duration = Text("\(value.wrappedValue, format: .number.precision(.fractionLength(1...2))) s")
+        return HStack(spacing: 10) {
+            Text(title).frame(width: 60, alignment: .leading).accessibilityHidden(true)
+            Slider(value: value, in: 0...session.clip.duration) { dragging in
+                if audio { session.player.scrub(dragging) }
             }
-            Slider(value: value, in: 0...session.clip.duration, onEditingChanged: session.player.scrub)
-                .labelsHidden().accessibilityLabel(title)
+            .accessibilityLabel("\(audio ? "Audio" : "Video") \(title.lowercased())")
+            .accessibilityValue(duration)
+            duration.monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: 56, alignment: .trailing).accessibilityHidden(true)
         }
     }
 }

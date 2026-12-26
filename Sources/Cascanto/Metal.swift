@@ -59,6 +59,13 @@ final class MetalStage {
         var margin: Float = 0
     }
 
+    struct Canvas {
+        let artwork: MTLTexture
+        let destination: MTLTexture
+        let inset: CGPoint
+        let opacity: Double
+    }
+
     struct Page {
         let image: SystemImage
         let texture: MTLTexture
@@ -145,7 +152,7 @@ final class MetalStage {
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
         pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil,
         video: VideoFrame? = nil, videoOpacity: Double = 1,
-        composite: ((MTLCommandBuffer) -> Bool)? = nil
+        canvas: Canvas? = nil
     ) -> MTLCommandBuffer? {
         guard slots.wait(timeout: .now()) == .success else { return nil }
         var uniforms = frame.make(
@@ -226,7 +233,32 @@ final class MetalStage {
             draw(frame.items.indices, on: enc)
         }
         enc.endEncoding()
-        if let composite, !composite(command) { return nil }
+        if let canvas {
+            guard let performance = pass.colorAttachments[0].texture,
+                let blit = command.makeBlitCommandEncoder()
+            else { return nil }
+            blit.copy(from: canvas.artwork, to: canvas.destination)
+            blit.copy(
+                from: performance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                sourceSize: MTLSize(width: stage.width, height: stage.height, depth: 1),
+                to: canvas.destination, destinationSlice: 0, destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: Int(canvas.inset.x), y: Int(canvas.inset.y), z: 0))
+            blit.endEncoding()
+
+            // Blend black over the completed portrait, including the captions.
+            // The vertex shader normalizes the stage rectangle to the full target.
+            if canvas.opacity < 1 {
+                let fade = renderPass(for: canvas.destination)
+                fade.colorAttachments[0].loadAction = .load
+                guard let overlay = encoder(fade) else { return nil }
+                var shade = Instance(
+                    rect: Vec(0, 0, uniforms.width, uniforms.height), color: Vec(0, 0, 0, Float(1 - canvas.opacity)),
+                    edge: .zero, params: .zero)
+                overlay.setVertexBytes(&shade, length: MemoryLayout<Instance>.stride, index: 0)
+                draw(0..<1, on: overlay)
+                overlay.endEncoding()
+            }
+        }
         if let drawable { command.present(drawable) }
         command.addCompletedHandler { [slots, video] _ in
             _ = withExtendedLifetime(video) { slots.signal() }
