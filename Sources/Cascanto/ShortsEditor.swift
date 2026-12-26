@@ -332,6 +332,10 @@ private struct ClipTransport: View {
     let session: ShortsSession
     private var appearance = PerformanceAppearance()
 
+    init(session: ShortsSession) {
+        self.session = session
+    }
+
     var body: some View {
         let player = session.player
         let clip = session.clip
