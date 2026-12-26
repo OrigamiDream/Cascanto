@@ -109,6 +109,11 @@ struct ExportDialog: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var appearance = PerformanceAppearance()
 
+    init(player: Player, session: ExportSession) {
+        self.player = player
+        self.session = session
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {

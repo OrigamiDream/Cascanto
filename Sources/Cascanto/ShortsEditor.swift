@@ -332,6 +332,10 @@ private struct ClipTransport: View {
     let session: ShortsSession
     private var appearance = PerformanceAppearance()
 
+    init(session: ShortsSession) {
+        self.session = session
+    }
+
     var body: some View {
         let player = session.player
         let clip = session.clip
@@ -348,10 +352,8 @@ private struct ClipTransport: View {
             .labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
             .padding(.horizontal, 12).padding(.vertical, 7).controlGlass()
             Text(clipTime((player.position - clip.songStart) / clip.rate))
-            Slider(
-                value: Binding(get: { player.position }, set: player.seek),
-                in: clip.songStart...clip.songEnd, onEditingChanged: player.scrub
-            ).accessibilityLabel("Clip position")
+            PositionSlider(player: player, range: clip.songStart...clip.songEnd)
+                .accessibilityLabel("Clip position")
             Text(clipTime(clip.duration)).foregroundStyle(.secondary)
             Divider().frame(height: 22)
             HStack(spacing: 8) {
