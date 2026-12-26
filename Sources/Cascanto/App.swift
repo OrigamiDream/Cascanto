@@ -33,6 +33,10 @@ enum CascantoApp {
 final class CascantoDocument: NSDocument {
     static let typeName = "org.cascanto.project"
     let player = Player()
+    var projectName: String {
+        guard let fileURL, !isDraft else { return displayName }
+        return Project.name(for: fileURL)
+    }
     private var reverting = false
     override class var autosavesInPlace: Bool { true }
     override func prepareSavePanel(_ savePanel: NSSavePanel) -> Bool {
@@ -268,7 +272,9 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         if menu.items.isEmpty { menu.addItem(withTitle: "No Recent Projects", action: nil, keyEquivalent: "") }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(command), PreferencesPanel.window?.isKeyWindow == true { return false }
+        if item.action == #selector(command), PreferencesPanel.window?.isKeyWindow == true || player?.shorts != nil {
+            return false
+        }
         if item.action == #selector(command), item.tag == 17 {
             item.title = player?.editing == true ? "Done Editing Notes" : "Edit Notes"
             return player?.song != nil
@@ -435,6 +441,7 @@ final class MainMenu: NSMenu {
 
 final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemValidation {
     private weak var player: Player?
+    private let shorts = NSToolbarItem.Identifier("Shorts")
     private let add = NSToolbarItem.Identifier("AddMIDI")
     private let export = NSToolbarItem.Identifier("ExportMovie")
     private let edit = NSToolbarItem.Identifier("EditNotes")
@@ -456,12 +463,23 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         toolbar.autosavesConfiguration = true
         window?.toolbarStyle = .unified
         window?.toolbar = toolbar
+        // Upgrade a saved pre-Shorts arrangement once. Future removals through
+        // Customize Toolbar should still be respected.
+        let migrated = "StudioToolbarIncludesShorts"
+        if !UserDefaults.standard.bool(forKey: migrated) {
+            let ids = toolbar.items.map(\.itemIdentifier)
+            if !ids.contains(shorts), let index = ids.firstIndex(of: add) {
+                toolbar.insertItem(withItemIdentifier: shorts, at: index)
+                toolbar.insertItem(withItemIdentifier: .space, at: index + 1)
+            }
+            UserDefaults.standard.set(true, forKey: migrated)
+        }
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, add, export, inspect, .space, edit]
+        [.flexibleSpace, shorts, .space, add, export, inspect, .space, edit]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [add, export, edit, inspect, .flexibleSpace, .space]
+        [shorts, add, export, edit, inspect, .flexibleSpace, .space]
     }
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -470,6 +488,19 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         let item = NSToolbarItem(itemIdentifier: id)
         let symbol: String
         switch id {
+        case shorts:
+            item.label = "Shorts"
+            item.toolTip = "Open Shorts Editor"
+            item.action = #selector(showShorts)
+            item.target = self
+            // YouTube's monochrome navigation icon from support.google.com/youtube/answer/10059070.
+            if let image = NSImage(contentsOf: Assets.root.appendingPathComponent("Shorts.png")) {
+                image.size = NSSize(width: 18 * image.size.width / image.size.height, height: 18)
+                image.isTemplate = true
+                image.accessibilityDescription = item.label
+                item.image = image
+            }
+            return item
         case add:
             item.label = "Add Songs"
             item.toolTip = "Add Songs to playlist (⌘P)"
@@ -509,6 +540,7 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         if #available(macOS 26, *) { item.style = active ? .prominent : .plain }
     }
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        if item.itemIdentifier == shorts { return (player?.duration ?? 0) > 0 && player?.shorts == nil }
         if item.itemIdentifier == edit {
             configureEdit(item)
             return player?.song != nil
@@ -519,6 +551,9 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         guard let player, player.song != nil else { return }
         player.editing.toggle()
         window?.toolbar?.validateVisibleItems()
+    }
+    @objc private func showShorts() {
+        player?.showShorts(projectName: (document as? CascantoDocument)?.projectName)
     }
     @objc private func choose() { player?.chooseFiles() }
     @objc private func showExport() { player?.showExport() }

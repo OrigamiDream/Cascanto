@@ -53,6 +53,26 @@ struct MovieExport: Sendable {
     let song: Song
     let settings: Settings
     let video: MovieSettings
+    let short: ShortsMovie?
+
+    init(song: Song, settings: Settings, video: MovieSettings, short: ShortsMovie? = nil) {
+        self.song = song
+        self.settings = settings
+        self.short = short
+        if let short {
+            self.video = MovieSettings(
+                width: ShortsDesign.width, height: ShortsDesign.height, fps: short.clip.fps, quality: video.quality,
+                leadingMargin: 0, trailingMargin: 0, fadeBackgroundVideo: false)
+        } else {
+            self.video = video
+        }
+    }
+
+    fileprivate var position: Double { short?.clip.songStart ?? 0 }
+
+    fileprivate func songTime(at timestamp: CMTime) -> Double {
+        position + (timestamp - songStart).seconds * settings.rate
+    }
 
     // Use the audio timebase for both tracks, even when the leading margin
     // ends between two video frames (e.g. 1.5 seconds at 25 fps).
@@ -61,6 +81,7 @@ struct MovieExport: Sendable {
     }
 
     var frameCount: Int {
+        if let short { return short.clip.frameCount }
         let fps = Double(video.fps)
         let end = songStart.seconds + song.duration / settings.rate + video.trailingMargin
         let requested = Int(ceil(end * fps))
@@ -111,14 +132,14 @@ struct MovieExport: Sendable {
         } else {
             background = nil
         }
-        let audio = video.includeAudio ? try MovieAudio(movie: self, writer: writer) : nil
+        let count = frameCount
+        let samplesPerFrame = MovieAudio.rate / video.fps
+        let samples = video.includeAudio ? count * samplesPerFrame : 0
+        let audio = video.includeAudio ? try MovieAudio(movie: self, writer: writer, samples: samples) : nil
         guard writer.startWriting() else { throw writer.error ?? MovieError(reason: "Couldn’t start the MP4 encoder.") }
         writer.startSession(atSourceTime: .zero)
 
-        let count = frameCount
         let fade = video.videoFade(startingAt: songStart.seconds + song.duration / settings.rate)
-        let samplesPerFrame = MovieAudio.rate / video.fps
-        let samples = audio == nil ? 0 : count * samplesPerFrame
         var frame = 0
         var sample = 0
         var lastUpdate = ContinuousClock.now
@@ -139,7 +160,7 @@ struct MovieExport: Sendable {
                 var image: VideoFrame?
                 if opacity > 0, let background, let options = settings.backgroundVideo,
                     let target = options.time(
-                        at: (timestamp - songStart).seconds * settings.rate, duration: background.duration,
+                        at: songTime(at: timestamp), duration: background.duration,
                         fadingFrom: fade == nil ? nil : song.duration)
                 {
                     image = try await background.frame(at: target)
@@ -156,7 +177,7 @@ struct MovieExport: Sendable {
                 let limit = sample < audio.startSample ? audio.startSample : samples
                 let length = min(PerformanceAudio.chunk, limit - sample)
                 try autoreleasepool {
-                    guard try audio.append(at: sample, count: length, end: samples) else {
+                    guard try audio.append(at: sample, count: length) else {
                         throw writer.error ?? MovieError(reason: "Couldn’t encode the audio.")
                     }
                 }
@@ -188,13 +209,28 @@ private final class MovieFrames {
     private let stage: Stage
     private let movie: MovieExport
     private var page: MetalStage.Page?
+    private let canvas: MTLTexture?
+    private let performance: MTLTexture?
 
     init(movie: MovieExport, writer: AVAssetWriter) throws {
         self.movie = movie
         let video = movie.video
-        stage = Stage(width: video.width, height: video.height, divider: movie.settings.divider)
         guard let device = MTLCreateSystemDefaultDevice() else { throw GPUError(message: "Export requires Metal.") }
         renderer = try MetalStage(device: device)
+        if let design = movie.short?.design {
+            stage = Stage(
+                width: Int(design.performance.width), height: Int(design.performance.height),
+                divider: movie.settings.divider)
+            performance = try renderer.renderTarget(for: stage).0
+            guard let pixels = try design.artwork().dataProvider?.data else {
+                throw MovieError(reason: "Couldn’t load the Shorts captions.")
+            }
+            canvas = try renderer.upload(pixels as Data, width: video.width, height: video.height, format: .bgra8Unorm)
+        } else {
+            stage = Stage(width: video.width, height: video.height, divider: movie.settings.divider)
+            performance = nil
+            canvas = nil
+        }
         var cache: CVMetalTextureCache?
         guard CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == kCVReturnSuccess, let cache else {
             throw GPUError(message: "Couldn’t create a Metal texture cache.")
@@ -228,7 +264,7 @@ private final class MovieFrames {
         let song = movie.song
         let settings = movie.settings
         let now = (timestamp - movie.songStart).seconds
-        let time = now * settings.rate
+        let time = movie.songTime(at: timestamp)
         if let key = stage.key(
             song: song, tick: Int(song.map.tick(time)), options: settings.score, style: settings.scoreStyle),
             page?.image.key != key
@@ -236,22 +272,31 @@ private final class MovieFrames {
             page = try renderer.upload(Engraver().render(song: song, key: key))
         }
 
-        // Draw straight into the encoder's buffer, with no window capture or CPU copy.
+        // The encoder owns the final surface, including the letterboxes on a Short.
         var pixels: CVPixelBuffer?
         var surface: CVMetalTexture?
         guard let pool = adaptor.pixelBufferPool,
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixels) == kCVReturnSuccess, let pixels,
             CVMetalTextureCacheCreateTextureFromImage(
-                nil, cache, pixels, nil, .bgra8Unorm, stage.width, stage.height, 0, &surface) == kCVReturnSuccess,
+                nil, cache, pixels, nil, .bgra8Unorm, movie.video.width, movie.video.height, 0, &surface)
+                == kCVReturnSuccess,
             let surface, let texture = CVMetalTextureGetTexture(surface)
         else { throw GPUError(message: "Couldn’t allocate a movie frame.") }
 
-        let clock = Playhead(position: 0, hostTime: 0, rate: settings.rate)
+        let output: MetalStage.Canvas?
+        if let canvas, let short = movie.short {
+            output = MetalStage.Canvas(
+                artwork: canvas, destination: texture, inset: short.design.inset,
+                opacity: short.clip.videoOpacity(at: timestamp.seconds))
+        } else {
+            output = nil
+        }
+        let clock = Playhead(position: movie.position, hostTime: 0, rate: settings.rate)
         guard
             let command = renderer.draw(
                 stage: stage, song: song, time: time, settings: settings, page: page,
-                pass: renderer.renderPass(for: texture), sample: PlaybackSample(now: now, clock: clock),
-                video: background, videoOpacity: opacity)
+                pass: renderer.renderPass(for: performance ?? texture), sample: PlaybackSample(now: now, clock: clock),
+                video: background, videoOpacity: opacity, canvas: output)
         else { throw GPUError(message: "Couldn’t draw a movie frame.") }
         withExtendedLifetime(surface) { command.waitUntilCompleted() }
         guard command.status == .completed else {
@@ -268,8 +313,9 @@ private final class MovieAudio {
     private let silence: AVAudioPCMBuffer
     private let renderer: PerformanceAudio
     private let volume: Float
+    private var envelope: AudioEnvelope
 
-    init(movie: MovieExport, writer: AVAssetWriter) throws {
+    init(movie: MovieExport, writer: AVAssetWriter, samples: Int) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: Double(Self.rate), channels: 2)!
         startSample = Int(movie.songStart.value)
         silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))!
@@ -277,7 +323,12 @@ private final class MovieAudio {
             silence.floatChannelData![channel].update(repeating: 0, count: PerformanceAudio.chunk)
         }
         renderer = PerformanceAudio(format: format)
-        try renderer.prepare(movie.song, at: 0, settings: movie.settings)
+        try renderer.prepare(movie.song, at: movie.position, settings: movie.settings)
+        if let clip = movie.short?.clip {
+            envelope = AudioEnvelope(clip: clip, position: movie.position, sampleRate: format.sampleRate)
+        } else {
+            envelope = AudioEnvelope(sampleRate: format.sampleRate, count: samples)
+        }
         volume = Float(movie.settings.volume)
         input = AVAssetWriterInput(
             mediaType: .audio,
@@ -289,20 +340,10 @@ private final class MovieAudio {
         writer.add(input)
     }
 
-    func append(at sample: Int, count: Int, end: Int) throws -> Bool {
+    func append(at sample: Int, count: Int) throws -> Bool {
         let block = sample < startSample ? silence : try renderer.nextBlock()
         block.frameLength = AVAudioFrameCount(count)
-        // Taper the last 5 ms so a held chord doesn't end with a click.
-        let fade = Self.rate / 200
-        if volume != 1 || sample + count > end - fade {
-            for channel in 0..<2 {
-                let samples = block.floatChannelData![channel]
-                for i in 0..<count {
-                    let remaining = end - sample - i - 1
-                    samples[i] *= volume * min(1, Float(remaining) / Float(fade))
-                }
-            }
-        }
+        envelope.apply(to: block, volume: volume)
         let timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: CMTimeScale(Self.rate)),
             presentationTimeStamp: CMTime(value: Int64(sample), timescale: CMTimeScale(Self.rate)),

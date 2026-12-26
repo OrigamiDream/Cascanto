@@ -13,7 +13,7 @@ struct RecentProject: Identifiable, Codable {
     private(set) var modified: Date?
     fileprivate var available = false
     var id: URL { url }
-    var name: String { url.deletingPathExtension().lastPathComponent }
+    var name: String { Project.name(for: url) }
 
     // Availability and timestamps belong to the current volume, not the archive.
     private enum CodingKeys: CodingKey { case url, bookmark, folderID }

@@ -47,14 +47,14 @@ import UniformTypeIdentifiers
 
     var valid: Bool { format == .midi || video.valid }
 
-    func chooseDestination(for player: Player, settings: Settings) {
+    func chooseDestination(for player: Player, settings: Settings, short: ShortsMovie? = nil) {
         guard task == nil, let song = player.song, let source = player.current, valid else { return }
         let format = format
         let video = video
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = source.name + "." + format.fileExtension
+        panel.nameFieldStringValue = source.name + (short == nil ? "" : " — Shorts") + "." + format.fileExtension
         panel.prompt = "Export"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         destination = url
@@ -64,7 +64,7 @@ import UniformTypeIdentifiers
             do {
                 switch format {
                 case .mp4:
-                    let movie = MovieExport(song: song, settings: settings, video: video)
+                    let movie = MovieExport(song: song, settings: settings, video: video, short: short)
                     try await movie.write(to: url) { self.progress = $0 }
                 case .midi:
                     try await MIDIExport(song: song, source: source).write(to: url)

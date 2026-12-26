@@ -12,6 +12,10 @@ import Observation
     var inspector = false
     var inspectorTab = InspectorTab.roll
     let export = ExportSession()
+    var shorts: ShortsSession?
+    var clip: ShortsClip?
+    private var playbackStart: Double { clip?.songStart ?? 0 }
+    private var playbackEnd: Double { min(duration, clip?.songEnd ?? duration) }
     let videoImport = VideoImport()
     var playlist = false
     var project = Project() {
@@ -48,13 +52,21 @@ import Observation
         self.decoder = decoder
         self.output = output
     }
+    func showShorts(projectName: String? = nil) {
+        guard let song, let file = current, duration > 0, shorts == nil else { return }
+        pause()
+        stopAudition()
+        shorts = ShortsSession(
+            song: song, file: file, title: projectName ?? file.name, settings: settings, position: position,
+            video: export.video)
+    }
     func showExport(_ format: ExportSession.Format? = nil) {
         if let format, export.task == nil { export.format = format }
         inspectorTab = .export
         inspector = true
     }
     func time(_ host: Double = CACurrentMediaTime()) -> Double {
-        min(duration, clock?.seconds(at: host) ?? position)
+        min(playbackEnd, clock?.seconds(at: host) ?? position)
     }
     // Opening the device graph for the first time can take hundreds of
     // milliseconds. Start alongside decoding without blocking the window.
@@ -89,13 +101,14 @@ import Observation
     private func prime() {
         guard let song, !playing, playingBeforeScrub == nil else { return }
         setUpOutput()
-        output?.prime(song, at: position >= duration ? 0 : position, settings: settings)
+        output?.clip = clip
+        output?.prime(song, at: position >= playbackEnd ? playbackStart : position, settings: settings)
     }
 
     // The display may reach the end between transport updates. Anchor the
     // fade to the same instant before and after the audio clock stops.
     func endingVideoFade(at now: Double, songTime: Double) -> VideoFade? {
-        guard let clock, songTime >= duration, settings.backgroundVideo != nil,
+        guard clip == nil, let clock, songTime >= duration, settings.backgroundVideo != nil,
             !settings.repeatSong, project.selected + 1 >= project.files.count
         else { return nil }
         return export.video.videoFade(startingAt: now - (songTime - duration) / clock.rate)
@@ -104,7 +117,7 @@ import Observation
     func play() {
         guard let song, !playing else { return }
         videoFade = nil
-        if position >= duration { position = 0 }
+        if position >= playbackEnd || position < playbackStart { position = playbackStart }
         setUpOutput()
         let start = position
         let configuration = settings
@@ -112,6 +125,7 @@ import Observation
             await setup?.value
             guard !Task.isCancelled, let output = self?.output else { return }
             do {
+                output.clip = self?.clip
                 let clock = try await output.play(song, at: start, settings: configuration)
                 guard let self, !Task.isCancelled else { return }
                 output.volume = Float(self.settings.volume)
@@ -140,11 +154,13 @@ import Observation
                 }
                 let now = CACurrentMediaTime()
                 let songTime = clock.seconds(at: now)
-                self.position = min(self.duration, songTime)
-                if self.position >= self.duration {
+                self.position = min(self.playbackEnd, songTime)
+                if self.position >= self.playbackEnd {
                     self.videoFade = self.endingVideoFade(at: now, songTime: songTime)
                     self.stop()
-                    if self.settings.repeatSong {
+                    if self.clip != nil {
+                        self.prime()
+                    } else if self.settings.repeatSong {
                         self.play()
                     } else if self.project.selected + 1 < self.project.files.count {
                         self.select(self.project.selected + 1, autoplay: true)
@@ -170,14 +186,14 @@ import Observation
     func toggle() { playing ? pause() : play() }
 
     private func resumeIfNeeded(_ active: Bool) {
-        if active && position < duration { play() } else { prime() }
+        if active && position < playbackEnd { play() } else { prime() }
     }
 
     func seek(_ seconds: Double) {
         videoFade = nil
         let active = playing
         if active { stop() }
-        position = min(max(0, seconds), duration)
+        position = min(max(playbackStart, seconds), playbackEnd)
         resumeIfNeeded(active)
     }
     func scrub(_ dragging: Bool) {
@@ -250,6 +266,8 @@ import Observation
     }
 
     func cleanup() {
+        shorts?.cleanup()
+        shorts = nil
         videoFade = nil
         stopAudition()
         task?.cancel()

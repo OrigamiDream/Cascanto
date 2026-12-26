@@ -311,6 +311,8 @@ struct Settings: Codable, Equatable, Sendable {
 
 /// Keep the original bytes so projects can be moved without their source files.
 struct Project: Codable, Sendable {
+    static func name(for url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+
     static func recognizes(_ url: URL) -> Bool {
         ["cascanto", "miditrail"].contains(url.pathExtension.lowercased())
     }

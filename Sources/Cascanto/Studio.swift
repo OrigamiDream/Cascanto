@@ -53,6 +53,9 @@ struct Studio: View {
             over = $0
         }
         .playerAlerts(player)
+        .sheet(item: $player.shorts) { session in
+            ShortsEditor(session: session)
+        }
     }
 }
 
@@ -180,8 +183,10 @@ struct Performance: View {
     @Bindable var player: Player
     let song: Song
     private var appearance = PerformanceAppearance()
+    let movieSize: CGSize?
 
-    init(player: Player, song: Song) {
+    init(player: Player, song: Song, movieSize: CGSize? = nil) {
+        self.movieSize = movieSize
         self.player = player
         self.song = song
     }
@@ -189,7 +194,8 @@ struct Performance: View {
     var body: some View {
         Display(
             player: player, song: song, clock: player.clock,
-            position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings)
+            position: player.clock == nil ? player.position : 0, settings: appearance.apply(to: player.settings),
+            movieSize: movieSize
         )
         .accessibilityLabel(player.settings.performanceLabel)
         .clipped()
@@ -275,12 +281,12 @@ private struct PlaybackButtons: View {
         .labelStyle(.iconOnly).buttonStyle(.borderless).controlSize(.large)
         .font(.title3)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .transportMaterial()
+        .controlGlass()
     }
 }
 
 extension View {
-    @ViewBuilder fileprivate func transportMaterial() -> some View {
+    @ViewBuilder func controlGlass() -> some View {
         if #available(macOS 26, *) { glassEffect() } else { self }
     }
 }
