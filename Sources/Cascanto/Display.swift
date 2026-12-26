@@ -8,10 +8,16 @@ struct Display: NSViewRepresentable {
     let clock: Playhead?
     let position: Double
     let settings: Settings
+    var movieSize: CGSize?
 
     func makeNSView(context: Context) -> Screen {
         let view = Screen(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.configure(player)
+        if let movieSize {
+            view.split.isHidden = true
+            view.autoResizeDrawable = false
+            view.drawableSize = movieSize
+        }
         return view
     }
     func updateNSView(_ view: Screen, context: Context) {
@@ -177,7 +183,8 @@ struct Display: NSViewRepresentable {
         guard let song, let stageGPU, drawableSize.width >= 32, drawableSize.height >= 32, window != nil else { return }
         let now = CACurrentMediaTime()
         let songTime = clock?.seconds(at: now) ?? position
-        let time = min(song.duration, songTime)
+        // The out point is exclusive. Holding it should show the final encoded frame.
+        let time = min(player?.clip?.lastFrameTime ?? song.duration, songTime)
         let stage = Stage(
             width: Int(drawableSize.width), height: Int(drawableSize.height), divider: split.displayedFraction)
         // Frame scales the page to each intermediate height without re-engraving it.

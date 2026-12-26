@@ -89,6 +89,27 @@ struct AudioTests {
         #expect((resumed.max() ?? 0) > 0.001)
     }
 
+    @Test func previewFadesAndStopsInsideAHeldNote() async throws {
+        let out = try OfflinePiano()
+        let score = try song()
+        var clip = ShortsClip(duration: score.duration, rate: 1, fps: 60, position: 0.1)
+        clip.moveEnd(to: 18)
+        let full = try await out.render(score, at: clip.songStart)
+        clip.fadeIn = 0.05
+        clip.fadeOut = 0.1
+        out.piano.clip = clip
+        let preview = try await out.render(score, at: clip.songStart)
+        let rate = out.format.sampleRate
+        let end = Int(clip.duration * rate)
+        let attack = 0..<Int(rate * 0.01)
+        let tail = Int(rate * 0.18)..<end
+        #expect(full[end...].max()! > 0.001)
+        #expect(preview[end...].max() == 0)
+        #expect(preview[attack].max()! < full[attack].max()! * 0.25)
+        #expect(preview[tail].max()! < full[tail].max()! * 0.25)
+        #expect(preview.max()! > 0.001)
+    }
+
     @Test func attackRateVelocityAndInstrumentAfterPause() async throws {
         let out = try OfflinePiano()
         let score = try song()

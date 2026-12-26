@@ -117,7 +117,7 @@ final class MetalStage {
         return pass
     }
 
-    private func upload(_ pixels: Data, width: Int, height: Int, format: MTLPixelFormat) throws -> MTLTexture {
+    func upload(_ pixels: Data, width: Int, height: Int, format: MTLPixelFormat) throws -> MTLTexture {
         let d = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: format, width: width, height: height, mipmapped: false)
         d.storageMode = .shared
@@ -144,7 +144,8 @@ final class MetalStage {
     @discardableResult func draw(
         stage: Stage, song: Song, time: Double, settings: Settings, page: Page?,
         pass: MTLRenderPassDescriptor, drawable: CAMetalDrawable? = nil, sample: PlaybackSample? = nil,
-        video: VideoFrame? = nil, videoOpacity: Double = 1
+        video: VideoFrame? = nil, videoOpacity: Double = 1,
+        composite: ((MTLCommandBuffer) -> Bool)? = nil
     ) -> MTLCommandBuffer? {
         guard slots.wait(timeout: .now()) == .success else { return nil }
         var uniforms = frame.make(
@@ -225,6 +226,7 @@ final class MetalStage {
             draw(frame.items.indices, on: enc)
         }
         enc.endEncoding()
+        if let composite, !composite(command) { return nil }
         if let drawable { command.present(drawable) }
         command.addCompletedHandler { [slots, video] _ in
             _ = withExtendedLifetime(video) { slots.signal() }

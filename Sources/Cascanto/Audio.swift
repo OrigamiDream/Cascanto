@@ -144,6 +144,44 @@ private final class PCMStream: @unchecked Sendable {
     }
 }
 
+/// Apply the same sample-accurate envelope before live buffering and MP4
+/// encoding. Silence past the cut even if the device requests another block.
+struct AudioEnvelope {
+    private var offset: Int
+    private let count: Int
+    private var leading: Int, trailing: Int
+
+    init(sampleRate: Double, count: Int) {
+        self.count = count
+        offset = 0
+        leading = 0
+        // Always taper the last 5 ms so a held chord doesn't end with a click.
+        trailing = max(1, Int(sampleRate / 200))
+    }
+
+    init(clip: ShortsClip, position: Double, sampleRate: Double) {
+        self.init(sampleRate: sampleRate, count: Int((clip.duration * sampleRate).rounded()))
+        offset = Int(((position - clip.songStart) / clip.rate * sampleRate).rounded())
+        leading = Int((min(clip.fadeIn, clip.duration) * sampleRate).rounded())
+        trailing = max(trailing, Int((min(clip.fadeOut, clip.duration) * sampleRate).rounded()))
+    }
+
+    mutating func apply(to buffer: AVAudioPCMBuffer, volume: Float = 1) {
+        let length = Int(buffer.frameLength)
+        defer { offset += length }
+        guard volume != 1 || offset < leading || offset + length > count - trailing else { return }
+        let channels = buffer.floatChannelData!
+        for i in 0..<length {
+            let index = offset + i
+            let remaining = count - index - 1
+            var gain = volume * max(0, min(1, Float(remaining) / Float(trailing)))
+            if index < leading && leading > 0 { gain *= max(0, Float(index) / Float(leading)) }
+            channels[0][i] *= gain
+            channels[1][i] *= gain
+        }
+    }
+}
+
 /// Each playback or movie gets its own mixer, sample cache and stereo limiter.
 /// The returned block stays valid until the next call. Volume is applied by
 /// the consumer so live changes also affect audio already in the ring.
@@ -236,7 +274,8 @@ private final class Producer: @unchecked Sendable {
     private let failure = Mutex<Error?>(nil)
     var playbackError: Error? { failure.withLockIfAvailable { $0 } ?? nil }
     private let target: Int
-    private var buffered: (revision: UUID, position: Double, settings: Settings)?
+    private var buffered: (revision: UUID, position: Double, settings: Settings, clip: ShortsClip?)?
+    private var envelope: AudioEnvelope?
 
     init(stream: PCMStream, format: AVAudioFormat) {
         self.stream = stream
@@ -254,20 +293,21 @@ private final class Producer: @unchecked Sendable {
         }
     }
 
-    func prime(_ song: Song, at position: Double, settings: Settings) {
+    func prime(_ song: Song, at position: Double, settings: Settings, clip: ShortsClip?) {
         let id = generation.load(ordering: .acquiring)
         queue.async {
             // No playback, refill timer or error alert until the user presses Play.
             // A play arriving during this work joins it on the same serial queue.
-            try? self.prepare(song, at: position, settings: settings, id: id)
+            try? self.prepare(song, at: position, settings: settings, clip: clip, id: id)
         }
     }
 
-    @MainActor func start(_ song: Song, at position: Double, settings: Settings) async throws {
+    @MainActor func start(_ song: Song, at position: Double, settings: Settings, clip: ShortsClip?) async throws {
         let id = generation.load(ordering: .acquiring)
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                continuation.resume(with: Result { try self.prepare(song, at: position, settings: settings, id: id) })
+                continuation.resume(
+                    with: Result { try self.prepare(song, at: position, settings: settings, clip: clip, id: id) })
             }
         }
     }
@@ -276,34 +316,38 @@ private final class Producer: @unchecked Sendable {
         refill(generation.load(ordering: .acquiring))
     }
 
-    private func reuse(_ song: Song, at position: Double, settings: Settings) -> Bool {
-        guard let buffered, buffered.revision == song.revision, settings.rendersLike(buffered.settings),
+    private func reuse(_ song: Song, at position: Double, settings: Settings, clip: ShortsClip?) -> Bool {
+        guard let buffered, buffered.clip == clip, buffered.revision == song.revision,
+            settings.rendersLike(buffered.settings),
             position >= buffered.position, playbackError == nil
         else { return false }
         let frames = (position - buffered.position) * stream.rate / settings.rate
         return stream.rewind(to: Int(frames.rounded()))
     }
 
-    private func prepare(_ song: Song, at position: Double, settings: Settings, id: Int) throws {
+    private func prepare(_ song: Song, at position: Double, settings: Settings, clip: ShortsClip?, id: Int) throws {
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-        if !reuse(song, at: position, settings: settings) {
+        if !reuse(song, at: position, settings: settings, clip: clip) {
             buffered = nil
             stream.reset()
             failure.withLock { $0 = nil }
             audio.stop()
+            envelope = clip.map { AudioEnvelope(clip: $0, position: position, sampleRate: stream.rate) }
             try audio.prepare(song, at: position, settings: settings) {
                 guard id == self.generation.load(ordering: .acquiring) else { throw CancellationError() }
             }
         }
         try fill(to: min(target, Int(stream.rate * 0.65)), id: id)
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-        if buffered == nil { buffered = (song.revision, position, settings) }
+        if buffered == nil { buffered = (song.revision, position, settings, clip) }
     }
 
     private func fill(to count: Int, id: Int) throws {
         while stream.available < count {
             guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-            stream.push(try audio.nextBlock())
+            let block = try audio.nextBlock()
+            envelope?.apply(to: block)
+            stream.push(block)
         }
     }
 
@@ -336,6 +380,7 @@ private final class Producer: @unchecked Sendable {
     func play(_ song: Song, at position: Double, settings: Settings) async throws -> Playhead
     func pause()
     func stop()
+    var clip: ShortsClip? { get set }
     var volume: Float { get set }
     var playbackError: Error? { get }
 }
@@ -375,6 +420,7 @@ extension Settings {
     private var idle: Task<Void, Never>?
     private var progress = DeviceProgress(origin: 0)
     private var latency = 0.0, nextLatencyCheck = 0.0
+    var clip: ShortsClip?
     var volume: Float {
         get { stream.volume.load(ordering: .relaxed) }
         set {
@@ -461,7 +507,7 @@ extension Settings {
 
     func prime(_ song: Song, at position: Double, settings: Settings) {
         halt(keepingBuffer: false)
-        producer.prime(song, at: position, settings: settings)
+        producer.prime(song, at: position, settings: settings, clip: clip)
         wakeDevice()
         releaseWhenIdle()
     }
@@ -525,7 +571,7 @@ extension Settings {
         let id = request
         wakeDevice()
         do {
-            try await producer.start(song, at: position, settings: settings)
+            try await producer.start(song, at: position, settings: settings, clip: clip)
             await waking?.value
             guard id == request else { throw CancellationError() }
             waking = nil

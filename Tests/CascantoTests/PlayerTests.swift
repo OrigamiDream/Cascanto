@@ -5,6 +5,7 @@ import Testing
 @testable import Cascanto
 
 @MainActor final class TestOutput: PlaybackOutput {
+    var clip: ShortsClip?
     var volume: Float = 0
     var auditions = [[Note]]()
     func audition(_ notes: [Note], in song: Song, settings: Settings) { auditions.append(notes) }

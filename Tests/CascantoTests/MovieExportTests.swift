@@ -65,21 +65,10 @@ struct MovieExportTests {
         #expect(size == CGSize(width: 640, height: 360))
         let fps = try await track.load(.nominalFrameRate)
         #expect(abs(fps - 24) < 0.001)
-        let reader = try AVAssetReader(asset: asset)
-        let frames = AVAssetReaderTrackOutput(
-            track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        let samples = AVAssetReaderTrackOutput(
-            track: audio,
-            outputSettings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsNonInterleaved: false,
-            ])
-        reader.add(frames)
-        reader.add(samples)
-        try #require(reader.startReading())
+        let decoded = try DecodedMovie(asset: asset, track: track, audio: audio)
         var frame = 0
         let piano = PianoLayout(range: settings.keys, extent: 60...76, width: 640)
-        while let buffer = frames.copyNextSampleBuffer() {
+        while let buffer = decoded.frames.copyNextSampleBuffer() {
             #expect(abs(buffer.presentationTimeStamp.seconds - Double(frame) / 24) < 0.001)
             let image = try #require(buffer.imageBuffer)
             CVPixelBufferLockBaseAddress(image, .readOnly)
@@ -109,23 +98,9 @@ struct MovieExportTests {
             frame += 1
         }
         #expect(frame == 91)
-        var firstSound: Double?
-        var release = false
-        while let buffer = samples.copyNextSampleBuffer() {
-            try buffer.withAudioBufferList { list, _ in
-                let values = UnsafeBufferPointer<Int16>(list[0])
-                if firstSound == nil, let i = values.firstIndex(where: { abs(Int($0)) > 80 }) {
-                    firstSound = buffer.presentationTimeStamp.seconds + Double(i / 2) / 48_000
-                }
-                if buffer.presentationTimeStamp.seconds > 2.55 && values.contains(where: { abs(Int($0)) > 80 }) {
-                    release = true
-                }
-            }
-        }
-        try #require(reader.status == .completed)
-        let onset = try #require(firstSound)
+        let (onset, lastSound) = try decoded.soundTimes()
         #expect(abs(onset - (video.leadingMargin + 0.25 / settings.rate)) < 0.01)
-        #expect(release)
+        #expect(lastSound > 2.55)
     }
 
     @Test func videoOnlySkipsMissingBankAndReplacesDestinationAfterSuccess() async throws {
@@ -240,5 +215,46 @@ struct MovieExportTests {
         let song = try SongDecoder().decode(Example.daybreak.file)
         try await MovieExport(song: song, settings: Settings(), video: MovieSettings())
             .write(to: URL(fileURLWithPath: path))
+    }
+}
+
+/// Decode the encoded tracks in both full-song and Shorts export tests.
+struct DecodedMovie {
+    let frames: AVAssetReaderTrackOutput
+    private let reader: AVAssetReader
+    private let samples: AVAssetReaderTrackOutput
+
+    init(asset: AVAsset, track: AVAssetTrack, audio: AVAssetTrack) throws {
+        reader = try AVAssetReader(asset: asset)
+        frames = AVAssetReaderTrackOutput(
+            track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        samples = AVAssetReaderTrackOutput(
+            track: audio,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ])
+        reader.add(frames)
+        reader.add(samples)
+        try #require(reader.startReading())
+    }
+
+    func soundTimes() throws -> (first: Double, last: Double) {
+        var first: Double?
+        var last = 0.0
+        while let buffer = samples.copyNextSampleBuffer() {
+            try buffer.withAudioBufferList { list, _ in
+                let values = UnsafeBufferPointer<Int16>(list[0])
+                let start = buffer.presentationTimeStamp.seconds
+                if first == nil, let i = values.firstIndex(where: { abs(Int($0)) > 80 }) {
+                    first = start + Double(i / 2) / 48_000
+                }
+                if let i = values.lastIndex(where: { abs(Int($0)) > 80 }) {
+                    last = start + Double(i / 2) / 48_000
+                }
+            }
+        }
+        try #require(reader.status == .completed)
+        return (try #require(first), last)
     }
 }
