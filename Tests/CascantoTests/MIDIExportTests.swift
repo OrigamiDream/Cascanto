@@ -112,18 +112,28 @@ struct MIDIExportTests {
         #expect(try Data(contentsOf: url) == original.data)
     }
 
-    @MainActor @Test func choosingMIDIBypassesVideoValidationWithoutChangingTheProject() {
-        let player = Player()
+    @MainActor @Test func choosingMIDIBypassesVideoValidationWithoutChangingTheProject() throws {
+        let player = Player(output: TestOutput())
+        let file = Example.daybreak.file
+        player.project.files = [file]
+        player.song = try SongDecoder().decode(file)
+        player.inspector = true
+        player.inspectorTab = .score
         var edited = false
         player.changed = { _ in edited = true }
         player.export.resolution = .custom
         player.export.customWidth = "321"
         #expect(player.export.format == .mp4 && !player.export.valid)
         player.showExport(.midi)
-        #expect(player.inspector && player.inspectorTab == .export)
+        #expect(player.export.isPresented && player.inspector && player.inspectorTab == .score)
         #expect(player.export.format.contentType == .midi && player.export.format.fileExtension == "mid")
         #expect(player.export.valid)
+        player.export.isPresented = false
+        player.showExport()
+        #expect(player.export.isPresented && player.export.format == .midi)
+        player.export.isPresented = false
         player.showExport(.mp4)
+        #expect(player.export.isPresented)
         #expect(player.export.format.contentType == .mpeg4Movie && !player.export.valid)
         #expect(!edited)
     }

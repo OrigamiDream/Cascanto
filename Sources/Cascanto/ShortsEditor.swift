@@ -82,7 +82,7 @@ struct ShortsEditor: View {
             navigation
             Divider()
             if let destination = player.export.destination {
-                exportStatus(destination)
+                ExportStatus(session: player.export, destination: destination, isShort: true)
             } else {
                 VStack(spacing: 0) {
                     preview
@@ -105,28 +105,16 @@ struct ShortsEditor: View {
     }
 
     private var navigation: some View {
-        HStack(spacing: 10) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark").font(.body.weight(.medium)).imageScale(.large)
-                    .frame(width: 18, height: 18)
-            }
-            .editorButton(.close).accessibilityLabel("Close").help("Close Shorts Editor")
+        EditorTitle(title: "Shorts Editor")
             .disabled(exporting)
-            Text("Shorts Editor")
-                .font(Font(NSFont.titleBarFont(ofSize: NSFont.preferredFont(forTextStyle: .title3).pointSize)))
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-        }
-        .overlay {
-            if player.export.destination == nil {
-                EditorSteps(session: session).padding(.horizontal, 148)
+            .overlay {
+                if player.export.destination == nil {
+                    EditorSteps(session: session).padding(.horizontal, 148)
+                }
             }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: player.export.destination == nil ? 80 : 58)
-        .background(.bar)
+            .padding(.horizontal, 16)
+            .frame(height: player.export.destination == nil ? 80 : 58)
+            .background(.bar)
     }
 
     // Keep one live Metal display as the performance moves between the wide
@@ -172,29 +160,6 @@ struct ShortsEditor: View {
         .background(.quaternary.opacity(0.5))
         .background(Color.black.opacity(session.page == .clipping ? 1 : 0))
         .clipped()
-    }
-
-    private func exportStatus(_ destination: URL) -> some View {
-        let export = player.export
-        return VStack(spacing: 16) {
-            Image(systemName: exporting ? "film" : "checkmark.circle.fill")
-                .font(.system(size: 38)).foregroundStyle(.tint)
-            Text(exporting ? "Exporting Short…" : "Export complete").font(.title2.bold())
-            Text(destination.lastPathComponent).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-            if exporting {
-                ProgressView(value: export.progress)
-                Text(export.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                Button("Cancel Export", action: export.cancel).editorButton(.secondary)
-            } else {
-                HStack {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([destination]) }
-                        .editorButton(.secondary)
-                    Button("Done") { dismiss() }.editorButton(.primary)
-                }
-            }
-        }
-        .frame(width: 360)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -247,16 +212,8 @@ private struct EditorSteps: View {
         }
         .padding(.vertical, 9)
         .background {
-            // A single glass surface travels behind the labels and markers.
-            // Its position uses the same equal spacing as the step buttons.
-            GeometryReader { geometry in
-                let travel = geometry.size.width - stepWidth
-                let progress = CGFloat(session.page.rawValue) / CGFloat(ShortsSession.Page.allCases.count - 1)
-                Color.clear.frame(width: stepWidth, height: geometry.size.height)
-                    .controlGlass()
-                    .offset(x: travel * progress)
-            }
-            .allowsHitTesting(false)
+            let progress = CGFloat(session.page.rawValue) / CGFloat(ShortsSession.Page.allCases.count - 1)
+            EditorSelection(width: stepWidth, progress: progress)
         }
         .padding(.horizontal, 8)
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: session.page)
@@ -271,29 +228,6 @@ private struct EditorSteps: View {
                 .foregroundStyle(.white, .tint)
         } else {
             Circle().strokeBorder(.secondary, lineWidth: 2).frame(width: 12, height: 12)
-        }
-    }
-}
-
-private enum EditorButton { case close, secondary, primary }
-
-extension View {
-    @ViewBuilder fileprivate func editorButton(_ role: EditorButton) -> some View {
-        if #available(macOS 26, *) {
-            switch role {
-            case .close:
-                buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
-            case .secondary:
-                buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
-            case .primary:
-                buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large)
-            }
-        } else {
-            switch role {
-            case .close: buttonStyle(.borderless)
-            case .secondary: buttonStyle(.bordered)
-            case .primary: buttonStyle(.borderedProminent)
-            }
         }
     }
 }

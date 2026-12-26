@@ -272,10 +272,10 @@ final class Documents: NSDocumentController, NSWindowDelegate {
         if menu.items.isEmpty { menu.addItem(withTitle: "No Recent Projects", action: nil, keyEquivalent: "") }
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(command), PreferencesPanel.window?.isKeyWindow == true || player?.shorts != nil {
-            return false
-        }
-        if item.action == #selector(command), item.tag == 17 {
+        guard item.action == #selector(command) else { return true }
+        if PreferencesPanel.window?.isKeyWindow == true || player?.hasEditorSheet == true { return false }
+        if item.tag == 15 || item.tag == 16 { return player?.canShowExport == true }
+        if item.tag == 17 {
             item.title = player?.editing == true ? "Done Editing Notes" : "Edit Notes"
             return player?.song != nil
         }
@@ -474,12 +474,22 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
             }
             UserDefaults.standard.set(true, forKey: migrated)
         }
+        // Move only the old standard cluster. Respect removed or rearranged items.
+        let grouped = "StudioToolbarGroupsExports"
+        if !UserDefaults.standard.bool(forKey: grouped) {
+            let ids = toolbar.items.map(\.itemIdentifier)
+            if let index = ids.firstIndex(of: shorts), ids[index...].starts(with: [shorts, .space, add, export]) {
+                toolbar.removeItem(at: index + 3)
+                toolbar.insertItem(withItemIdentifier: export, at: index)
+            }
+            UserDefaults.standard.set(true, forKey: grouped)
+        }
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, shorts, .space, add, export, inspect, .space, edit]
+        [.flexibleSpace, export, shorts, .space, add, inspect, .space, edit]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [shorts, add, export, edit, inspect, .flexibleSpace, .space]
+        [export, shorts, add, edit, inspect, .flexibleSpace, .space]
     }
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -508,9 +518,10 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
             item.action = #selector(choose)
         case export:
             item.label = "Export"
-            item.toolTip = "Export MP4 (⌘E) or MIDI (⇧⌘E)"
-            symbol = "square.and.arrow.up"
             item.action = #selector(showExport)
+            item.target = self
+            configureExport(item, observe: flag)
+            return item
         case edit:
             item.possibleLabels = ["Edit", "Done"]
             item.paletteLabel = "Edit Notes"
@@ -530,6 +541,47 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         item.target = self
         return item
     }
+    private func configureExport(_ item: NSToolbarItem, observe: Bool) {
+        // Only change the image. AppKit keeps the same glass button, grouping and action.
+        let progress = withObservationTracking {
+            observe ? player?.export.activeProgress : nil
+        } onChange: { [weak self, weak item] in
+            Task { @MainActor in
+                if let item { self?.configureExport(item, observe: true) }
+            }
+        }
+        if let progress {
+            let percent = progress.formatted(.percent.precision(.fractionLength(0)))
+            item.toolTip = "Show export progress (\(percent))"
+            item.image = Self.progressIcon(progress)
+            item.image?.accessibilityDescription = item.toolTip
+        } else {
+            item.toolTip = "Export MP4 (⌘E) or MIDI (⇧⌘E)"
+            item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: item.label)
+        }
+    }
+
+    private static func progressIcon(_ progress: Double) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5))
+            circle.lineWidth = 2.5
+            NSColor.black.withAlphaComponent(0.22).setStroke()
+            circle.stroke()
+
+            let arc = NSBezierPath()
+            arc.lineWidth = circle.lineWidth
+            arc.lineCapStyle = .round
+            arc.appendArc(
+                withCenter: NSPoint(x: rect.midX, y: rect.midY), radius: 7.5,
+                startAngle: 90, endAngle: 90 - 360 * progress, clockwise: true)
+            NSColor.black.setStroke()
+            arc.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     private func configureEdit(_ item: NSToolbarItem) {
         let active = player?.editing == true
         let label = active ? "Done" : "Edit"
@@ -540,7 +592,8 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         if #available(macOS 26, *) { item.style = active ? .prominent : .plain }
     }
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        if item.itemIdentifier == shorts { return (player?.duration ?? 0) > 0 && player?.shorts == nil }
+        if item.itemIdentifier == shorts { return player?.canShowShorts == true }
+        if item.itemIdentifier == export { return player?.canShowExport == true }
         if item.itemIdentifier == edit {
             configureEdit(item)
             return player?.song != nil
