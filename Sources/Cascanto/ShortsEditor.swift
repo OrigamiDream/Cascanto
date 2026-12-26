@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A separate transport keeps scrubbing, repetition and clip settings out of
 /// the document's undo history. The song snapshot includes unsaved note edits.
-@MainActor @Observable final class ShortsSession: Identifiable {
+@MainActor @Observable final class ShortsSession {
     enum Page: Int, CaseIterable {
         case clipping, design, preview
 
@@ -20,6 +20,7 @@ import SwiftUI
     }
 
     let player = Player()
+    var export: ExportSession { player.export }
     let song: Song
     private(set) var visited: Set<Page> = [.clipping]
     var page = Page.clipping {
@@ -44,7 +45,7 @@ import SwiftUI
         player.song = song
         player.clip = selection
         player.position = selection.songStart
-        player.export.quality = video.quality
+        export.quality = video.quality
     }
 
     func select(_ selection: ShortsClip, at position: Double) {
@@ -64,7 +65,7 @@ import SwiftUI
     }
 
     func cleanup() {
-        player.export.cancel()
+        export.cancel()
         player.cleanup()
     }
 }
@@ -75,14 +76,13 @@ struct ShortsEditor: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var designWidth: CGFloat?
     private var player: Player { session.player }
-    private var exporting: Bool { player.export.task != nil }
 
     var body: some View {
         VStack(spacing: 0) {
             navigation
             Divider()
-            if let destination = player.export.destination {
-                ExportStatus(session: player.export, destination: destination, isShort: true)
+            if let destination = session.export.destination {
+                ExportStatus(session: session.export, destination: destination, isShort: true)
             } else {
                 VStack(spacing: 0) {
                     preview
@@ -98,22 +98,19 @@ struct ShortsEditor: View {
         }
         .frame(minWidth: 720, idealWidth: 900, minHeight: 520, idealHeight: 682)
         .presentationSizing(.fitted)
-        .interactiveDismissDisabled(exporting)
-        .onExitCommand { if !exporting { dismiss() } }
-        .onDisappear { session.cleanup() }
+        .onExitCommand { dismiss() }
         .playerAlerts(player)
     }
 
     private var navigation: some View {
         EditorTitle(title: "Shorts Editor")
-            .disabled(exporting)
             .overlay {
-                if player.export.destination == nil {
+                if session.export.destination == nil {
                     EditorSteps(session: session).padding(.horizontal, 148)
                 }
             }
             .padding(.horizontal, 16)
-            .frame(height: player.export.destination == nil ? 80 : 58)
+            .frame(height: session.export.destination == nil ? 80 : 58)
             .background(.bar)
     }
 
@@ -370,7 +367,7 @@ private struct ClipTransport: View {
                         session.page = next
                     } else {
                         player.pause()
-                        player.export.chooseDestination(
+                        session.export.chooseDestination(
                             for: player, settings: appearance.apply(to: player.settings), short: session.movie)
                     }
                 } label: {

@@ -105,6 +105,118 @@ struct ShortsTests {
         #expect(source.export.destination == nil && source.clip == nil)
     }
 
+    @MainActor private func shortsSource() throws -> Player {
+        let source = Player(output: TestOutput())
+        let file = Example.daybreak.file
+        source.project.files = [file]
+        source.song = try SongDecoder().decode(file)
+        return source
+    }
+
+    @MainActor @Test func shortsProgressButtonReopensTheOriginalClipAfterAPlaylistChange() async throws {
+        _ = NSApplication.shared
+        let controller = StudioWindow(window: NSWindow())
+        defer { controller.close() }
+        let source = try shortsSource()
+        defer { source.cleanup() }
+        controller.installToolbar(source)
+        let toolbar = try #require(controller.window?.toolbar)
+        let url = URL.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        source.showShorts(projectName: "Study")
+        let session = try #require(source.shorts)
+        session.page = .preview
+        session.design.subtitle = "Piano"
+        session.export.start(to: url, for: session.player, settings: session.player.settings, short: session.movie)
+        let task = try #require(session.export.task)
+        source.showingShorts = false
+        #expect(!source.hasEditorSheet && source.canShowShorts && source.canShowExport)
+        source.showExport(.midi)
+        #expect(source.export.isPresented && source.export.activeProgress == nil)
+        source.export.isPresented = false
+        source.clock = Playhead(position: 1, hostTime: CACurrentMediaTime(), rate: 1)
+        source.showShorts()
+        #expect(source.playing && source.shorts === session)
+        source.showingShorts = false
+        source.remove(0)
+        #expect(source.current == nil && !task.isCancelled && source.canShowShorts)
+
+        let id = NSToolbarItem.Identifier("Shorts")
+        let button = try #require(
+            controller.toolbar(toolbar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: true))
+        let action = try #require(button.action)
+        let ring = try #require(button.image)
+        #expect(button.view == nil && ring.isTemplate && button.toolTip?.contains("progress") == true)
+        #expect(controller.validateToolbarItem(button))
+        #expect(NSApp.sendAction(action, to: button.target, from: button))
+        #expect(source.showingShorts && source.shorts === session && session.export.destination == url)
+        session.export.cancel()
+        await task.value
+        for _ in 0..<50 where button.image === ring { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(button.view == nil && button.action == action && button.image?.accessibilityDescription == "Shorts")
+        #expect(session.export.activeProgress == nil && session.export.destination == nil)
+        #expect(source.shorts === session && session.page == .preview && session.design.subtitle == "Piano")
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        source.showingShorts = false
+        #expect(source.shorts == nil && !source.canShowShorts)
+    }
+
+    @MainActor @Test func backgroundShortsFinishesAndReleasesTheEditor() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let source = try shortsSource()
+        defer { source.cleanup() }
+        source.showShorts()
+        let session = try #require(source.shorts)
+        var clip = session.clip
+        clip.moveEnd(to: clip.start + 12)
+        session.select(clip, at: clip.songStart)
+        let url = URL.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.export.start(to: url, for: session.player, settings: session.player.settings, short: session.movie)
+        let task = try #require(session.export.task)
+        source.showingShorts = false
+        await task.value
+        #expect(source.shorts == nil && source.canShowShorts && source.message == nil)
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try #require(tracks.first)
+        let size = try await track.load(.naturalSize)
+        #expect(size == CGSize(width: 1080, height: 1920))
+        source.showShorts(projectName: "Next clip")
+        #expect(source.shorts !== session && source.shorts?.design.title == "Next clip")
+    }
+
+    @MainActor @Test func backgroundShortsReportsFailuresToTheDocument() async throws {
+        let source = try shortsSource()
+        defer { source.cleanup() }
+        source.showShorts()
+        let session = try #require(source.shorts)
+        let url = URL.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var invalid = session.player.settings
+        invalid.rate = 0
+        session.export.start(to: url, for: session.player, settings: invalid, short: session.movie)
+        let task = try #require(session.export.task)
+        source.showingShorts = false
+        await task.value
+        #expect(source.shorts == nil && source.message?.contains("Couldn’t export MP4") == true)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor @Test func closingTheProjectCancelsABackgroundShort() async throws {
+        let source = try shortsSource()
+        source.showShorts()
+        let session = try #require(source.shorts)
+        let url = URL.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        session.export.start(to: url, for: session.player, settings: session.player.settings, short: session.movie)
+        let task = try #require(session.export.task)
+        source.showingShorts = false
+        source.cleanup()
+        await task.value
+        #expect(task.isCancelled && source.shorts == nil && source.message == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @MainActor @Test func editorStepsTrackVisitsAndKeepEditsWhenGoingBack() throws {
         let file = Example.daybreak.file
         let session = ShortsSession(

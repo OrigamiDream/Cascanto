@@ -498,30 +498,17 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         let item = NSToolbarItem(itemIdentifier: id)
         let symbol: String
         switch id {
-        case shorts:
-            item.label = "Shorts"
-            item.toolTip = "Open Shorts Editor"
-            item.action = #selector(showShorts)
+        case shorts, export:
+            item.label = id == shorts ? "Shorts" : "Export"
+            item.action = id == shorts ? #selector(showShorts) : #selector(showExport)
             item.target = self
-            // YouTube's monochrome navigation icon from support.google.com/youtube/answer/10059070.
-            if let image = NSImage(contentsOf: Assets.root.appendingPathComponent("Shorts.png")) {
-                image.size = NSSize(width: 18 * image.size.width / image.size.height, height: 18)
-                image.isTemplate = true
-                image.accessibilityDescription = item.label
-                item.image = image
-            }
+            configureExport(item, observe: flag)
             return item
         case add:
             item.label = "Add Songs"
             item.toolTip = "Add Songs to playlist (⌘P)"
             symbol = "plus"
             item.action = #selector(choose)
-        case export:
-            item.label = "Export"
-            item.action = #selector(showExport)
-            item.target = self
-            configureExport(item, observe: flag)
-            return item
         case edit:
             item.possibleLabels = ["Edit", "Done"]
             item.paletteLabel = "Edit Notes"
@@ -543,8 +530,10 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
     }
     private func configureExport(_ item: NSToolbarItem, observe: Bool) {
         // Only change the image. AppKit keeps the same glass button, grouping and action.
-        let progress = withObservationTracking {
-            observe ? player?.export.activeProgress : nil
+        let isShort = item.itemIdentifier == shorts
+        let progress: Double? = withObservationTracking {
+            guard observe else { return nil }
+            return isShort ? player?.shorts?.export.activeProgress : player?.export.activeProgress
         } onChange: { [weak self, weak item] in
             Task { @MainActor in
                 if let item { self?.configureExport(item, observe: true) }
@@ -552,9 +541,18 @@ final class StudioWindow: NSWindowController, NSToolbarDelegate, NSToolbarItemVa
         }
         if let progress {
             let percent = progress.formatted(.percent.precision(.fractionLength(0)))
-            item.toolTip = "Show export progress (\(percent))"
+            item.toolTip = isShort ? "Show Shorts export progress (\(percent))" : "Show export progress (\(percent))"
             item.image = Self.progressIcon(progress)
             item.image?.accessibilityDescription = item.toolTip
+        } else if isShort {
+            item.toolTip = "Open Shorts Editor"
+            // YouTube's monochrome navigation icon from support.google.com/youtube/answer/10059070.
+            if let image = NSImage(contentsOf: Assets.root.appendingPathComponent("Shorts.png")) {
+                image.size = NSSize(width: 18 * image.size.width / image.size.height, height: 18)
+                image.isTemplate = true
+                image.accessibilityDescription = item.label
+                item.image = image
+            }
         } else {
             item.toolTip = "Export MP4 (⌘E) or MIDI (⇧⌘E)"
             item.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: item.label)
