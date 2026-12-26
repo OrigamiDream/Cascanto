@@ -306,17 +306,27 @@ private struct Summary: View {
     }
 }
 
+struct PositionSlider: View {
+    let player: Player
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        // Passing player.seek directly as the setter crashes Swift 6.3.3 in release builds.
+        Slider(
+            value: Binding(get: { player.position }, set: { player.seek($0) }),
+            in: range, onEditingChanged: player.scrub
+        )
+    }
+}
+
 private struct Scrubber: View {
     @Bindable var player: Player
     func time(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
     var body: some View {
         HStack(spacing: 10) {
             Text(time(player.position))
-            Slider(
-                value: Binding(get: { player.position }, set: { player.seek($0) }), in: 0...max(0.001, player.duration),
-                onEditingChanged: player.scrub
-            )
-            .controlSize(.small).accessibilityLabel("Position").accessibilityValue(time(player.position))
+            PositionSlider(player: player, range: 0...max(0.001, player.duration))
+                .controlSize(.small).accessibilityLabel("Position").accessibilityValue(time(player.position))
             Text(time(player.duration))
         }.foregroundStyle(.secondary).font(.caption).monospacedDigit()
     }
