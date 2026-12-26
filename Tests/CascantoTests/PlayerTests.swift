@@ -29,6 +29,27 @@ import Testing
 }
 
 @MainActor struct PlayerTests {
+    @Test func exportRequiresASongAndPausesPlaybackWithoutMovingThePlayhead() async throws {
+        let player = Player(output: TestOutput())
+        defer { player.cleanup() }
+        player.showExport(.midi)
+        #expect(!player.canShowExport && !player.export.isPresented && player.export.format == .mp4)
+        let file = Example.daybreak.file
+        player.project.files = [file]
+        player.song = try SongDecoder().decode(file)
+        player.position = 2
+        player.play()
+        await player.preparing?.value
+        #expect(player.playing && player.canShowExport && player.canShowShorts)
+        player.showExport()
+        #expect(player.export.isPresented && !player.playing && player.position == 2)
+        #expect(!player.canShowExport && !player.canShowShorts)
+        player.showShorts()
+        #expect(player.shorts == nil)
+        player.export.isPresented = false
+        #expect(player.canShowExport && player.canShowShorts)
+    }
+
     @Test(arguments: [false, true])
     func playbackPreservesTheSilentOpening(autoplay: Bool) async throws {
         // One empty 4/4 measure and one beat before the first note at 120 BPM.

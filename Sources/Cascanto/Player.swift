@@ -52,8 +52,12 @@ import Observation
         self.decoder = decoder
         self.output = output
     }
+    var hasEditorSheet: Bool { shorts != nil || export.isPresented }
+    var canShowExport: Bool { !hasEditorSheet && (export.task != nil || (song != nil && current != nil)) }
+    var canShowShorts: Bool { !hasEditorSheet && duration > 0 && current != nil }
+
     func showShorts(projectName: String? = nil) {
-        guard let song, let file = current, duration > 0, shorts == nil else { return }
+        guard canShowShorts, let song, let file = current else { return }
         pause()
         stopAudition()
         shorts = ShortsSession(
@@ -61,9 +65,13 @@ import Observation
             video: export.video)
     }
     func showExport(_ format: ExportSession.Format? = nil) {
-        if let format, export.task == nil { export.format = format }
-        inspectorTab = .export
-        inspector = true
+        guard canShowExport else { return }
+        if export.task == nil {
+            // Keep the selected song from advancing while choosing export options.
+            pause()
+            stopAudition()
+        }
+        export.present(format)
     }
     func time(_ host: Double = CACurrentMediaTime()) -> Double {
         min(playbackEnd, clock?.seconds(at: host) ?? position)

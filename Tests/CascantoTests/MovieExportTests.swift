@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 import Metal
 import Testing
 
@@ -177,12 +178,54 @@ struct MovieExportTests {
         #expect(tracks.count == 1)
     }
 
-    @MainActor @Test func inspectorValidatesCustomSizesWithoutEditingTheProject() {
-        let player = Player()
+    @MainActor @Test func backgroundExportKeepsTheNativeToolbarButtonAndRestoresItsIcon() async throws {
+        _ = NSApplication.shared
+        let controller = StudioWindow(window: NSWindow())
+        defer { controller.close() }
+        let player = Player(output: TestOutput())
+        let file = Example.daybreak.file
+        player.project.files = [file]
+        player.song = try SongDecoder().decode(file)
+        controller.installToolbar(player)
+        let toolbar = try #require(controller.window?.toolbar)
+        let id = NSToolbarItem.Identifier("ExportMovie")
+        let url = URL.temporaryDirectory.appending(path: "\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        player.showExport(.mp4)
+        player.export.start(to: url, for: player, settings: player.settings)
+        player.export.isPresented = false
+
+        // Create an item during export, as when restoring it via Customize Toolbar.
+        let button = try #require(
+            controller.toolbar(toolbar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: true))
+        let action = try #require(button.action)
+        let ring = try #require(button.image)
+        #expect(button.view == nil && ring.isTemplate && button.toolTip?.contains("progress") == true)
+        #expect(controller.validateToolbarItem(button))
+        #expect(NSApp.sendAction(action, to: button.target, from: button))
+        #expect(player.export.isPresented && player.export.destination == url)
+        player.export.isPresented = false
+        player.showExport(.midi)
+        #expect(player.export.format == .mp4 && player.export.destination == url)
+        player.export.cancel()
+        await player.export.task?.value
+        for _ in 0..<50 where button.image === ring { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(player.export.activeProgress == nil && player.export.destination == nil)
+        #expect(button.view == nil && button.action == action && button.image !== ring)
+        #expect(button.image?.accessibilityDescription == "Export")
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor @Test func exportDialogValidatesCustomSizesWithoutEditingTheProject() throws {
+        let player = Player(output: TestOutput())
+        let file = Example.daybreak.file
+        player.project.files = [file]
+        player.song = try SongDecoder().decode(file)
+        player.inspectorTab = .sound
         var edited = false
         player.changed = { _ in edited = true }
         player.showExport()
-        #expect(player.inspector && player.inspectorTab == .export)
+        #expect(player.export.isPresented && !player.inspector && player.inspectorTab == .sound)
         #expect(player.export.video.leadingMargin == 1 && player.export.video.trailingMargin == 2)
         #expect(player.export.video.fadeBackgroundVideo)
         player.export.fadeBackgroundVideo = false

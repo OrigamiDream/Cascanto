@@ -67,6 +67,7 @@ struct ShortsTests {
         let ids = controller.toolbarDefaultItemIdentifiers(toolbar)
         let index = try #require(ids.firstIndex(of: NSToolbarItem.Identifier("AddMIDI")))
         #expect(ids[index - 1] == .space && ids[index - 2].rawValue == "Shorts")
+        #expect(ids[index - 3].rawValue == "ExportMovie" && ids.filter { $0.rawValue == "ExportMovie" }.count == 1)
         let button = try #require(
             controller.toolbar(toolbar, itemForItemIdentifier: ids[index - 2], willBeInsertedIntoToolbar: true))
         #expect(button.image?.isTemplate == true)
@@ -87,6 +88,8 @@ struct ShortsTests {
         document.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("Evening.Study.cascanto")
         source.showShorts(projectName: document.projectName)
         let session = try #require(source.shorts)
+        source.showExport(.midi)
+        #expect(!source.export.isPresented && source.export.format == .mp4)
         #expect(session.design.title == "Evening.Study")
         #expect(session.clip.fps == 24 && session.clip.songStart == 3)
         #expect(session.design.performance == CGSize(width: 1080, height: 810))

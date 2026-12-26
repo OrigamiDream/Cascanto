@@ -7,6 +7,7 @@ struct Studio: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        @Bindable var export = player.export
         VStack(spacing: 0) {
             if let song = player.song {
                 ZStack {
@@ -52,7 +53,10 @@ struct Studio: View {
         } isTargeted: {
             over = $0
         }
-        .playerAlerts(player)
+        .playerAlerts(player, enabled: !export.isPresented)
+        .sheet(isPresented: $export.isPresented) {
+            ExportDialog(player: player, session: export)
+        }
         .sheet(item: $player.shorts) { session in
             ShortsEditor(session: session)
         }
@@ -60,10 +64,10 @@ struct Studio: View {
 }
 
 extension View {
-    @MainActor func playerAlerts(_ player: Player) -> some View {
+    @MainActor func playerAlerts(_ player: Player, enabled: Bool = true) -> some View {
         alert(
             CascantoApp.name,
-            isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })
+            isPresented: Binding(get: { enabled && player.message != nil }, set: { if !$0 { player.message = nil } })
         ) {
             Button("OK") { player.message = nil }
         } message: {
@@ -420,7 +424,7 @@ where Style.RawValue == String {
 }
 
 enum InspectorTab {
-    case roll, score, sound, export
+    case roll, score, sound
 }
 
 struct Inspector: View {
@@ -451,7 +455,6 @@ struct Inspector: View {
                 Text("Roll").tag(InspectorTab.roll)
                 Text("Score").tag(InspectorTab.score)
                 Text("Sound").tag(InspectorTab.sound)
-                if !editingDefaults { Text("Export").tag(InspectorTab.export) }
             }.pickerStyle(.segmented).labelsHidden().padding(14)
             Divider()
             Form {
@@ -459,7 +462,6 @@ struct Inspector: View {
                 case .roll: roll
                 case .score: notation
                 case .sound: sound
-                case .export: ExportInspector(player: player, session: player.export)
                 }
             }.formStyle(.grouped).controlSize(.small)
         }
