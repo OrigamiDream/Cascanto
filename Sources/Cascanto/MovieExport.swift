@@ -23,6 +23,7 @@ struct MovieSettings: Sendable {
     var fps = 60
     var quality = Quality.standard
     var includeAudio = true
+    var audioChannels = AudioChannels.stereo
     var leadingMargin = 1.0
     var trailingMargin = 2.0
     var fadeBackgroundVideo = true
@@ -62,6 +63,7 @@ struct MovieExport: Sendable {
         if let short {
             self.video = MovieSettings(
                 width: ShortsDesign.width, height: ShortsDesign.height, fps: short.clip.fps, quality: video.quality,
+                audioChannels: short.clip.audioChannels,
                 leadingMargin: 0, trailingMargin: 0, fadeBackgroundVideo: false)
         } else {
             self.video = video
@@ -310,6 +312,7 @@ private final class MovieAudio {
     static let rate = 48_000
     let input: AVAssetWriterInput
     let startSample: Int
+    private let outputFormat: AVAudioFormat
     private let silence: AVAudioPCMBuffer
     private let renderer: PerformanceAudio
     private let volume: Float
@@ -317,6 +320,9 @@ private final class MovieAudio {
 
     init(movie: MovieExport, writer: AVAssetWriter, samples: Int) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: Double(Self.rate), channels: 2)!
+        let channels = movie.video.audioChannels
+        outputFormat = AVAudioFormat(
+            standardFormatWithSampleRate: format.sampleRate, channels: AVAudioChannelCount(channels.count))!
         startSample = Int(movie.songStart.value)
         silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))!
         for channel in 0..<2 {
@@ -327,14 +333,14 @@ private final class MovieAudio {
         if let clip = movie.short?.clip {
             envelope = AudioEnvelope(clip: clip, position: movie.position, sampleRate: format.sampleRate)
         } else {
-            envelope = AudioEnvelope(sampleRate: format.sampleRate, count: samples)
+            envelope = AudioEnvelope(sampleRate: format.sampleRate, count: samples, audioChannels: channels)
         }
         volume = Float(movie.settings.volume)
         input = AVAssetWriterInput(
             mediaType: .audio,
             outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Self.rate,
-                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000,
+                AVNumberOfChannelsKey: channels.count, AVEncoderBitRateKey: 96_000 * channels.count,
             ])
         guard writer.canAdd(input) else { throw MovieError(reason: "Couldn’t create the audio track.") }
         writer.add(input)
@@ -349,9 +355,15 @@ private final class MovieAudio {
             presentationTimeStamp: CMTime(value: Int64(sample), timescale: CMTimeScale(Self.rate)),
             decodeTimeStamp: .invalid)
         let buffer = try CMSampleBuffer(
-            dataBuffer: nil, formatDescription: block.format.formatDescription, numSamples: count,
+            dataBuffer: nil, formatDescription: outputFormat.formatDescription, numSamples: count,
             sampleTimings: [timing], sampleSizes: [])
-        try buffer.setDataBuffer(fromAudioBufferList: block.audioBufferList)
+        if outputFormat.channelCount == 1 {
+            // The planar buffers already contain the same mix. Encode just one.
+            var mono = AudioBufferList(mNumberBuffers: 1, mBuffers: block.audioBufferList.pointee.mBuffers)
+            try buffer.setDataBuffer(fromAudioBufferList: &mono)
+        } else {
+            try buffer.setDataBuffer(fromAudioBufferList: block.audioBufferList)
+        }
         return input.append(buffer)
     }
 }

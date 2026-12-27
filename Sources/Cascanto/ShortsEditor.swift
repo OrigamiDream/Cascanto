@@ -34,11 +34,21 @@ import SwiftUI
     var design: ShortsDesign
     private(set) var clip: ShortsClip
     var movie: ShortsMovie { ShortsMovie(clip: clip, design: design) }
+    var audioChannels: AudioChannels {
+        get { clip.audioChannels }
+        set {
+            guard newValue != clip.audioChannels else { return }
+            var selection = clip
+            selection.audioChannels = newValue
+            select(selection, at: player.time())
+        }
+    }
 
     init(song: Song, file: SongFile, title: String, settings: Settings, position: Double, video: MovieSettings) {
         self.song = song
-        let video = video.valid ? video : MovieSettings()
-        let selection = ShortsClip(duration: song.duration, rate: settings.rate, fps: video.fps, position: position)
+        let video = video.valid ? video : MovieSettings(audioChannels: video.audioChannels)
+        var selection = ShortsClip(duration: song.duration, rate: settings.rate, fps: video.fps, position: position)
+        selection.audioChannels = video.audioChannels
         clip = selection
         design = ShortsDesign(video: video, title: title)
         player.project = Project(files: [file], settings: settings)
@@ -285,6 +295,7 @@ private struct DesignForm: View {
                 }
             }
             Section("Audio") {
+                AudioChannelsPicker(selection: $session.audioChannels)
                 fade("Fade in", \.audio.fadeIn, audio: true)
                 fade("Fade out", \.audio.fadeOut, audio: true)
                 if session.player.settings.volume == 0 {

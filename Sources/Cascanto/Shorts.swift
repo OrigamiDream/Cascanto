@@ -22,6 +22,7 @@ struct ShortsClip: Equatable, Sendable {
     }
 
     var audio = Fades()
+    var audioChannels = AudioChannels.stereo
     var video = Fades()
 
     init(duration: Double, rate: Double, fps: Int, position: Double = 0) {

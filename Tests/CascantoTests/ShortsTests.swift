@@ -78,6 +78,7 @@ struct ShortsTests {
         source.position = 3
         source.settings.rate = 1.5
         source.export.fps = 24
+        source.export.audioChannels = .mono
         source.export.resolution = .custom
         source.export.customWidth = "1440"
         source.export.customHeight = "1080"
@@ -92,6 +93,10 @@ struct ShortsTests {
         #expect(!source.export.isPresented && source.export.format == .mp4)
         #expect(session.design.title == "Evening.Study")
         #expect(session.clip.fps == 24 && session.clip.songStart == 3)
+        #expect(session.audioChannels == .mono && session.player.clip?.audioChannels == .mono)
+        session.audioChannels = .stereo
+        #expect(session.movie.clip.audioChannels == .stereo && session.player.clip == session.movie.clip)
+        #expect(source.export.audioChannels == .mono)
         #expect(session.design.performance == CGSize(width: 1080, height: 810))
         #expect(session.player.song?.revision == source.song?.revision)
         session.design.title = "Edited"
@@ -288,6 +293,31 @@ struct ShortsTests {
         #expect(clip.videoOpacity(at: 0) == 1)
     }
 
+    @Test func monoPreviewCentersBothSidesAndKeepsCenteredLevels() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let block = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+        block.frameLength = 4
+        let samples = try #require(block.floatChannelData)
+        let left: [Float] = [1, 0, 0.75, -0.5]
+        let right: [Float] = [0, -1, 0.75, 0.5]
+        samples[0].update(from: left, count: 4)
+        samples[1].update(from: right, count: 4)
+        func channel(_ index: Int) -> [Float] {
+            Array(UnsafeBufferPointer(start: samples[index], count: 4))
+        }
+
+        var clip = ShortsClip(duration: 10, rate: 1, fps: 30)
+        var stereo = AudioEnvelope(clip: clip, position: 3, sampleRate: format.sampleRate)
+        stereo.apply(to: block)
+        #expect(channel(0) == left && channel(1) == right)
+
+        clip.audioChannels = .mono
+        var mono = AudioEnvelope(clip: clip, position: 3, sampleRate: format.sampleRate)
+        mono.apply(to: block)
+        #expect(channel(0) == [0.5, -0.5, 0.75, 0])
+        #expect(channel(1) == channel(0))
+    }
+
     @Test func fadesUseClipTimeAfterSeekingAndSilencePastTheCut() throws {
         var clip = ShortsClip(duration: 10, rate: 2, fps: 30, position: 2)
         clip.moveEnd(to: 60)
@@ -310,7 +340,8 @@ struct ShortsTests {
         #expect(abs(block.floatChannelData![0][0] - 0.5) < 0.001)
     }
 
-    @Test func portraitExportUsesTheSelectionAndBurnsInBothCaptions() async throws {
+    @Test(arguments: AudioChannels.allCases)
+    func portraitExportUsesTheSelectionAndBurnsInBothCaptions(channels: AudioChannels) async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -325,6 +356,7 @@ struct ShortsTests {
         settings.divider = 0
         settings.look.background = Tint(0.1, 0.15, 0.65)
         var clip = ShortsClip(duration: song.duration, rate: 2, fps: 24, position: 1)
+        clip.audioChannels = channels
         clip.audio.fadeOut = 0.1
         clip.video.fadeIn = clip.seconds(4)
         clip.video.fadeOut = clip.seconds(4)
@@ -377,7 +409,7 @@ struct ShortsTests {
             }
         }
         #expect(count == movie.frameCount)
-        let onset = try decoded.soundTimes().first
+        let onset = try decoded.soundTimes(expectedChannels: channels == .mono ? 1 : 2).first
         #expect(abs(onset - 0.25) < 0.01)
     }
 }

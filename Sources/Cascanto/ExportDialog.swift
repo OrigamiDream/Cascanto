@@ -31,6 +31,7 @@ import UniformTypeIdentifiers
     var fps = 60
     var quality = MovieSettings.Quality.standard
     var includeAudio = true
+    var audioChannels = MovieSettings().audioChannels
     var leadingMargin = MovieSettings().leadingMargin
     var trailingMargin = MovieSettings().trailingMargin
     var fadeBackgroundVideo = MovieSettings().fadeBackgroundVideo
@@ -44,7 +45,7 @@ import UniformTypeIdentifiers
         MovieSettings(
             width: resolution == .custom ? Int(customWidth) ?? 0 : resolution.width,
             height: resolution == .custom ? Int(customHeight) ?? 0 : resolution.rawValue,
-            fps: fps, quality: quality, includeAudio: includeAudio,
+            fps: fps, quality: quality, includeAudio: includeAudio, audioChannels: audioChannels,
             leadingMargin: leadingMargin, trailingMargin: trailingMargin, fadeBackgroundVideo: fadeBackgroundVideo)
     }
 
@@ -183,7 +184,11 @@ struct ExportDialog: View {
 
     @ViewBuilder private var formatSummary: some View {
         if session.format == .mp4 {
-            Text(session.includeAudio ? "H.264 video with stereo AAC audio" : "H.264 video without audio")
+            if session.includeAudio {
+                Text("H.264 video with \(session.audioChannels.rawValue.lowercased()) AAC audio")
+            } else {
+                Text("H.264 video without audio")
+            }
         } else if player.song?.written != nil {
             Text("Standard MIDI with one track per staff.")
         } else if player.current?.edits != nil {
@@ -217,6 +222,8 @@ struct ExportDialog: View {
                 ForEach(MovieSettings.Quality.allCases, id: \.self) { Text($0.rawValue) }
             }
             Toggle("Include audio", isOn: $session.includeAudio)
+            AudioChannelsPicker(selection: $session.audioChannels)
+                .disabled(!session.includeAudio)
             if session.includeAudio && player.settings.volume == 0 {
                 Label("Volume is muted in Sound.", systemImage: "speaker.slash")
                     .foregroundStyle(.secondary)
@@ -260,6 +267,18 @@ struct ExportDialog: View {
     }
 }
 
+struct AudioChannelsPicker: View {
+    @Binding var selection: AudioChannels
+
+    var body: some View {
+        Picker("Audio channels", selection: $selection) {
+            ForEach(AudioChannels.allCases, id: \.self) { Text($0.rawValue) }
+        }
+        .pickerStyle(.segmented)
+        .help("Mono blends the left and right channels. Stereo keeps them separate.")
+    }
+}
+
 /// Interpolate the form's layout height so the native sheet follows each frame.
 /// Animating the insertion of the form alone snaps the window to its final size.
 private struct VideoOptionsReveal: ViewModifier, Animatable {
@@ -272,7 +291,7 @@ private struct VideoOptionsReveal: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let margin: CGFloat = 18
-        let formHeight: CGFloat = 462
+        let formHeight: CGFloat = 500
         if expansion > 0 {
             content
                 .frame(height: formHeight)

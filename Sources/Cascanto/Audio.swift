@@ -144,14 +144,23 @@ private final class PCMStream: @unchecked Sendable {
     }
 }
 
-/// Apply the same sample-accurate envelope before live buffering and MP4
+enum AudioChannels: String, CaseIterable, Sendable {
+    case mono = "Mono"
+    case stereo = "Stereo"
+
+    var count: Int { self == .mono ? 1 : 2 }
+}
+
+/// Apply the same mix and sample-accurate envelope before live buffering and MP4
 /// encoding. Silence past the cut even if the device requests another block.
 struct AudioEnvelope {
+    private let audioChannels: AudioChannels
     private var offset: Int
     private let count: Int
     private var leading: Int, trailing: Int
 
-    init(sampleRate: Double, count: Int) {
+    init(sampleRate: Double, count: Int, audioChannels: AudioChannels) {
+        self.audioChannels = audioChannels
         self.count = count
         offset = 0
         leading = 0
@@ -160,7 +169,9 @@ struct AudioEnvelope {
     }
 
     init(clip: ShortsClip, position: Double, sampleRate: Double) {
-        self.init(sampleRate: sampleRate, count: Int((clip.duration * sampleRate).rounded()))
+        self.init(
+            sampleRate: sampleRate, count: Int((clip.duration * sampleRate).rounded()),
+            audioChannels: clip.audioChannels)
         offset = Int(((position - clip.songStart) / clip.rate * sampleRate).rounded())
         leading = Int((min(clip.audio.fadeIn, clip.duration) * sampleRate).rounded())
         trailing = max(trailing, Int((min(clip.audio.fadeOut, clip.duration) * sampleRate).rounded()))
@@ -169,8 +180,17 @@ struct AudioEnvelope {
     mutating func apply(to buffer: AVAudioPCMBuffer, volume: Float = 1) {
         let length = Int(buffer.frameLength)
         defer { offset += length }
-        guard volume != 1 || offset < leading || offset + length > count - trailing else { return }
         let channels = buffer.floatChannelData!
+        // The live output is always stereo. Center both sides of the instrument
+        // at equal gain, even in blocks where no fade or volume adjustment is due.
+        if audioChannels == .mono {
+            for i in 0..<length {
+                let sample = (channels[0][i] + channels[1][i]) * 0.5
+                channels[0][i] = sample
+                channels[1][i] = sample
+            }
+        }
+        guard volume != 1 || offset < leading || offset + length > count - trailing else { return }
         for i in 0..<length {
             let index = offset + i
             let remaining = count - index - 1
