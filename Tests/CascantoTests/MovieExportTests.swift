@@ -40,7 +40,8 @@ struct MovieExportTests {
         #expect(count() == 15)
     }
 
-    @Test func exportsBothRegionsAndSynchronizedSoundAtPlaybackSpeed() async throws {
+    @Test(arguments: AudioChannels.allCases)
+    func exportsBothRegionsAndSynchronizedSoundAtPlaybackSpeed(channels: AudioChannels) async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -51,7 +52,8 @@ struct MovieExportTests {
         settings.repeatSong = true
         settings.look.background = Tint(0.02, 0.08, 0.35)
         settings.look.trailLength = 1.5
-        let video = MovieSettings(width: 640, height: 360, fps: 24, leadingMargin: 1.5, trailingMargin: 0.5)
+        let video = MovieSettings(
+            width: 640, height: 360, fps: 24, audioChannels: channels, leadingMargin: 1.5, trailingMargin: 0.5)
         try await MovieExport(song: phrase(), settings: settings, video: video).write(to: url)
         let asset = AVURLAsset(url: url)
         let movies = try await asset.loadTracks(withMediaType: .video)
@@ -99,7 +101,7 @@ struct MovieExportTests {
             frame += 1
         }
         #expect(frame == 91)
-        let (onset, lastSound) = try decoded.soundTimes()
+        let (onset, lastSound) = try decoded.soundTimes(expectedChannels: channels == .mono ? 1 : 2)
         #expect(abs(onset - (video.leadingMargin + 0.25 / settings.rate)) < 0.01)
         #expect(lastSound > 2.55)
     }
@@ -226,6 +228,12 @@ struct MovieExportTests {
         player.changed = { _ in edited = true }
         player.showExport()
         #expect(player.export.isPresented && !player.inspector && player.inspectorTab == .sound)
+        #expect(player.export.video.audioChannels == .stereo)
+        player.export.audioChannels = .mono
+        player.export.includeAudio = false
+        #expect(!player.export.video.includeAudio)
+        player.export.includeAudio = true
+        #expect(player.export.video.audioChannels == .mono)
         #expect(player.export.video.leadingMargin == 1 && player.export.video.trailingMargin == 2)
         #expect(player.export.video.fadeBackgroundVideo)
         player.export.fadeBackgroundVideo = false
@@ -282,18 +290,20 @@ struct DecodedMovie {
         try #require(reader.startReading())
     }
 
-    func soundTimes() throws -> (first: Double, last: Double) {
+    func soundTimes(expectedChannels: Int) throws -> (first: Double, last: Double) {
         var first: Double?
         var last = 0.0
         while let buffer = samples.copyNextSampleBuffer() {
             try buffer.withAudioBufferList { list, _ in
+                let channels = Int(list[0].mNumberChannels)
+                try #require(channels == expectedChannels)
                 let values = UnsafeBufferPointer<Int16>(list[0])
                 let start = buffer.presentationTimeStamp.seconds
                 if first == nil, let i = values.firstIndex(where: { abs(Int($0)) > 80 }) {
-                    first = start + Double(i / 2) / 48_000
+                    first = start + Double(i / channels) / 48_000
                 }
                 if let i = values.lastIndex(where: { abs(Int($0)) > 80 }) {
-                    last = start + Double(i / 2) / 48_000
+                    last = start + Double(i / channels) / 48_000
                 }
             }
         }
