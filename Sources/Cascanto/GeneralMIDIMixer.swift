@@ -14,7 +14,6 @@ final class GeneralMIDIMixer: PCMRenderer {
         let frame: Int
         let status, a, b: UInt8
         var patch: SoundFontProgram.ID?
-        var fallback = false
 
         var order: Int {
             switch status >> 4 {
@@ -42,7 +41,7 @@ final class GeneralMIDIMixer: PCMRenderer {
                 while next < events.count, events[next].frame <= frame + offset {
                     let event = events[next]
                     if let patch = event.patch {
-                        synth.select(patch, channel: event.status & 15, fallback: event.fallback)
+                        synth.select(patch, channel: event.status & 15)
                     }
                     synth.send(event.status, event.a, event.b)
                     next += 1
@@ -58,8 +57,10 @@ final class GeneralMIDIMixer: PCMRenderer {
     private let scratch: AVAudioPCMBuffer
     private var frame = 0
 
-    init(song: Song, position: Double, format: AVAudioFormat, settings: Settings, instruments: SoundFontEnsemble) throws
-    {
+    init(
+        song: Song, position: Double, format: AVAudioFormat, settings: Settings, instruments: SoundFontEnsemble,
+        checkCancellation: () throws -> Void
+    ) throws {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
         else { throw CocoaError(.featureUnsupported) }
         scratch = buffer
@@ -67,43 +68,49 @@ final class GeneralMIDIMixer: PCMRenderer {
         let warmup = min(max(0, Int((position * slope).rounded())), Int(format.sampleRate * 0.3))
         let origin = position - Double(warmup) / slope
         func at(_ time: Double) -> Int { Int(((time - position) * slope).rounded()) + warmup }
-        var events = [Int: [Event]]()
+        // Each active (port, bank) gets a synth. Keep both edges of a
+        // strike together even when its channel changes banks mid-note.
+        struct Destination: Hashable {
+            let port, bank: Int
+        }
+        var events = [Destination: [Event]]()
+        var destinations = [Int: Set<Destination>]()
         func add(_ strike: PianoPerformance.Strike) {
             let start = at(strike.start)
             let end = max(start + 1, at(strike.end))
             guard end > 0 else { return }
-            let patch = instruments.patch(route: strike.route, at: strike.start)
-            let primary = instruments.patches.contains(patch)
-            // sfizz already plays program zero when an SFZ bank is selected.
-            guard instruments.bank != nil || !primary else { return }
+            let instrument = instruments.instrument(route: strike.route, at: strike.start)
+            guard let bank = instrument.bankIndex else { return }  // Rendered by sfizz.
             let channel = UInt8(strike.channel)
-            let port = MIDIRoute.port(strike.route)
+            let destination = Destination(port: MIDIRoute.port(strike.route), bank: bank)
+            destinations[strike.route, default: []].insert(destination)
             let key = UInt8(strike.pitch)
             let velocity = UInt8(max(1, min(127, Double(strike.velocity) * settings.velocity)))
-            events[port, default: []].append(
+            events[destination, default: []].append(
                 Event(
                     frame: start, status: 0x90 | channel, a: key, b: velocity,
-                    patch: patch, fallback: !primary && instruments.bank != nil))
-            events[port, default: []].append(Event(frame: end, status: 0x80 | channel, a: key, b: 0))
+                    patch: instrument.program.id))
+            events[destination, default: []].append(Event(frame: end, status: 0x80 | channel, a: key, b: 0))
         }
         for strike in song.audio.held(at: origin) { add(strike) }
         let first = song.audio.strikes.boundary { $0.start >= origin }
-        for strike in song.audio.strikes[first...] { add(strike) }
+        for index in first..<song.audio.strikes.count {
+            if index.isMultiple(of: 8192) { try checkCancellation() }
+            add(song.audio.strikes[index])
+        }
         for c in song.playbackControls {
-            let port = Int(c.port)
-            guard events[port] != nil else { continue }
+            guard let targets = destinations[c.route] else { continue }
             // Gates include the sustain pedal. Bank and program choices
             // are resolved at each attack, including notes held on a seek.
             if c.status >> 4 == 12 || (c.status >> 4 == 11 && [0, 32, 64].contains(c.a)) { continue }
-            events[port]!.append(Event(frame: at(song.map.seconds(c.tick)), status: c.status, a: c.a, b: c.b))
+            let event = Event(frame: at(song.map.seconds(c.tick)), status: c.status, a: c.a, b: c.b)
+            for target in targets { events[target]!.append(event) }
         }
-        if let bank = instruments.bank ?? instruments.systemBank {
-            for port in events.keys.sorted() {
-                try Task.checkCancellation()
-                let fallback = instruments.bank == nil ? nil : instruments.systemBank
-                let synth = try PolyphoneSynth(bank: bank, fallback: fallback, rate: format.sampleRate, voices: 512)
-                ports.append(Port(synth: synth, events: events[port]!))
-            }
+        for target in events.keys.sorted(by: { ($0.port, $0.bank) < ($1.port, $1.bank) }) {
+            try checkCancellation()
+            let bank = instruments.catalog.banks[target.bank]
+            let synth = try PolyphoneSynth(bank: bank, rate: format.sampleRate, voices: 512)
+            ports.append(Port(synth: synth, events: events[target]!))
         }
         while frame < warmup {
             render(scratch, count: min(PerformanceAudio.chunk, warmup - frame))
@@ -147,62 +154,32 @@ extension SoundFontProgram.ID {
     }
 }
 
-/// Resolve each patch at the original attack time. Missing programs play
-/// through the system DLS file, using the same Polyphone engine.
+/// Resolve each patch at the original attack time, including on a seek.
 final class SoundFontEnsemble {
     typealias Patch = SoundFontProgram.ID
-    let bank: PolyphoneBank?
-    let patches: Set<Patch>
-    private(set) var systemBank: PolyphoneBank?
-    private var changes = [Int: [(time: Double, patch: Patch)]]()
+    let catalog: SoundFontCatalog
+    private var changes = [Int: [(time: Double, instrument: SoundFontCatalog.Instrument)]]()
 
-    init(bank: PolyphoneBank?, song: Song, overrides: [Int: SoundFontProgram.ID]) throws {
-        self.bank = bank
-        patches = bank.map { Set($0.programs.map(\.id)) } ?? [.standard(channel: 0)]
-        let available = patches
-        var systemPatches: Set<Patch>?
-
-        func resolve(_ id: Patch, channel: Int) throws -> Patch {
-            if id.percussion == MIDIRoute.percussion(channel), available.contains(id) { return id }
-            // SoundFonts expose variations as an LSB. GS files often send that
-            // same bank number in CC0, and channel 10 defaults to the drum bank.
-            let base = Patch.standard(channel: channel, program: id.program)
-            var variation = base
-            variation.lsb = id.lsb == 0 && id.msb < 120 ? id.msb : id.lsb
-            if available.contains(variation) { return variation }
-            if available.contains(base) { return base }
-            if bank?.file == PianoBank.system.url { return .standard(channel: channel) }
-            let system: Set<Patch>
-            if let systemPatches {
-                system = systemPatches
-            } else {
-                let fallback = try PolyphoneBank(file: PianoBank.system.url)
-                systemBank = fallback
-                system = Set(fallback.programs.map(\.id))
-                systemPatches = system
-            }
-            if system.contains(variation) { return variation }
-            return system.contains(base) ? base : .standard(channel: channel)
-        }
-
+    init(catalog: SoundFontCatalog, song: Song, overrides: [Int: Patch]) throws {
+        self.catalog = catalog
         var pending = [Int: Patch]()
         for ch in song.midiChannels {
             let patch = Patch.standard(channel: ch)
             pending[ch] = patch
-            changes[ch] = [(0, try resolve(overrides[ch] ?? patch, channel: ch))]
+            changes[ch] = [(0, try catalog.resolve(overrides[ch] ?? patch, channel: ch))]
         }
         for event in song.controls {
             let ch = event.route
             guard overrides[ch] == nil, var patch = pending[ch] else { continue }
             if patch.receive(event) {
-                changes[ch, default: []].append((song.map.seconds(event.tick), try resolve(patch, channel: ch)))
+                changes[ch, default: []].append((song.map.seconds(event.tick), try catalog.resolve(patch, channel: ch)))
             }
             pending[ch] = patch
         }
     }
 
-    func patch(route: Int, at time: Double) -> SoundFontProgram.ID {
+    func instrument(route: Int, at time: Double) -> SoundFontCatalog.Instrument {
         let timeline = changes[route]!
-        return timeline[timeline.boundary { $0.time > time } - 1].patch
+        return timeline[timeline.boundary { $0.time > time } - 1].instrument
     }
 }

@@ -118,6 +118,27 @@ import Testing
         #expect(project.settings.bankChoice == .file(piano))
     }
 
+    @Test func priorityDragPreviewsDisplacementAndCommitsOneMove() throws {
+        defer { store.removePersistentDomain(forName: suite) }
+        let files = ["Piano.sfz", "Strings.sf3", "Drums.sf2", "Bass.dls"].map { URL(filePath: "/tmp/" + $0) }
+        let preferences = Preferences(store: store)
+        let preview = preferences.makePreview()
+        preview.settings.soundFontPriority = files
+        let down = SoundFontDrag(source: 0, count: 4, translation: 70, rowHeight: 32)
+        #expect(down.destination == 2)
+        #expect(files.indices.map(down.offset) == [70, -32, -32, 0])
+        #expect(preferences.newProject().settings.soundFontPriority == files)
+        preview.settings.moveSoundFont(files[0], to: down.destination)
+        #expect(preferences.newProject().settings.soundFontPriority == [files[1], files[2], files[0], files[3]])
+
+        let up = SoundFontDrag(source: 2, count: 4, translation: -100, rowHeight: 32)
+        #expect(up.destination == 0)
+        #expect(files.indices.map(up.offset) == [32, 32, -64, 0])
+        preview.settings.moveSoundFont(files[0], to: up.destination)
+        #expect(preferences.newProject().settings.soundFontPriority == files)
+        #expect(SoundFontDrag(source: 1, count: 4, translation: 10, rowHeight: 32).destination == 1)
+    }
+
     @Test func differentBanksWithTheSameNameNeverOverwriteAnExistingCopy() async throws {
         defer { store.removePersistentDomain(forName: suite) }
         let manager = FileManager.default

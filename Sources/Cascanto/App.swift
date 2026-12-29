@@ -352,7 +352,7 @@ final class Documents: NSDocumentController, NSWindowDelegate {
             item.keyEquivalentModifierMask = mods
         }
         action(file, "Add Songs to Playlist…", 10, "p")
-        action(file, "Choose SoundFont…", 9, "d")
+        action(file, "Add SoundFonts…", 9, "d")
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(withTitle: "Save", action: #selector(NSDocument.save(_:)), keyEquivalent: "s")

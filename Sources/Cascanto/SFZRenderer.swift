@@ -133,25 +133,19 @@ final class SFZRenderer: PCMRenderer {
 
     private var parts = [Part]()
     private let scratch: AVAudioPCMBuffer
-    private var fallback: GeneralMIDIMixer?
+    private var polyphone: GeneralMIDIMixer?
     private var frame: Int
     private var tempos: [(frame: Int, bpm: Float)]
     private var nextTempo = 0
 
     init(
         song: Song, position: Double, format: AVAudioFormat, settings: Settings, file: URL,
-        checkCancellation: @Sendable () throws -> Void
+        instruments: SoundFontEnsemble?, checkCancellation: @Sendable () throws -> Void
     ) throws {
         guard
             let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
         else { throw CocoaError(.featureUnsupported) }
         self.scratch = scratch
-        let ensemble = settings.usesGeneralMIDI(for: song)
-        guard ensemble || settings.preset == 0 else { throw CocoaError(.fileReadCorruptFile) }
-        let instruments =
-            ensemble
-            ? try SoundFontEnsemble(
-                bank: nil, song: song, overrides: settings.channelPrograms) : nil
         let slope = format.sampleRate / settings.rate
         func at(_ time: Double) -> Int { Int(((time - position) * slope).rounded()) }
         // Reconstruct a short history of envelopes, pedal lifts and effects.
@@ -161,20 +155,19 @@ final class SFZRenderer: PCMRenderer {
         tempos = song.map.values.map { (at($0.seconds), Float($0.bpm * settings.rate)) }
         var automation = [Int: [Event]]()
         for c in song.playbackControls {
-            if ensemble && c.status >> 4 == 12 { continue }
+            if instruments != nil && c.status >> 4 == 12 { continue }
             automation[c.route, default: []].append(
                 Event(frame: at(song.map.seconds(c.tick)), status: c.status >> 4, a: c.a, b: c.b))
         }
         var byControls = [[Event]: Int]()
         var routes = [Int: Int]()
         var events = [[Event]]()
-        var needsFallback = false
-        let piano = SoundFontProgram.ID.standard(channel: 0)
+        var needsPolyphone = false
         for (index, note) in song.notes.enumerated() {
             if index.isMultiple(of: 8192) { try checkCancellation() }
             if at(song.audio.strikes[index].end) <= -warmup { continue }
-            if let instruments, instruments.patch(route: note.route, at: note.start) != piano {
-                needsFallback = true
+            if instruments?.instrument(route: note.route, at: note.start).bankIndex != nil {
+                needsPolyphone = true
                 continue
             }
             if routes[note.route] == nil {
@@ -199,21 +192,22 @@ final class SFZRenderer: PCMRenderer {
             try checkCancellation()
             renderSFZ(scratch, count: min(-frame, PerformanceAudio.chunk))
         }
-        if needsFallback, let instruments {
-            fallback = try GeneralMIDIMixer(
-                song: song, position: position, format: format, settings: settings, instruments: instruments)
+        if needsPolyphone, let instruments {
+            polyphone = try GeneralMIDIMixer(
+                song: song, position: position, format: format, settings: settings, instruments: instruments,
+                checkCancellation: checkCancellation)
         }
     }
 
     func render(_ buffer: AVAudioPCMBuffer) throws {
-        fallback?.render(buffer)
+        polyphone?.render(buffer)
         renderSFZ(buffer, count: Int(buffer.frameCapacity))
     }
 
     private func renderSFZ(_ buffer: AVAudioPCMBuffer, count: Int) {
         let limit = frame + count
         buffer.frameLength = AVAudioFrameCount(count)
-        if parts.isEmpty && fallback == nil {
+        if parts.isEmpty && polyphone == nil {
             for ch in 0..<2 { buffer.floatChannelData![ch].update(repeating: 0, count: count) }
         }
         let firstTempo = nextTempo
@@ -221,7 +215,7 @@ final class SFZRenderer: PCMRenderer {
         for (index, part) in parts.enumerated() {
             let synth = part.sampler.handle
             var tempo = firstTempo
-            let add = fallback != nil || index > 0
+            let add = polyphone != nil || index > 0
             let output = add ? scratch : buffer
             output.frameLength = AVAudioFrameCount(count)
             // Split at MIDI edges. sfizz updates sustain and key switches

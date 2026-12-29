@@ -65,7 +65,7 @@ struct SFZTests {
         try manager.removeItem(at: source)
         let restored = Preferences(store: store, soundFontDirectory: library)
         #expect(restored.soundFonts == [first, second, changed])
-        let programs = try await restored.soundFontLibrary.availablePrograms(first)
+        let programs = try await restored.soundFontLibrary.availablePrograms([first])
         #expect(programs.map(\.id) == [.standard(channel: 0)])
         #expect(programs.first?.name == "Grand")
         let portable = try String(contentsOf: first, encoding: .utf8)
@@ -364,6 +364,52 @@ struct SFZTests {
         #expect(peak(mixed.left.suffix(4096)) > 0.0001)
     }
 
+    @Test func priorityMixesSFZAndMultipleBanksWithoutDoublingPrograms() throws {
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let piano = try preset("<region> key=60 sample=*sine volume=-10")
+        let loop = try #require(Bundle.module.url(forResource: "Loop", withExtension: "sf3"))
+        let jv = PianoBank.jv1080.url
+        var settings = piano
+        settings.soundFontPriority += [jv, loop]
+        settings.instruments = .generalMIDI
+
+        // Each bank has program zero. Only the SFZ should sound on channel 1.
+        // Channel 2 needs JV's program 1, channel 3 and drums need the SF3.
+        let controls = [Change(tick: 0, status: 0xc1, a: 1, b: 0), Change(tick: 0, status: 0xc2, a: 40, b: 0)]
+        let notes = [UInt8(1), 2, 9].map {
+            Note(tick: 0, off: 1000, pitch: 60, track: 0, channel: $0, velocity: 50)
+        }
+        let mix = try render(settings, pitch: 60, controls: controls, extra: notes).left
+        var expected = try render(piano, pitch: 60).left
+        for (index, note) in notes.enumerated() {
+            var solo = Settings()
+            solo.soundFont = index == 0 ? jv : loop
+            solo.instruments = .generalMIDI
+            // Mute the helper's channel 1, leaving just one reference voice.
+            let mute = Change(tick: 0, status: 0xb0, a: 7, b: 0)
+            let part = try render(solo, pitch: 60, controls: [mute] + controls, extra: [note]).left
+            #expect(peak(part) > 0.001)
+            for i in expected.indices { expected[i] += part[i] }
+        }
+        #expect(zip(mix, expected).allSatisfy { abs($0 - $1) < 0.0001 })
+
+        var reference = Settings()
+        reference.soundFont = loop
+        reference.instruments = .generalMIDI
+        let first = try render(settings, pitch: 60).left
+        settings.soundFontPriority.swapAt(0, 2)
+        let reordered = try render(settings, pitch: 60).left
+        #expect(reordered != first)
+        #expect(try reordered == render(reference, pitch: 60).left)
+        settings.soundFontPriority.swapAt(0, 2)
+        settings.instruments = .single
+        reference.instruments = .single
+        settings.preset = 40
+        reference.preset = 40
+        #expect(try render(settings, pitch: 60).left == render(reference, pitch: 60).left)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CASCANTO_TEST_SFZ_SOURCE"] != nil))
     func originalPianoFolderImportsAndPlays() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_SFZ_SOURCE"])
@@ -431,6 +477,7 @@ struct SFZTests {
         #expect(SoundFontLibrary.accepts(source))
         let result = await preferences.addSoundFonts([source])
         #expect(result.files.count == 2 && result.files.contains(prior))
+        #expect(result.selections == [prior])
         #expect(result.failures.count == 1 && result.failures[0].contains("Broken.sfz"))
         #expect(await preferences.addSoundFonts([source]).files == result.files)
         try manager.removeItem(at: source)
@@ -450,9 +497,10 @@ struct SFZTests {
 
         let preview = restored.makePreview()
         preview.settings.bankChoice = .file(preset)
+        preview.settings.soundFontPriority.append(result.files[1])
         let reopened = Preferences(store: store, soundFontDirectory: library)
         #expect(reopened.makePreview().settings.bankChoice == .file(prior))
-        #expect(reopened.newProject().settings.bankChoice == .file(prior))
+        #expect(reopened.newProject().settings.soundFontPriority == result.files)
 
         restored.removeSoundFont(prior)
         #expect(restored.soundFontTree.first?.children?.map(\.name) == ["Electric.SF2"])

@@ -56,9 +56,9 @@ struct AudioTests {
     }
 
     @Test func polyphonePreservesSavedInstrumentIdentifiers() throws {
-        let piano = try SoundFontLibrary.programs(in: PianoBank.jv1080.url)
+        let piano = try SoundFontCatalog(files: [PianoBank.jv1080.url]).programs
         #expect(Set(piano.map(\.id)) == Set((0..<6).map { SoundFontProgram.ID(msb: 121, lsb: 0, program: UInt8($0)) }))
-        let system = try SoundFontLibrary.programs(in: PianoBank.system.url)
+        let system = try SoundFontCatalog(files: [PianoBank.system.url]).programs
         let ids = Set(system.map(\.id))
         #expect(ids.count == system.count)
         #expect(ids.contains(SoundFontProgram.ID(msb: 121, lsb: 0, program: 73)))
@@ -378,7 +378,7 @@ struct AudioTests {
     @Test func bundledPianoCoversAllMIDIKeys() throws {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let bank = try PianoSamples(format: format)
-        try bank.load(file: Settings().resolvedSoundFont, program: 0)
+        try bank.load(bank: PolyphoneBank(file: Settings().resolvedSoundFont), program: 0)
         for pitch in 0..<128 {
             let key = try bank.sample(pitch: pitch, velocity: 95, frames: 6_000)
             #expect(key.left.count == 6_000 && key.right.count == 6_000)
@@ -844,6 +844,30 @@ extension AudioTests {
         }
     }
 
+    @Test func secondaryBankFollowsEarlierControllersAndHeldProgramsOnSeek() async throws {
+        let loop = try #require(Bundle.module.url(forResource: "Loop", withExtension: "sf3"))
+        let out = try OfflinePiano()
+        let score = try Song(
+            id: UUID(), ppq: 500, tracks: 1,
+            notes: [
+                Note(tick: 0, off: 200, pitch: 60, track: 0, channel: 0, velocity: 75),
+                Note(tick: 1000, off: 3000, pitch: 60, track: 0, channel: 0, velocity: 75),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [],
+            controls: [
+                Change(tick: 400, status: 0xb0, a: 7, b: 0),
+                Change(tick: 900, status: 0xc0, a: 40, b: 0),
+                Change(tick: 1050, status: 0xc0, a: 0, b: 0),
+                Change(tick: 1800, status: 0xb0, a: 7, b: 100),
+            ])
+        var settings = Settings()
+        settings.soundFontPriority = [PianoBank.jv1080.url, loop]
+        let muted = try await out.render(score, at: 1.4, settings: settings, seconds: 0.2)
+        #expect(muted.max()! < 0.0001)
+        let resumed = try await out.render(score, at: 2.2, settings: settings, seconds: 0.25, signed: true)
+        let cycles = zip(resumed, resumed.dropFirst()).filter { $0.0 <= 0 && $0.1 > 0 }.count
+        #expect(abs(cycles - 200) <= 2)  // 800 Hz program 40 on the second bank.
+    }
+
     @Test func unavailableEnsembleBankDoesNotSilentlyPlaySystemSounds() async throws {
         var settings = Settings()
         settings.instruments = .generalMIDI
@@ -857,7 +881,7 @@ extension AudioTests {
     func customGeneralMIDIBankPlaysDistinctMelodiesAndDrums() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["CASCANTO_TEST_GM_SOUNDFONT"])
         let url = URL(fileURLWithPath: path)
-        let programs = try await Preferences.shared.soundFontLibrary.availablePrograms(url)
+        let programs = try await Preferences.shared.soundFontLibrary.availablePrograms([url])
         let kits = programs.filter(\.id.percussion).count
         print("General MIDI bank \(url.lastPathComponent) has \(programs.count) presets including \(kits) kits")
         let out = try OfflinePiano()

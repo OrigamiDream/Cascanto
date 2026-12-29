@@ -47,21 +47,16 @@ final class PianoSamples {
         self.output = output
     }
 
-    func load(file: URL, program: Int) throws {
+    func load(bank: PolyphoneBank, program: Int) throws {
         guard (0...127).contains(program) else { throw CocoaError(.fileReadCorruptFile) }
         let patch = SoundFontProgram.ID.standard(channel: 0, program: UInt8(program))
-        guard file != bank?.file || patch != self.patch else { return }
-        if bank?.file != file {
-            synth = nil
-            self.patch = nil
-            bank = nil
-            bank = try PolyphoneBank(file: file)
-        }
-        guard let bank, bank.programs.contains(where: { $0.id == patch }) else {
+        guard bank !== self.bank || patch != self.patch else { return }
+        guard bank.programs.contains(where: { $0.id == patch }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let synth = try PolyphoneSynth(bank: bank, rate: output.format.sampleRate, voices: 64)
         synth.select(patch, channel: 0)
+        self.bank = bank
         self.synth = synth
         self.patch = patch
         slots = [Slot](repeating: Slot(), count: slots.count)

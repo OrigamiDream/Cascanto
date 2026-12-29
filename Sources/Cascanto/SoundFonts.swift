@@ -17,6 +17,74 @@ struct SoundFontProgram: Identifiable, Sendable {
     let name: String
 }
 
+/// One ordered catalog for the channel menus, single-instrument playback
+/// and MIDI program changes. Sample data is loaded only for banks in use.
+final class SoundFontCatalog {
+    typealias Patch = SoundFontProgram.ID
+    struct Instrument {
+        let program: SoundFontProgram
+        // SFZ maps all occupy melodic program zero. At most one can win.
+        let bankIndex: Int?
+    }
+
+    let files: [URL]
+    private(set) var banks = [PolyphoneBank]()
+    private(set) var sfzFile: URL?
+    private var selected = [Patch: Instrument]()
+    private var system: [Patch: Instrument]?
+
+    init(files: [URL], checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws {
+        self.files = files
+        for file in files {
+            try checkCancellation()
+            if file.pathExtension.lowercased() == "sfz" {
+                guard FileManager.default.isReadableFile(atPath: file.path) else {
+                    throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
+                }
+                let piano = Patch.standard(channel: 0)
+                guard selected[piano] == nil else { continue }
+                sfzFile = file
+                let program = SoundFontProgram(id: piano, name: file.deletingPathExtension().lastPathComponent)
+                selected[piano] = Instrument(program: program, bankIndex: nil)
+            } else {
+                let entries = try open(file)
+                if file == PianoBank.system.url { system = entries }
+                selected.merge(entries) { first, _ in first }
+            }
+        }
+    }
+
+    private func open(_ file: URL) throws -> [Patch: Instrument] {
+        let bank = try PolyphoneBank(file: file)
+        let index = banks.count
+        banks.append(bank)
+        return Dictionary(
+            uniqueKeysWithValues: bank.programs.map {
+                ($0.id, Instrument(program: $0, bankIndex: index))
+            })
+    }
+
+    var programs: [SoundFontProgram] {
+        selected.values.map(\.program).sorted {
+            ($0.id.msb, $0.id.lsb, $0.id.program) < ($1.id.msb, $1.id.lsb, $1.id.program)
+        }
+    }
+
+    func resolve(_ id: Patch, channel: Int) throws -> Instrument {
+        // Use the MIDI route to distinguish kits from melodic presets. GS
+        // files often send the SoundFont variation in CC0 instead of CC32.
+        let base = Patch.standard(channel: channel, program: id.program)
+        var variation = base
+        variation.lsb = id.lsb == 0 && id.msb < 120 ? id.msb : id.lsb
+        if let match = selected[variation] ?? selected[base] { return match }
+        if system == nil { system = try open(PianoBank.system.url) }
+        guard let match = system?[variation] ?? system?[base] ?? system?[.standard(channel: channel)] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return match
+    }
+}
+
 /// Serialize imports so two projects can never choose the same destination for different banks.
 actor SoundFontLibrary {
     static let defaultDirectory = URL.applicationSupportDirectory.appending(
@@ -26,14 +94,17 @@ actor SoundFontLibrary {
 
     init(directory: URL) { self.directory = directory }
 
-    @MainActor static func choose(multiple: Bool) -> [URL] {
+    @MainActor static func choose(forPlayback: Bool = false) -> [URL] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
-        panel.allowsMultipleSelection = multiple
-        panel.message = "Choose SoundFont files or a folder to keep its presets together."
-        panel.prompt = multiple ? "Add" : "Add and Use"
+        panel.allowsMultipleSelection = true
+        panel.message =
+            forPlayback
+            ? "Add files in priority order. For folders, only the first preset is selected for playback."
+            : "Choose SoundFont files or a folder to keep its presets together."
+        panel.prompt = forPlayback ? "Add and Use" : "Add"
         return panel.runModal() == .OK ? panel.urls : []
     }
 
@@ -121,18 +192,8 @@ actor SoundFontLibrary {
         return grouped
     }
 
-    static func programs(in file: URL) throws -> [SoundFontProgram] {
-        if file.pathExtension.lowercased() == "sfz" {
-            _ = try SFZSampler(file: file)
-            return [SoundFontProgram(id: .standard(channel: 0), name: file.deletingPathExtension().lastPathComponent)]
-        }
-        return try PolyphoneBank(file: file).programs
-    }
-
-    func availablePrograms(_ url: URL) throws -> [SoundFontProgram] {
-        try Self.programs(in: url).sorted {
-            ($0.id.msb, $0.id.lsb, $0.id.program) < ($1.id.msb, $1.id.lsb, $1.id.program)
-        }
+    func availablePrograms(_ files: [URL]) throws -> [SoundFontProgram] {
+        try SoundFontCatalog(files: files).programs
     }
 
     func importFile(_ source: URL) throws -> URL {
@@ -228,18 +289,20 @@ struct SoundFontNode: Identifiable {
 
 struct SoundFontMenuItems: View {
     let nodes: [SoundFontNode]
-    @Binding var selection: BankChoice
+    let selected: Set<URL>
+    let choose: (URL) -> Void
 
     var body: some View {
         ForEach(nodes) { node in
             if let children = node.children {
                 Menu {
-                    SoundFontMenuItems(nodes: children, selection: $selection)
+                    SoundFontMenuItems(nodes: children, selected: selected, choose: choose)
                 } label: {
                     Label(node.name, systemImage: "folder")
                 }
             } else if let file = node.file {
-                BankOption(name: node.name, value: .file(file), selection: $selection)
+                BankOption(name: node.name, selected: selected.contains(file)) { choose(file) }
+                    .disabled(selected.contains(file))
             }
         }
     }
@@ -247,19 +310,154 @@ struct SoundFontMenuItems: View {
 
 struct BankOption: View {
     let name: String
-    let value: BankChoice
-    @Binding var selection: BankChoice
+    let selected: Bool
+    let choose: () -> Void
 
     var body: some View {
-        Button {
-            selection = value
-        } label: {
-            if selection == value {
+        Button(action: choose) {
+            if selected {
                 Label(name, systemImage: "checkmark")
             } else {
                 Text(name)
             }
         }
+    }
+}
+
+/// Preview a move locally. Commit once on drop so dragging across multiple
+/// banks causes just one undo step and one playback restart.
+struct SoundFontDrag {
+    let source: Int
+    let destination: Int
+    private let translation: CGFloat
+    private let rowHeight: CGFloat
+
+    init(source: Int, count: Int, translation: CGFloat, rowHeight: CGFloat) {
+        self.source = source
+        self.rowHeight = rowHeight
+        let top = -CGFloat(source) * rowHeight
+        let bottom = CGFloat(count - 1 - source) * rowHeight
+        self.translation = min(bottom, max(top, translation))
+        destination = source + Int((self.translation / rowHeight).rounded())
+    }
+
+    func offset(for index: Int) -> CGFloat {
+        if index == source { return translation }
+        if index > source && index <= destination { return -rowHeight }
+        if index < source && index >= destination { return rowHeight }
+        return 0
+    }
+}
+
+struct SoundFontPriority: View {
+    @Bindable var player: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric private var rowHeight: CGFloat = 32
+    @Namespace private var list
+    @GestureState private var drag: SoundFontDrag?
+    private let preferences = Preferences.shared
+
+    var body: some View {
+        let files = player.settings.soundFontPriority
+        VStack(alignment: .leading, spacing: 8) {
+            if files.count > 1 {
+                Text("SoundFont priority").fontWeight(.medium)
+                VStack(spacing: 0) {
+                    ForEach(Array(files.enumerated()), id: \.element) { index, file in
+                        row(file, index: index, files: files)
+                            .zIndex(drag?.source == index ? 1 : 0)
+                    }
+                }
+                .coordinateSpace(name: list)
+            }
+            if player.importingBank {
+                ProgressView("Adding SoundFonts…")
+            } else if preferences.soundFonts.isEmpty {
+                Button("Add SoundFonts…", systemImage: "plus", action: player.chooseBank)
+            } else {
+                Menu {
+                    SoundFontMenuItems(nodes: preferences.soundFontTree, selected: Set(files)) { file in
+                        player.settings.soundFontPriority.append(file)
+                    }
+                    Divider()
+                    Button("Choose Files…", action: player.chooseBank)
+                } label: {
+                    Label("Add SoundFont", systemImage: "plus")
+                }
+                .fixedSize()
+            }
+            if !files.isEmpty {
+                Text("Each program uses the first matching SoundFont, then the system bank.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ file: URL, index: Int, files: [URL]) -> some View {
+        let name = file.lastPathComponent
+        let moving = drag?.source == index
+        return HStack(spacing: 4) {
+            Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                handle(file, index: index, files: files)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    if !FileManager.default.isReadableFile(atPath: file.path) {
+                        Label("Unavailable", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    } else if !preferences.soundFonts.contains(file.standardizedFileURL) {
+                        Text("Project only").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(file.path)
+                Button("Remove \(name)", systemImage: "minus.circle") {
+                    player.settings.soundFontPriority.removeAll { $0 == file }
+                }
+                .buttonStyle(.borderless).labelStyle(.iconOnly).help("Remove from playback")
+            }
+            .frame(height: rowHeight)
+            .background {
+                if moving {
+                    RoundedRectangle(cornerRadius: 6).fill(.regularMaterial)
+                        .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+                }
+            }
+            .offset(y: drag?.offset(for: index) ?? 0)
+            .animation(
+                drag == nil || moving || reduceMotion ? nil : .easeInOut(duration: 0.14), value: drag?.destination)
+        }
+    }
+
+    private func handle(_ file: URL, index: Int, files: [URL]) -> some View {
+        func move(to destination: Int) {
+            guard files == player.settings.soundFontPriority, files.indices.contains(destination),
+                destination != index
+            else { return }
+            player.settings.moveSoundFont(file, to: destination)
+        }
+        func preview(_ value: DragGesture.Value) -> SoundFontDrag {
+            SoundFontDrag(
+                source: index, count: files.count, translation: value.translation.height, rowHeight: rowHeight)
+        }
+        return Image(systemName: "line.3.horizontal")
+            .font(.body.weight(.medium)).foregroundStyle(.secondary)
+            .frame(width: 24, height: rowHeight).contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(list))
+                    .updating($drag) { value, state, _ in state = preview(value) }
+                    .onEnded { move(to: preview($0).destination) }
+            )
+            .help("Drag to change priority")
+            .focusable()
+            .onMoveCommand { direction in
+                if direction == .up { move(to: index - 1) }
+                if direction == .down { move(to: index + 1) }
+            }
+            .accessibilityLabel("Reorder \(file.lastPathComponent)")
+            .accessibilityValue("Priority \(index + 1) of \(files.count)")
+            .accessibilityAdjustableAction { direction in
+                move(to: direction == .increment ? index - 1 : index + 1)
+            }
     }
 }
 
@@ -280,7 +478,7 @@ struct SoundFontPreferences: View {
                 Spacer()
                 if adding { ProgressView().controlSize(.small) }
                 Button("Add SoundFonts…", systemImage: "plus") {
-                    add(SoundFontLibrary.choose(multiple: true))
+                    add(SoundFontLibrary.choose())
                 }.disabled(adding)
             }
             List(SoundFontNode.visible(preferences.soundFontTree, expanded: expanded)) { node in
@@ -401,7 +599,7 @@ struct SoundFontPreferences: View {
 
 /// Tracks on the same MIDI port and channel share an instrument.
 struct ChannelInstruments: View {
-    let file: URL
+    let files: [URL]
     let channels: [Int]
     @Binding var settings: Settings
     @State private var expanded = false
@@ -419,7 +617,7 @@ struct ChannelInstruments: View {
                         if !settings.channelPrograms.isEmpty {
                             Button("Follow song on all channels") { settings.channelPrograms = [:] }
                         }
-                        Text("Selections apply across this project. Missing instruments use the system bank.")
+                        Text("Selections apply across this project.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let failure {
                         Text(failure).foregroundStyle(.secondary)
@@ -427,14 +625,14 @@ struct ChannelInstruments: View {
                         ProgressView("Reading instruments…")
                     }
                 }
-                .task(id: file) {
+                .task(id: files) {
                     programs = nil
                     failure = nil
                     do {
-                        let choices = try await Preferences.shared.soundFontLibrary.availablePrograms(file)
+                        let choices = try await Preferences.shared.soundFontLibrary.availablePrograms(files)
                         if !Task.isCancelled { programs = choices }
                     } catch {
-                        if !Task.isCancelled { failure = "Unable to read \(file.lastPathComponent)." }
+                        if !Task.isCancelled { failure = error.localizedDescription }
                     }
                 }
             }
@@ -454,10 +652,11 @@ struct ChannelInstruments: View {
         let label = MIDIRoute.percussion(channel) ? "10 · Drums" : "Channel \(number)"
         let prefix = (channels.last ?? 0) >= 16 ? "Port \(MIDIRoute.port(channel)) · " : ""
         LabeledContent(prefix + label) {
-            if choices.isEmpty {
+            if choices.isEmpty && selection == nil {
                 Text("System bank").foregroundStyle(.secondary)
             } else {
-                Menu(name ?? "Follow song") {
+                let title = name ?? selection.map { "Program \($0.program)" } ?? "Follow song"
+                Menu(title) {
                     Button("Follow song") { settings.channelPrograms[channel] = nil }
                     Divider()
                     if choices.count <= 24 || MIDIRoute.percussion(channel) {

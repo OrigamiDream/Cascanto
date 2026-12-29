@@ -13,7 +13,9 @@ final class PolyphoneBank {
         guard file.isFileURL, FileManager.default.isReadableFile(atPath: file.path) else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: file])
         }
-        guard let bank = cp_open(file.path) else { throw CocoaError(.fileReadCorruptFile) }
+        guard let bank = cp_open(file.path) else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: file])
+        }
         var programs = [SoundFontProgram]()
         var seen = Set<SoundFontProgram.ID>()
         for index in 0..<cp_count(bank) {
@@ -30,7 +32,7 @@ final class PolyphoneBank {
         }
         guard !programs.isEmpty else {
             cp_close(bank)
-            throw CocoaError(.fileReadCorruptFile)
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: file])
         }
         self.file = file
         self.programs = programs
@@ -48,15 +50,14 @@ final class PolyphoneBank {
     }
 }
 
-/// A single MIDI port. Polyphone retains the loaded banks until this synth
+/// One bank on a MIDI port. Polyphone retains the bank until this synth
 /// is destroyed. The PCM producer is the sole owner of the synth's state.
 final class PolyphoneSynth {
     private let handle: OpaquePointer
 
-    init(bank: PolyphoneBank, fallback: PolyphoneBank? = nil, rate: Double, voices: Int32) throws {
+    init(bank: PolyphoneBank, rate: Double, voices: Int32) throws {
         try bank.loadSamples()
-        try fallback?.loadSamples()
-        guard let synth = cp_create(bank.handle, fallback?.handle, UInt32(rate.rounded()), voices) else {
+        guard let synth = cp_create(bank.handle, nil, UInt32(rate.rounded()), voices) else {
             throw CocoaError(.featureUnsupported)
         }
         handle = synth
@@ -64,9 +65,9 @@ final class PolyphoneSynth {
 
     deinit { cp_destroy(handle) }
 
-    func select(_ patch: SoundFontProgram.ID, channel: UInt8, fallback: Bool = false) {
+    func select(_ patch: SoundFontProgram.ID, channel: UInt8) {
         let number = patch.percussion ? 128 : Int32(patch.lsb)
-        cp_select(handle, Int32(channel), fallback, number * 128 + Int32(patch.program))
+        cp_select(handle, Int32(channel), false, number * 128 + Int32(patch.program))
     }
 
     func send(_ status: UInt8, _ a: UInt8, _ b: UInt8) {

@@ -621,6 +621,7 @@ struct Inspector: View {
                 ForEach(InstrumentMode.allCases, id: \.self) { Text($0.name).tag($0) }
             }
             instrumentBank
+            SoundFontPriority(player: player)
             if player.settings.usesGeneralMIDI(for: player.song) {
                 Text("Follows the song’s program changes. Channel 10 plays percussion.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -628,24 +629,31 @@ struct Inspector: View {
                 Text("One program plays every part. Choose General MIDI to use multiple instruments.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if player.settings.instruments != .single, let file = player.settings.soundFont,
+            if player.settings.instruments != .single, player.settings.soundFont != nil,
                 let song = player.song, !song.midiChannels.isEmpty
             {
-                ChannelInstruments(file: file, channels: song.midiChannels, settings: $player.settings)
-            }
-            if player.importingBank {
-                ProgressView("Adding SoundFont…")
-            } else {
-                Button("Choose SoundFont…", action: player.chooseBank)
+                ChannelInstruments(
+                    files: player.settings.soundFontPriority, channels: song.midiChannels, settings: $player.settings)
             }
         }
     }
     @ViewBuilder var instrumentBank: some View {
-        let files = Preferences.shared.soundFonts
         let generalMIDI = player.settings.usesGeneralMIDI(for: player.song)
-        let bank = Binding(
-            get: { player.settings.playbackBank(for: player.song) },
-            set: { player.settings.bankChoice = $0 })
+        let multiple = player.settings.soundFontPriority.count > 1
+        if !multiple { bankMenu(generalMIDI: generalMIDI) }
+        if !generalMIDI, let programs = player.settings.selectedBank?.programs {
+            Picker("Program", selection: $player.settings.preset) {
+                ForEach(programs.indices, id: \.self) { i in Text("\(i)   \(programs[i])").tag(i) }
+            }
+            Text("© 2000 Xiaosu Du").font(.caption).foregroundStyle(.secondary)
+        } else if !generalMIDI, multiple || player.settings.soundFont?.pathExtension.lowercased() != "sfz" {
+            Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
+        }
+    }
+
+    @ViewBuilder private func bankMenu(generalMIDI: Bool) -> some View {
+        let files = Preferences.shared.soundFonts
+        let bank = player.settings.playbackBank(for: player.song)
         let current = player.settings.soundFont?.standardizedFileURL
         let projectOnly = current.map { !files.contains($0) } ?? false
         let path = projectOnly ? nil : current.flatMap { Preferences.shared.soundFontPaths[$0.lastPathComponent] }
@@ -654,14 +662,20 @@ struct Inspector: View {
         LabeledContent("Bank") {
             Menu(title) {
                 ForEach(generalMIDI ? [.system] : PianoBank.allCases, id: \.self) { builtIn in
-                    BankOption(name: builtIn.name, value: .builtIn(builtIn), selection: bank)
+                    BankOption(name: builtIn.name, selected: bank == .builtIn(builtIn)) {
+                        player.settings.bankChoice = .builtIn(builtIn)
+                    }
                 }
                 if !files.isEmpty {
                     Divider()
-                    SoundFontMenuItems(nodes: Preferences.shared.soundFontTree, selection: bank)
+                    SoundFontMenuItems(
+                        nodes: Preferences.shared.soundFontTree, selected: Set(player.settings.soundFontPriority)
+                    ) {
+                        player.settings.bankChoice = .file($0)
+                    }
                 }
-                if let current, projectOnly {
-                    BankOption(name: title, value: .file(current), selection: bank)
+                if projectOnly {
+                    Label(title, systemImage: "checkmark")
                 }
             }
             .lineLimit(1).truncationMode(.middle)
@@ -672,14 +686,6 @@ struct Inspector: View {
         if let path, path.count > 1 {
             Label(path.dropLast().joined(separator: " › "), systemImage: "folder")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        if !generalMIDI, let programs = player.settings.selectedBank?.programs {
-            Picker("Program", selection: $player.settings.preset) {
-                ForEach(programs.indices, id: \.self) { i in Text("\(i)   \(programs[i])").tag(i) }
-            }
-            Text("© 2000 Xiaosu Du").font(.caption).foregroundStyle(.secondary)
-        } else if !generalMIDI, player.settings.soundFont?.pathExtension.lowercased() != "sfz" {
-            Stepper("Program   \(player.settings.preset)", value: $player.settings.preset, in: 0...127)
         }
     }
 }
