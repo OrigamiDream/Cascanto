@@ -19,6 +19,7 @@ struct SongFile: Codable, Identifiable, Equatable, Sendable {
     var edits: NoteEdits?
     // The same port and channel can occur in several independent editor rows.
     var mutedLines: Set<Int>?
+    var lineNames: [Int: String]?
 
     func applyingChanges(to source: Song, since previous: SongFile? = nil) throws -> Song {
         var song = source

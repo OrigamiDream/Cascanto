@@ -271,6 +271,17 @@ import Observation
         replacePerformance(song)
     }
 
+    // A MIDI track can have multiple editor rows. Keep their names in the
+    // project without rewriting the source or interrupting the transport.
+    func renameTrack(_ lane: EditorTrack, to value: String) {
+        guard let current, song?.id == current.id else { return }
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != lane.displayName(in: current) else { return }
+        var names = current.lineNames ?? [:]
+        names[lane.id] = name == lane.name ? nil : name
+        project.files[project.selected].lineNames = names.isEmpty ? nil : names
+    }
+
     func editNote(_ note: Note, deleting: Bool = false) {
         editNotes(deleting ? [] : [note], removing: deleting ? [note] : [])
     }

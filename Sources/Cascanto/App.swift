@@ -88,6 +88,8 @@ final class CascantoDocument: NSDocument {
             let previous = old.files[old.selected]
             if previous.edits != current.edits {
                 action = "Note Edit"
+            } else if previous.lineNames != current.lineNames {
+                action = "Rename Track"
             } else if previous.mutedLines != current.mutedLines {
                 action =
                     (current.mutedLines?.count ?? 0) > (previous.mutedLines?.count ?? 0)

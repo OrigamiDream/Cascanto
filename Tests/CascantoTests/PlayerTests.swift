@@ -31,6 +31,38 @@ import Testing
 }
 
 @MainActor struct PlayerTests {
+    @Test func trackNamesFollowOnlyTheRenamedLaneWithoutRestartingPlayback() async throws {
+        let events: [UInt8] = [
+            0, 0xff, 3, 4, 75, 101, 121, 115,
+            0, 0x90, 60, 90, 0, 0x91, 64, 80, 96, 0x80, 60, 0, 0, 0x81, 64, 0, 0, 255, 47, 0,
+        ]
+        let file = SongFile(name: "Duet", data: Data(smf([events], ppq: 96)))
+        let song = try SongDecoder().decode(file)
+        let lanes = EditorTrack.lanes(song)
+        try #require(lanes.map(\.name) == ["Keys", "Keys"])
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        player.project = Project(files: [file, Example.daybreak.file])
+        player.song = song
+        player.play()
+        await player.preparing?.value
+        var changes = 0
+        player.changed = { _ in changes += 1 }
+        player.renameTrack(lanes[1], to: "  \n")
+        player.renameTrack(lanes[1], to: "  Harmony  ")
+        player.renameTrack(lanes[1], to: "Harmony")
+        #expect(changes == 1 && player.playing && output.stops == 0)
+        let saved = try Project.read(player.project.encoded())
+        #expect(saved.version == 4 && saved.files[1].lineNames == nil)
+        let reopened = try SongDecoder().decode(saved.files[0])
+        #expect(EditorTrack.lanes(reopened).map { $0.displayName(in: saved.files[0]) } == ["Keys", "Harmony"])
+        #expect(try MIDIExport(song: reopened, source: saved.files[0]).encoded() == file.data)
+        player.renameTrack(lanes[1], to: "Keys")
+        #expect(player.current?.lineNames == nil && changes == 2)
+        #expect(try Project.read(player.project.encoded()).version == 1)
+    }
+
     @Test func trackMutesFollowTheSongAcrossPlaybackEditsUndoAndReopening() async throws {
         let output = TestOutput()
         output.deviceTime = { _ in 0.25 }

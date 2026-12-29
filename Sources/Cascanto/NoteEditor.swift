@@ -11,6 +11,7 @@ import SwiftUI
     private(set) var selectedIDs = Set<Int>()
     var adjustingNote = false
     var choosingVelocity = false
+    var renamingTrack: Naming?
     let preferences: Preferences
     @ObservationIgnored weak var canvas: NoteCanvas?
 
@@ -105,6 +106,8 @@ struct NoteEditor: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: song.revision) { tools.reconcile(in: song, edits: player.current?.edits) }
+        .onChange(of: player.current?.lineNames) { tools.canvas?.refreshTrackHeaders() }
+        .sheet(item: $tools.renamingTrack) { NameSheet(action: $0) }
     }
 
     private var noteActions: some View {
@@ -388,6 +391,8 @@ struct EditorTrack {
     var low = 127, high = 0
     var start = Int.max, end = 0
     var id: Int { MIDIRoute.line(track: track, port: port, channel: channel) }
+
+    func displayName(in file: SongFile?) -> String { file?.lineNames?[id] ?? name }
 
     static func lanes(_ song: Song) -> [EditorTrack] {
         var channels = [Int: (track: Int, port: UInt8, channel: UInt8)]()

@@ -621,6 +621,24 @@ extension NoteCanvas {
         }
         let track = try menu(65, 70)
         #expect(track.item(withTitle: "Paste at Playhead")?.isEnabled == false)
+        let otherTrack = try menu(65, 190)
+        try invoke("Rename…", in: track)
+        let rename = try #require(tools.renamingTrack)
+        #expect(rename.name == "Track 1" && rename.kind == .track)
+        tools.renamingTrack = nil
+        #expect(player.current?.lineNames == nil)
+        try invoke("Rename…", in: otherTrack)
+        let bassRename = try #require(tools.renamingTrack)
+        #expect(bassRename.name == "Track 2")
+        try bassRename.apply("  Bass / Left Hand  ")
+        tools.renamingTrack = nil
+        canvas.refreshTrackHeaders()
+        #expect(player.current?.lineNames == [17: "Bass / Left Hand"] && tools.expanded == nil)
+        #expect(try canvas.editorElements().last?.accessibilityLabel()?.hasPrefix("Bass / Left Hand,") == true)
+        #expect(canvas.subviews.contains { $0.toolTip == "Mute Bass / Left Hand" })
+        try invoke("Rename…", in: otherTrack)
+        #expect(tools.renamingTrack?.name == "Bass / Left Hand")
+        tools.renamingTrack = nil
         try invoke("Expand Track", in: track)
         #expect(tools.expanded == 0)
         let elements = try canvas.editorElements()
@@ -630,6 +648,7 @@ extension NoteCanvas {
         }
         let rect = frame(first)
         let noteMenu = try menu(rect.minX + 16, rect.midY)
+        #expect(noteMenu.item(withTitle: "Rename…") == nil)
         #expect(try selected().velocity == 90)
         #expect(noteMenu.items.allSatisfy { $0.keyEquivalent.isEmpty })
         try invoke("Adjust Note…", in: noteMenu)
@@ -830,6 +849,15 @@ extension NoteCanvas {
         #expect(player.song?.mutedLines == [] && manager.redoActionName == "Mute Track")
         manager.redo()
         #expect(player.song?.mutedLines == [note.line] && player.position == 2)
+        let lane = try #require(EditorTrack.lanes(revised).first { $0.id == note.line })
+        player.renameTrack(lane, to: "Melody")
+        for _ in 0..<100 where manager.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(manager.undoActionName == "Rename Track")
+        manager.undo()
+        #expect(player.current?.lineNames == nil && player.song?.mutedLines == [note.line])
+        manager.redo()
+        #expect(lane.displayName(in: player.current) == "Melody" && player.position == 2)
+        manager.undo()
         manager.undo()
 
         let tools = EditorTools()

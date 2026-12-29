@@ -175,7 +175,7 @@ struct RecentProjects: View {
             over = $0
         }
         .sheet(item: $naming) { action in
-            NameSheet(action: action, previews: previews, name: action.name)
+            NameSheet(action: action, previews: previews)
         }
         .animation(motion, value: folder?.id)
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
@@ -348,7 +348,7 @@ struct RecentProjects: View {
             if ids.count == 1 {
                 Button("Open", systemImage: "folder") { documents.open(project.url) }
                 Button("Rename…", systemImage: "pencil") {
-                    naming = Naming(title: "Rename Project", name: project.name, isProject: true) {
+                    naming = Naming(title: "Rename Project", name: project.name, kind: .project) {
                         try documents.renameRecentProject(project, to: $0)
                         selection.removeAll()
                     }
@@ -404,16 +404,19 @@ struct RecentProjects: View {
     }
 }
 
-extension RecentProjects {
-    fileprivate struct Naming: Identifiable {
-        let id = UUID()
-        let title: String
-        let name: String
-        var isProject = false
-        var group: RecentFolder?
-        var projects: [RecentProject] = []
-        let apply: (String) throws -> Void
+struct Naming: Identifiable {
+    enum Kind: String {
+        case folder = "Folder name"
+        case project = "Project name"
+        case track = "Track name"
     }
+    let id = UUID()
+    let title: String
+    let name: String
+    var kind: Kind = .folder
+    var group: RecentFolder?
+    var projects: [RecentProject] = []
+    let apply: (String) throws -> Void
 }
 
 extension View {
@@ -447,20 +450,26 @@ extension View {
     }
 }
 
-private struct NameSheet: View {
-    let action: RecentProjects.Naming
-    let previews: RecentPreviews
+struct NameSheet: View {
+    let action: Naming
+    let previews: RecentPreviews?
     @Namespace private var artwork
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showing = false
-    @State var name: String
+    @State private var name: String
     @Environment(\.dismiss) private var dismiss
     @State private var errorMessage: String?
+
+    init(action: Naming, previews: RecentPreviews? = nil) {
+        self.action = action
+        self.previews = previews
+        _name = State(initialValue: action.name)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
-                if let group = action.group {
+                if let group = action.group, let previews {
                     FolderPreview(
                         group: group, projects: showing ? action.projects : [], incoming: [],
                         targeted: false, previews: previews, artwork: artwork
@@ -479,7 +488,7 @@ private struct NameSheet: View {
                     }
                 }
             }
-            TextField(action.isProject ? "Project name" : "Folder name", text: $name)
+            TextField(action.kind.rawValue, text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: name) { errorMessage = nil }
             if let errorMessage {
@@ -496,7 +505,7 @@ private struct NameSheet: View {
                         errorMessage = "Choose a name without slashes, colons, or a leading period."
                     } catch CocoaError.fileWriteFileExists {
                         errorMessage =
-                            action.isProject
+                            action.kind == .project
                             ? "A file with that name already exists." : "A folder with that name already exists."
                     } catch {
                         errorMessage = error.localizedDescription

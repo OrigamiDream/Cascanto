@@ -197,7 +197,6 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
                 button.target = self
                 button.action = #selector(muteTrack(_:))
                 button.tag = i
-                button.cell?.setAccessibilityLabel("Mute \(lanes[i].name), track \(i + 1)")
                 muteButtons[i] = button
                 updateMuteButton(button)
                 addSubview(button)
@@ -209,11 +208,13 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private func updateMuteButton(_ button: NSButton) {
         let lane = lanes[button.tag]
+        let name = lane.displayName(in: player.current)
         let muted = song.mutedLines.contains(lane.id)
         button.state = muted ? .on : .off
         button.image = NSImage(
             systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", accessibilityDescription: nil)
-        button.toolTip = (muted ? "Unmute " : "Mute ") + lane.name
+        button.cell?.setAccessibilityLabel("Mute \(name), track \(button.tag + 1)")
+        button.toolTip = (muted ? "Unmute " : "Mute ") + name
     }
 
     @objc private func muteTrack(_ sender: NSButton) { toggleMute(sender.tag) }
@@ -227,6 +228,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private func updateMutes(_ lines: Set<Int>) {
         guard song.mutedLines != lines else { return }
         song.mutedLines = lines
+        refreshTrackHeaders()
+    }
+
+    func refreshTrackHeaders() {
         for button in muteButtons.values { updateMuteButton(button) }
         needsDisplay = true
     }
@@ -908,7 +913,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             track.setAccessibilityRole(.disclosureTriangle)
             track.setAccessibilityEnabled(true)
             track.setAccessibilityValue(tools.expanded == index ? 1 : 0)
-            track.setAccessibilityLabel("\(lane.name), \(lane.instrument), channel \(lane.channel + 1)")
+            track.setAccessibilityLabel(
+                "\(lane.displayName(in: player.current)), \(lane.instrument), channel \(lane.channel + 1)")
             track.setAccessibilityExpanded(tools.expanded == index)
             track.setAccessibilityFrameInParentSpace(
                 accessibilityRect(NSRect(x: visibleRect.minX, y: y(index), width: muteOffset, height: trackHeight)))
@@ -1084,6 +1090,15 @@ extension NoteCanvas {
         toggleTrack(target.lane, at: target.point)
     }
 
+    @objc private func renameTrack(_ sender: NSMenuItem) {
+        let lane = lanes[target(sender).lane]
+        tools.renamingTrack = Naming(title: "Rename Track", name: lane.displayName(in: player.current), kind: .track) {
+            [weak self] name in
+            guard let self, player.song?.id == song.id else { return }
+            player.renameTrack(lane, to: name)
+        }
+    }
+
     @objc func selectFirstNote(_ sender: Any?) {
         let target = target(sender)
         guard let first = song.notes.first(where: { $0.line == lanes[target.lane].id }) else { return }
@@ -1185,6 +1200,7 @@ extension NoteCanvas {
         case #selector(toggleFocusedTrack(_:)):
             item.title = tools.expanded == target(item).lane ? "Collapse Track" : "Expand Track"
             return true
+        case #selector(renameTrack(_:)): return player.current?.id == song.id
         case #selector(insertAtCursor(_:)):
             let destination = target(item)
             let time = insertionTick(destination.tick ?? cursorTick, fine: destination.fine)
@@ -1237,6 +1253,7 @@ extension NoteCanvas {
             add("Delete Note", #selector(deleteSelection))
         } else {
             add("Expand Track", #selector(toggleFocusedTrack(_:)))
+            add("Rename…", #selector(renameTrack(_:)))
             add("Select First Note", #selector(selectFirstNote(_:)))
             if tools.expanded == index { add("Select All Notes", #selector(selectAll(_:))) }
             menu.addItem(.separator())
@@ -1389,7 +1406,7 @@ extension NoteCanvas {
         }
         let label = badge.maxX + 8
         let width = x + muteOffset - 6 - label
-        text(lane.name, x: label, y: mid - 9, width: width, size: 13, weight: .semibold)
+        text(lane.displayName(in: player.current), x: label, y: mid - 9, width: width, size: 13, weight: .semibold)
         text(lane.instrument, x: label, y: mid + 9, width: width, size: 11, color: Self.muted)
         let disclosure = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
             .applying(.init(paletteColors: [Self.muted]))

@@ -364,7 +364,7 @@ struct Project: Codable, Sendable {
 
     // Older builds would discard unknown project data on autosave.
     private var requiredVersion: Int {
-        if files.contains(where: { $0.mutedLines?.isEmpty == false }) { return 4 }
+        if files.contains(where: { $0.mutedLines?.isEmpty == false || $0.lineNames?.isEmpty == false }) { return 4 }
         if settings.soundFontPriority.count > 1 { return 3 }
         return settings.nocturne.video.embedded == nil ? 1 : 2
     }
