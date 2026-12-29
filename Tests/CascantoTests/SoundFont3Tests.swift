@@ -36,7 +36,7 @@ struct SoundFont3Tests {
         #expect(settings.bankChoice == .file(bank))
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let sampler = try PianoSamples(format: format)
-        try sampler.load(file: settings.resolvedSoundFont, program: settings.preset)
+        try sampler.load(bank: PolyphoneBank(file: settings.resolvedSoundFont), program: settings.preset)
         let pcm = try sampler.sample(pitch: 60, velocity: 100, frames: 48_000)
         // This entire half-second must come from the relocated loop, well past the sample's end.
         let tail = pcm.left.suffix(24_000)
@@ -64,6 +64,50 @@ struct SoundFont3Tests {
         }
         #expect(try manager.contentsOfDirectory(atPath: root.path) == [renamed.lastPathComponent])
         #expect(manager.contentsEqual(atPath: fixture.path, andPath: renamed.path))
+    }
+
+    @Test func priorityCatalogSharesProgramNamesWithPlaybackAndUsesSystemLast() async throws {
+        let files = [PianoBank.jv1080.url, fixture]
+        let library = SoundFontLibrary(directory: root)
+        let programs = try await library.availablePrograms(files)
+        let catalog = try SoundFontCatalog(files: files)
+        #expect(Set(programs.map(\.id)).count == programs.count)
+        let piano = try catalog.resolve(.standard(channel: 0), channel: 0)
+        #expect(piano.bankIndex == 0)
+        #expect(programs.first { $0.id == piano.program.id }?.name == piano.program.name)
+        let variation = try catalog.resolve(.init(msb: 8, lsb: 0, program: 40), channel: 1)
+        #expect(variation.bankIndex == 1 && variation.program.id.lsb == 8)
+        #expect(programs.contains { $0.id == variation.program.id })
+        let drums = try catalog.resolve(.standard(channel: 9), channel: 9)
+        #expect(drums.bankIndex == 1 && drums.program.id.percussion)
+        #expect(catalog.banks.count == 2)
+        let flute = try catalog.resolve(.standard(channel: 0, program: 73), channel: 0)
+        let index = try #require(flute.bankIndex)
+        #expect(catalog.banks[index].file == PianoBank.system.url)
+        #expect(flute.program.id.program == 73)
+        #expect(!programs.contains { $0.id == flute.program.id })
+    }
+
+    @Test func laterBanksCanSupplyAnSFZPianoAndAnExactVariation() throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let primary = root.appending(component: "Partial.sf3")
+        let piano = root.appending(component: "Keys.sfz")
+        try "<region> sample=*sine".write(to: piano, atomically: true, encoding: .utf8)
+        var data = try Data(contentsOf: fixture)
+        // Move program 0 and the bank-8 variation, keeping base program 40.
+        let headers = try #require(data.range(of: Data("phdr".utf8))).upperBound + 4
+        data[headers + 20] = 1
+        data[headers + 2 * 38 + 22] = 9
+        try data.write(to: primary)
+
+        let catalog = try SoundFontCatalog(files: [primary, piano, fixture])
+        #expect(catalog.sfzFile == piano)
+        #expect(try catalog.resolve(.standard(channel: 0), channel: 0).bankIndex == nil)
+        #expect(try catalog.resolve(.standard(channel: 0, program: 40), channel: 0).bankIndex == 0)
+        let variation = try catalog.resolve(.init(msb: 0, lsb: 8, program: 40), channel: 0)
+        #expect(variation.bankIndex == 1 && variation.program.id.lsb == 8)
     }
 
     @Test func damagedSamplesAndOffsetsLeaveNoPartialFiles() async throws {

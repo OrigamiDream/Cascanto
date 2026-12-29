@@ -372,6 +372,36 @@ extension MIDITests {
         #expect(!restored.settings.usesGeneralMIDI(for: score))
     }
 
+    @Test func orderedSoundFontsRoundTripAndKeepChannelOverridesWhenReordered() throws {
+        let files = ["Keys.sfz", "Orchestra.sf3", "Bass.sf2"].map { URL(filePath: "/tmp/" + $0) }
+        var project = Project()
+        project.settings.bankChoice = .file(files[0])
+        project.settings.channelPrograms[0] = .standard(channel: 0, program: 40)
+        let original = try Project.read(project.encoded())
+        #expect(original.version == 1 && original.settings.soundFontPriority == [files[0]])
+        project.settings.soundFontPriority += files
+        #expect(project.settings.soundFontPriority == files)
+        #expect(!project.settings.rendersLike(original.settings))
+        var saved = try Project.read(project.encoded())
+        #expect(saved.version == 3 && saved.settings == project.settings)
+        saved.settings.soundFontPriority.swapAt(1, 2)
+        #expect(!saved.settings.rendersLike(project.settings))
+        saved.settings.soundFontPriority.removeFirst()
+        #expect(saved.settings.soundFontPriority == [files[2], files[1]])
+        #expect(saved.settings.channelPrograms == original.settings.channelPrograms)
+        saved.settings.soundFontPriority.removeLast()
+        #expect(try Project.read(saved.encoded()).version == 1)
+        saved.settings.soundFontPriority = [files[0], files[1]]
+        saved.settings.preset = 40
+        saved.settings.soundFontPriority.removeLast()
+        #expect(saved.settings.preset == 0)
+        saved.settings.selectBank(.system)
+        #expect(saved.settings.soundFontPriority.isEmpty && saved.settings.channelPrograms.isEmpty)
+
+        project.settings.soundFontPriority.append(URL(string: "https://example.org/Remote.sf2")!)
+        #expect(throws: CocoaError.self) { try Project.read(project.encoded()) }
+    }
+
     @Test func bankSelectionPreservesModeAndChannelPatchesBelongToTheBank() throws {
         let bank = URL(fileURLWithPath: "/tmp/Ensemble.sf3")
         let melody = try decodeSMF(smf([[0, 0x93, 60, 90, 48, 0x83, 60, 0, 0, 0xff, 47, 0]]))

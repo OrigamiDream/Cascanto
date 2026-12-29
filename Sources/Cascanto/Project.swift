@@ -240,14 +240,50 @@ struct Settings: Codable, Equatable, Sendable {
     // Synthesized Codable decodes the absent identifier in 1.0 projects as
     // nil. Those documents keep the system bank or their existing file URL.
     private var builtInBank: PianoBank? = .jv1080
+    private var fallbackSoundFonts: [URL]?
     var soundFont: URL? {
         didSet {
             builtInBank = nil
+            fallbackSoundFonts = nil
             preset = 0
             overrides = nil
         }
     }
     var preset = 0
+
+    // Keep the original single-file key for old projects and defaults.
+    // Reordering preserves the selected MIDI programs across banks.
+    var soundFontPriority: [URL] {
+        get { soundFont.map { [$0] + (fallbackSoundFonts ?? []) } ?? [] }
+        set {
+            var seen = Set<URL>()
+            let files = newValue.filter { seen.insert($0.standardizedFileURL).inserted }
+            guard files != soundFontPriority else { return }
+            guard let first = files.first else {
+                selectBank(.system)
+                return
+            }
+            if soundFont != first {
+                let previous = overrides
+                let program = soundFont == nil ? 0 : preset
+                soundFont = first
+                overrides = previous
+                preset = program
+            }
+            fallbackSoundFonts = files.count > 1 ? Array(files.dropFirst()) : nil
+            if files.count == 1 && first.pathExtension.lowercased() == "sfz" { preset = 0 }
+        }
+    }
+
+    mutating func moveSoundFont(_ file: URL, to destination: Int) {
+        var files = soundFontPriority
+        guard let source = files.firstIndex(of: file), files.indices.contains(destination), source != destination else {
+            return
+        }
+        files.remove(at: source)
+        files.insert(file, at: destination)
+        soundFontPriority = files
+    }
 
     var selectedBank: PianoBank? { soundFont == nil ? builtInBank ?? .system : nil }
     var resolvedSoundFont: URL { soundFont ?? (builtInBank ?? .system).url }
@@ -300,6 +336,10 @@ struct Settings: Codable, Equatable, Sendable {
             nocturne.cursor.valid, nocturne.highlight.valid, (0...1).contains(nocturne.blur),
             (0...1).contains(nocturne.rollOpacity), nocturne.video.valid,
             soundFont?.isFileURL != false,
+            fallbackSoundFonts.map({ files in
+                soundFont != nil && !files.isEmpty && files.allSatisfy(SoundFontLibrary.recognizes)
+                    && Set(soundFontPriority.map(\.standardizedFileURL)).count == files.count + 1
+            }) ?? true,
             channelPrograms.allSatisfy({ channel, id in
                 soundFont != nil && (0..<MIDIRoute.count).contains(channel)
                     && MIDIRoute.percussion(channel) == id.percussion
@@ -322,14 +362,17 @@ struct Project: Codable, Sendable {
     var selected = 0
     var settings = Settings()
 
-    // Older builds ignore unfamiliar settings and would discard the movie on autosave.
-    private var requiredVersion: Int { settings.nocturne.video.embedded == nil ? 1 : 2 }
+    // Older builds would discard additional banks or embedded movies on autosave.
+    private var requiredVersion: Int {
+        if settings.soundFontPriority.count > 1 { return 3 }
+        return settings.nocturne.video.embedded == nil ? 1 : 2
+    }
 
     func encoded() throws -> Data {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         var saved = self
-        if version == 1 || version == 2 { saved.version = requiredVersion }
+        if (1...3).contains(version) { saved.version = requiredVersion }
         return try encoder.encode(saved)
     }
     static func read(_ data: Data) throws -> Self {

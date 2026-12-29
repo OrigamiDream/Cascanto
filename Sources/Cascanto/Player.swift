@@ -173,9 +173,10 @@ import Observation
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.preparing = nil
+                let failedFile = (error as NSError).userInfo[NSURLErrorKey] as? URL
                 let bank =
                     configuration.usesGeneralMIDI(for: song) && configuration.soundFont == nil
-                    ? "General MIDI" : configuration.bankName
+                    ? "General MIDI" : failedFile?.lastPathComponent ?? configuration.bankName
                 self.message = "Unable to play \(bank). \(error.localizedDescription)"
             }
         }
@@ -385,19 +386,22 @@ import Observation
         if panel.runModal() == .OK { add(panel.urls) }
     }
     func chooseBank() {
-        guard !importingBank, let url = SoundFontLibrary.choose(multiple: false).first else { return }
-        let previous = settings.bankChoice
+        guard !importingBank else { return }
+        let urls = SoundFontLibrary.choose(forPlayback: true)
+        guard !urls.isEmpty else { return }
+        let previous = settings.soundFontPriority
+        let builtIn = settings.selectedBank
         let mode = settings.instruments
         importingBank = true
         Task { [weak self] in
             defer { self?.importingBank = false }
-            let result = await Preferences.shared.addSoundFonts([url])
+            let result = await Preferences.shared.addSoundFonts(urls)
             if !result.failures.isEmpty { self?.message = result.failures.joined(separator: "\n\n") }
             // A large import can finish after the user has chosen another instrument.
-            guard let self, settings.bankChoice == previous, settings.instruments == mode,
-                let copy = result.files.first
+            guard let self, settings.soundFontPriority == previous, settings.selectedBank == builtIn,
+                settings.instruments == mode, !result.selections.isEmpty
             else { return }
-            settings.bankChoice = .file(copy)
+            settings.soundFontPriority += result.selections
         }
     }
 }

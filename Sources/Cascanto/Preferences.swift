@@ -53,15 +53,18 @@ import SwiftUI
         return url
     }
 
-    func addSoundFonts(_ urls: [URL]) async -> (files: [URL], failures: [String]) {
+    func addSoundFonts(_ urls: [URL]) async -> (files: [URL], selections: [URL], failures: [String]) {
         var files = [URL]()
+        var selections = [URL]()
         var failures = [String]()
         for url in urls {
             do {
+                let start = files.count
                 for source in try await soundFontLibrary.sources(in: url) {
                     do {
                         let file = try await addSoundFont(source.file)
                         if !source.path.isEmpty { soundFontPaths[file.lastPathComponent] = source.path }
+                        if files.count == start { selections.append(file) }
                         files.append(file)
                     } catch {
                         failures.append("\(source.file.lastPathComponent) — \(error.localizedDescription)")
@@ -71,7 +74,7 @@ import SwiftUI
                 failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
             }
         }
-        return (files, failures)
+        return (files, selections, failures)
     }
 
     // A saved project can still need this copy after it leaves the menu.

@@ -208,7 +208,7 @@ struct AudioEnvelope {
 final class PerformanceAudio {
     static let chunk = 512
     private var samples: PianoSamples?
-    private var ensembleBank: PolyphoneBank?
+    private var catalog: SoundFontCatalog?
     private var mixer: (any PCMRenderer)?
     private var current: AVAudioPCMBuffer, next: AVAudioPCMBuffer
     private var gain: Float = 1, ceiling: Float = 1
@@ -225,27 +225,39 @@ final class PerformanceAudio {
         checkCancellation: @Sendable () throws -> Void = { try Task.checkCancellation() }
     ) throws {
         let ensemble = settings.usesGeneralMIDI(for: song)
-        if let file = settings.soundFont, file.pathExtension.lowercased() == "sfz" {
+        let files: [URL]
+        switch settings.playbackBank(for: song) {
+        case .builtIn(let bank): files = [bank.url]
+        case .file: files = settings.soundFontPriority
+        }
+        if catalog?.files != files {
             samples = nil
-            ensembleBank = nil
+            catalog = nil
+            catalog = try SoundFontCatalog(files: files, checkCancellation: checkCancellation)
+        }
+        guard let catalog else { throw CocoaError(.fileReadCorruptFile) }
+        let instruments =
+            ensemble
+            ? try SoundFontEnsemble(catalog: catalog, song: song, overrides: settings.channelPrograms) : nil
+        if let file = catalog.sfzFile, ensemble || settings.preset == 0 {
+            samples = nil
             mixer = try SFZRenderer(
                 song: song, position: position, format: current.format, settings: settings, file: file,
-                checkCancellation: checkCancellation)
-        } else if ensemble {
+                instruments: instruments, checkCancellation: checkCancellation)
+        } else if let instruments {
             samples = nil
-            let file = settings.soundFont ?? PianoBank.system.url
-            if ensembleBank?.file != file {
-                ensembleBank = nil
-                ensembleBank = try PolyphoneBank(file: file)
-            }
-            let instruments = try SoundFontEnsemble(bank: ensembleBank, song: song, overrides: settings.channelPrograms)
             mixer = try GeneralMIDIMixer(
-                song: song, position: position, format: current.format, settings: settings, instruments: instruments)
+                song: song, position: position, format: current.format, settings: settings, instruments: instruments,
+                checkCancellation: checkCancellation)
         } else {
-            ensembleBank = nil
+            guard let program = UInt8(exactly: settings.preset), program < 128 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let instrument = try catalog.resolve(.standard(channel: 0, program: program), channel: 0)
+            guard let index = instrument.bankIndex else { throw CocoaError(.fileReadCorruptFile) }
             let bank = try samples ?? PianoSamples(format: current.format)
             samples = bank
-            try bank.load(file: settings.resolvedSoundFont, program: settings.preset)
+            try bank.load(bank: catalog.banks[index], program: Int(instrument.program.id.program))
             mixer = try PianoMixer(
                 performance: song.audio, position: position, rate: current.format.sampleRate, settings: settings,
                 bank: bank)
@@ -415,7 +427,7 @@ extension Settings {
     // Volume is applied at the device, after the buffered PCM.
     func rendersLike(_ other: Settings) -> Bool {
         rate == other.rate && velocity == other.velocity && preset == other.preset
-            && selectedBank == other.selectedBank && soundFont == other.soundFont
+            && selectedBank == other.selectedBank && soundFontPriority == other.soundFontPriority
             && instruments == other.instruments && channelPrograms == other.channelPrograms
     }
 }
