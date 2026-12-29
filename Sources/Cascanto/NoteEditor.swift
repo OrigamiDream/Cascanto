@@ -386,50 +386,33 @@ final class EditorScrollView: NSScrollView {
 /// Split multichannel MIDI tracks into instrument lanes. Include the source
 /// lanes even after deleting their final note so a new one can be inserted.
 struct EditorTrack {
-    let track: Int, channel: UInt8, port: UInt8
+    let lane: Song.Lane
     let name: String, instrument: String
-    var low = 127, high = 0
-    var start = Int.max, end = 0
-    var id: Int { MIDIRoute.line(track: track, port: port, channel: channel) }
+    var id: Int { lane.id }
+    var track: Int { lane.track }
+    var channel: UInt8 { lane.channel }
+    var port: UInt8 { lane.port }
+    var low: Int { lane.low }
+    var high: Int { lane.high }
+    var start: Int { lane.start }
+    var end: Int { lane.end }
 
     func displayName(in file: SongFile?) -> String { file?.lineNames?[id] ?? name }
 
     static func lanes(_ song: Song) -> [EditorTrack] {
-        var channels = [Int: (track: Int, port: UInt8, channel: UInt8)]()
-        if let score = song.written {
-            for (i, staff) in score.staves.enumerated() {
-                channels[MIDIRoute.line(track: i, port: 0, channel: staff.channel)] = (i, 0, staff.channel)
-            }
-        } else {
-            for n in song.sourceNotes { channels[n.line] = (n.track, n.port, n.channel) }
-            if channels.isEmpty { channels[0] = (0, 0, 0) }
-        }
         var programs = [Int: UInt8]()
         for c in song.controls where c.status >> 4 == 12 && programs[c.route] == nil {
             programs[c.route] = c.a
         }
-        var lanes = [Int: EditorTrack]()
-        for (index, id) in channels.keys.sorted().enumerated() {
-            let (track, port, channel) = channels[id]!
-            let route = MIDIRoute.id(port: port, channel: channel)
-            let name = song.written?.staves[track].name ?? song.trackNames[track] ?? ""
+        return song.lanes.enumerated().map { index, lane in
+            let track = lane.track
+            let name = song.trackNames[track] ?? ""
             let instrument =
-                song.instrumentNames[track] ?? (channel == 9 ? "Drums" : programsByName[Int(programs[route] ?? 0)])
-            lanes[id] = EditorTrack(
-                track: track, channel: channel, port: port,
-                name: name.isEmpty ? "Track \(index + 1)" : name, instrument: instrument
-            )
+                song.instrumentNames[track]
+                ?? (lane.channel == 9 ? "Drums" : programsByName[Int(programs[lane.route] ?? 0)])
+            return EditorTrack(
+                lane: lane, name: name.isEmpty ? "Track \(index + 1)" : name, instrument: instrument)
         }
-        for note in song.notes {
-            let id = note.line
-            guard var lane = lanes[id] else { continue }
-            lane.start = min(lane.start, note.tick)
-            lane.end = max(lane.end, note.off)
-            lane.low = min(lane.low, note.pitch)
-            lane.high = max(lane.high, note.pitch)
-            lanes[id] = lane
-        }
-        return lanes.keys.sorted().map { lanes[$0]! }
     }
 
     private static let programsByName = [

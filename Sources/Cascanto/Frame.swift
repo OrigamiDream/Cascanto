@@ -204,10 +204,18 @@ final class Frame {
     /// Real seconds from playback start. Trails start on attack, but the
     /// last key to release may belong to an earlier, longer note.
     static func effectsEnd(song: Song, settings: Settings) -> Double {
-        guard settings.divider < 1, settings.glow > 0, let last = song.notes.last else { return 0 }
+        guard settings.divider < 1, settings.glow > 0 else { return 0 }
+        // The duration preview uses the editor song before the movie is prepared.
+        var attack = 0
+        var release = 0
+        for lane in song.lanes where !song.mutedLines.contains(lane.id) {
+            attack = max(attack, lane.lastAttack)
+            release = max(release, lane.end)
+        }
+        guard release > 0 else { return 0 }
         return max(
-            last.start / settings.rate + StrikeEffects.trailLifetime(settings),
-            song.lastNoteEnd / settings.rate + StrikeEffects.KeyLight.fadeTime)
+            song.map.seconds(attack) / settings.rate + StrikeEffects.trailLifetime(settings),
+            song.map.seconds(release) / settings.rate + StrikeEffects.KeyLight.fadeTime)
     }
 
     private(set) var items = [Instance]()

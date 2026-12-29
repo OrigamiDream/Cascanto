@@ -90,7 +90,10 @@ import Testing
         #expect(saved.version == 4 && saved.files[1].mutedLines == nil)
         let reopened = try SongDecoder().decode(saved.files[0])
         #expect(reopened.mutedLines == [first.line] && reopened.notes == original.notes)
-        #expect(try MIDIExport(song: reopened, source: saved.files[0]).encoded() == file.data)
+        let data = try MIDIExport(song: reopened, source: saved.files[0]).encoded()
+        let exported = try StandardMIDI().decode(SongFile(name: "Export", data: data))
+        let audible = original.notes.filter { $0.line != first.line }
+        #expect(exported.notes.map(\.pitch) == audible.map(\.pitch))
         player.audition([first])
         player.audition([second])
         #expect(output.auditions == [[second]])
@@ -102,7 +105,9 @@ import Testing
         player.restore(muted)
         #expect(player.song?.mutedLines == [first.line] && !player.playing)
         player.showShorts()
-        #expect(player.shorts?.song.mutedLines == [first.line])
+        #expect(player.shorts?.song.notes == audible)
+        #expect(player.shorts?.player.song?.notes == audible)
+        #expect(player.song?.notes == original.notes)
         player.showingShorts = false
         player.toggleMute(first.line)
         #expect(player.current?.mutedLines == nil)

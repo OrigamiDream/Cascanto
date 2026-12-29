@@ -205,7 +205,7 @@ struct AudioEnvelope {
 extension Song {
     // Plan on the audio producer, before a repeated key can damp another
     // track's sustain. Keep the original timeline, routing and controllers.
-    func audiblePerformance(checkCancellation: () throws -> Void) throws -> PianoPerformance {
+    func audiblePerformance(checkCancellation: () throws -> Void) rethrows -> PianoPerformance {
         guard !mutedLines.isEmpty else { return audio }
         var audible = [Note]()
         for (index, note) in notes.enumerated() {

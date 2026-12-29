@@ -60,6 +60,7 @@ struct StandardMIDI: SongDecoding {
     // attacks and implicit releases from All Notes Off or the end of a track.
     enum SourceEvent {
         case message(tick: Int, bytes: Data)
+        case initialPort(UInt8)
         case pair(tick: Int, attack: Int, release: Int?)
         case end(tick: Int)
     }
@@ -151,6 +152,7 @@ struct StandardMIDI: SongDecoding {
                         // after the track's program/volume initialization.
                         if !hasPort && tick == 0 && pool.isEmpty {
                             for i in firstControl..<controls.count { controls[i].port = port }
+                            capture?(track, .initialPort(port))
                         }
                         hasPort = true
                     }
@@ -174,9 +176,13 @@ struct StandardMIDI: SongDecoding {
                         let data = Data(r.bytes[r.index..<min(end, r.index + 256)])
                         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .shiftJIS)
                         if let text, !text.isEmpty {
-                            if type == 3 { names[track] = text }
-                            else if type == 4 { instruments[track] = text }
-                            else { markers.append(Marker(tick: tick, name: text)) }
+                            if type == 3 {
+                                names[track] = text
+                            } else if type == 4 {
+                                instruments[track] = text
+                            } else {
+                                markers.append(Marker(tick: tick, name: text, lyricTrack: type == 5 ? track : nil))
+                            }
                         }
                     default: break
                     }

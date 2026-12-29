@@ -51,7 +51,7 @@ private struct MovieError: LocalizedError {
 /// Immutable at the time of export. Both tracks start at zero and advance by
 /// integer frame counts, independently of the window, playback and wall time.
 struct MovieExport: Sendable {
-    let song: Song
+    private(set) var song: Song
     let settings: Settings
     let video: MovieSettings
     let short: ShortsMovie?
@@ -113,7 +113,10 @@ struct MovieExport: Sendable {
         let temporary = directory.appendingPathComponent("Movie.mp4")
         let writer = try AVAssetWriter(outputURL: temporary, fileType: .mp4)
         do {
-            try await encode(writer, progress: progress)
+            // Build the filtered indexes once, off the export dialog's update path.
+            var movie = self
+            movie.song = try song.forMovie(checkCancellation: Task.checkCancellation)
+            try await movie.encode(writer, progress: progress)
             try Task.checkCancellation()
             if files.fileExists(atPath: destination.path) {
                 _ = try files.replaceItemAt(destination, withItemAt: temporary)

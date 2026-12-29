@@ -70,7 +70,7 @@ struct AudioTests {
             ])
         #expect(score.audio.strikes.first?.end == 0.2)
         score.mutedLines = [score.notes[1].line]
-        let performance = try score.audiblePerformance(checkCancellation: {})
+        let performance = score.audiblePerformance(checkCancellation: {})
         #expect(performance.notes.map(\.id) == [0, 2, 3])
         #expect(performance.held(at: 0.4).map(\.velocity) == [90])
         #expect(performance.strikes.first?.end == 0.6)
