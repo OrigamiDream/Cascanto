@@ -58,8 +58,8 @@ final class GeneralMIDIMixer: PCMRenderer {
     private var frame = 0
 
     init(
-        song: Song, position: Double, format: AVAudioFormat, settings: Settings, instruments: SoundFontEnsemble,
-        checkCancellation: () throws -> Void
+        song: Song, performance: PianoPerformance, position: Double, format: AVAudioFormat, settings: Settings,
+        instruments: SoundFontEnsemble, checkCancellation: () throws -> Void
     ) throws {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
         else { throw CocoaError(.featureUnsupported) }
@@ -92,11 +92,11 @@ final class GeneralMIDIMixer: PCMRenderer {
                     patch: instrument.program.id))
             events[destination, default: []].append(Event(frame: end, status: 0x80 | channel, a: key, b: 0))
         }
-        for strike in song.audio.held(at: origin) { add(strike) }
-        let first = song.audio.strikes.boundary { $0.start >= origin }
-        for index in first..<song.audio.strikes.count {
+        for strike in performance.held(at: origin) { add(strike) }
+        let first = performance.strikes.boundary { $0.start >= origin }
+        for index in first..<performance.strikes.count {
             if index.isMultiple(of: 8192) { try checkCancellation() }
-            add(song.audio.strikes[index])
+            add(performance.strikes[index])
         }
         for c in song.playbackControls {
             guard let targets = destinations[c.route] else { continue }

@@ -17,6 +17,15 @@ struct SongFile: Codable, Identifiable, Equatable, Sendable {
     // MIDI projects written before score import have no format field.
     let format: Format?
     var edits: NoteEdits?
+    // The same port and channel can occur in several independent editor rows.
+    var mutedLines: Set<Int>?
+
+    func applyingChanges(to source: Song, since previous: SongFile? = nil) throws -> Song {
+        var song = source
+        if edits != previous?.edits { song = try source.applying(edits) }
+        song.mutedLines = mutedLines ?? []
+        return song
+    }
 
     init(name: String, data: Data, format: Format? = nil) {
         self.name = name
@@ -61,9 +70,7 @@ struct SongDecoder: SongDecoding {
     func decode(_ file: SongFile) throws -> Song {
         try Task.checkCancellation()
         guard let format = file.format else { return try StandardMIDI().decode(file) }
-        let song = try decodeSource(file, format: format)
-        guard let edits = file.edits else { return song }
-        return try song.applying(edits)
+        return try file.applyingChanges(to: decodeSource(file, format: format))
     }
 
     private func decodeSource(_ file: SongFile, format: SongFile.Format) throws -> Song {

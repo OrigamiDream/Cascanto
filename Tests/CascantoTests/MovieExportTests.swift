@@ -106,6 +106,25 @@ struct MovieExportTests {
         #expect(lastSound > 2.55)
     }
 
+    @Test func mutedOpeningTrackLeavesTheOtherTrackOnTimeInTheMovie() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let url = URL.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let opening: [UInt8] = [0, 0x90, 60, 90, 48, 0x80, 60, 0, 0, 255, 47, 0]
+        let later: [UInt8] = [96, 0x90, 76, 95, 48, 0x80, 76, 0, 0, 255, 47, 0]
+        var file = SongFile(name: "Tracks", data: Data(smf([opening, later], ppq: 96)))
+        file.mutedLines = [0]
+        let song = try SongDecoder().decode(file)
+        let video = MovieSettings(width: 640, height: 360, fps: 24, leadingMargin: 0, trailingMargin: 0)
+        try await MovieExport(song: song, settings: Settings(), video: video).write(to: url)
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let decoded = try DecodedMovie(asset: asset, track: track, audio: audio)
+        while decoded.frames.copyNextSampleBuffer() != nil {}
+        #expect(try abs(decoded.soundTimes(expectedChannels: 2).first - 0.5) < 0.01)
+    }
+
     @Test func videoOnlySkipsMissingBankAndReplacesDestinationAfterSuccess() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")

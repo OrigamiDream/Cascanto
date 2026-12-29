@@ -41,12 +41,17 @@ struct PianoPerformance: Sendable {
         fileprivate let slot: Int
         let layered: Bool
     }
+    // sfizz sends the original key releases and handles the pedal itself.
+    let notes: [Note]
     let strikes: [Strike]
+    let duration: Double
     fileprivate let channels: [[Expression]]
     fileprivate let bends: [Bool]
     private let index: IntervalIndex<Double>
 
     init(notes: [Note], controls: [Change], map: TempoMap, duration: Double, routes: [Int]) {
+        self.notes = notes
+        self.duration = duration
         // Only active port/channel pairs need per-block automation and pedal state.
         let slots = Dictionary(uniqueKeysWithValues: routes.enumerated().map { ($1, $0) })
         var automation = Array(repeating: [Expression()], count: routes.count)

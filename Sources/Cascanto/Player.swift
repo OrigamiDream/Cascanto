@@ -124,7 +124,9 @@ import Observation
         }
     }
     func audition(_ notes: [Note]) {
-        guard editing, let song, !notes.isEmpty else { return }
+        guard editing, let song else { return }
+        let notes = song.mutedLines.isEmpty ? notes : notes.filter { !song.mutedLines.contains($0.line) }
+        guard !notes.isEmpty else { return }
         guard let output else {
             pendingAudition = notes
             setUpOutput()
@@ -262,6 +264,13 @@ import Observation
             prime()
         }
     }
+    func toggleMute(_ line: Int) {
+        guard var song, song.id == current?.id else { return }
+        song.mutedLines.formSymmetricDifference([line])
+        project.files[project.selected].mutedLines = song.mutedLines.isEmpty ? nil : song.mutedLines
+        replacePerformance(song)
+    }
+
     func editNote(_ note: Note, deleting: Bool = false) {
         editNotes(deleting ? [] : [note], removing: deleting ? [note] : [])
     }
@@ -283,6 +292,7 @@ import Observation
 
     private func replacePerformance(_ revised: Song) {
         videoFade = nil
+        if revised.mutedLines != song?.mutedLines { stopAudition() }
         let active = playing
         if active { stop() }
         song = revised
@@ -295,8 +305,8 @@ import Observation
         project = snapshot
         if current?.id != before?.id {
             load()
-        } else if current?.edits != before?.edits {
-            if let song, let revised = try? song.applying(current?.edits) {
+        } else if current?.edits != before?.edits || current?.mutedLines != before?.mutedLines {
+            if let song, let revised = try? current?.applyingChanges(to: song, since: before) {
                 replacePerformance(revised)
             } else {
                 load()

@@ -202,6 +202,21 @@ struct AudioEnvelope {
     }
 }
 
+extension Song {
+    // Plan on the audio producer, before a repeated key can damp another
+    // track's sustain. Keep the original timeline, routing and controllers.
+    func audiblePerformance(checkCancellation: () throws -> Void) throws -> PianoPerformance {
+        guard !mutedLines.isEmpty else { return audio }
+        var audible = [Note]()
+        for (index, note) in notes.enumerated() {
+            if index.isMultiple(of: 8192) { try checkCancellation() }
+            if !mutedLines.contains(note.line) { audible.append(note) }
+        }
+        return PianoPerformance(
+            notes: audible, controls: playbackControls, map: map, duration: audio.duration, routes: midiChannels)
+    }
+}
+
 /// Each playback or movie gets its own mixer, sample cache and stereo limiter.
 /// The returned block stays valid until the next call. Volume is applied by
 /// the consumer so live changes also affect audio already in the ring.
@@ -236,19 +251,20 @@ final class PerformanceAudio {
             catalog = try SoundFontCatalog(files: files, checkCancellation: checkCancellation)
         }
         guard let catalog else { throw CocoaError(.fileReadCorruptFile) }
+        let performance = try song.audiblePerformance(checkCancellation: checkCancellation)
         let instruments =
             ensemble
             ? try SoundFontEnsemble(catalog: catalog, song: song, overrides: settings.channelPrograms) : nil
         if let file = catalog.sfzFile, ensemble || settings.preset == 0 {
             samples = nil
             mixer = try SFZRenderer(
-                song: song, position: position, format: current.format, settings: settings, file: file,
-                instruments: instruments, checkCancellation: checkCancellation)
+                song: song, performance: performance, position: position, format: current.format, settings: settings,
+                file: file, instruments: instruments, checkCancellation: checkCancellation)
         } else if let instruments {
             samples = nil
             mixer = try GeneralMIDIMixer(
-                song: song, position: position, format: current.format, settings: settings, instruments: instruments,
-                checkCancellation: checkCancellation)
+                song: song, performance: performance, position: position, format: current.format, settings: settings,
+                instruments: instruments, checkCancellation: checkCancellation)
         } else {
             guard let program = UInt8(exactly: settings.preset), program < 128 else {
                 throw CocoaError(.fileReadCorruptFile)
@@ -259,7 +275,7 @@ final class PerformanceAudio {
             samples = bank
             try bank.load(bank: catalog.banks[index], program: Int(instrument.program.id.program))
             mixer = try PianoMixer(
-                performance: song.audio, position: position, rate: current.format.sampleRate, settings: settings,
+                performance: performance, position: position, rate: current.format.sampleRate, settings: settings,
                 bank: bank)
         }
         ceiling = try render(current)
@@ -306,7 +322,8 @@ private final class Producer: @unchecked Sendable {
     private let failure = Mutex<Error?>(nil)
     var playbackError: Error? { failure.withLockIfAvailable { $0 } ?? nil }
     private let target: Int
-    private var buffered: (revision: UUID, position: Double, settings: Settings, clip: ShortsClip?)?
+    private var buffered:
+        (revision: UUID, mutedLines: Set<Int>, position: Double, settings: Settings, clip: ShortsClip?)?
     private var envelope: AudioEnvelope?
 
     init(stream: PCMStream, format: AVAudioFormat) {
@@ -350,7 +367,7 @@ private final class Producer: @unchecked Sendable {
 
     private func reuse(_ song: Song, at position: Double, settings: Settings, clip: ShortsClip?) -> Bool {
         guard let buffered, buffered.clip == clip, buffered.revision == song.revision,
-            settings.rendersLike(buffered.settings),
+            buffered.mutedLines == song.mutedLines, settings.rendersLike(buffered.settings),
             position >= buffered.position, playbackError == nil
         else { return false }
         let frames = (position - buffered.position) * stream.rate / settings.rate
@@ -371,7 +388,7 @@ private final class Producer: @unchecked Sendable {
         }
         try fill(to: min(target, Int(stream.rate * 0.65)), id: id)
         guard id == generation.load(ordering: .acquiring) else { throw CancellationError() }
-        if buffered == nil { buffered = (song.revision, position, settings, clip) }
+        if buffered == nil { buffered = (song.revision, song.mutedLines, position, settings, clip) }
     }
 
     private func fill(to count: Int, id: Int) throws {

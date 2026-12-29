@@ -53,8 +53,7 @@ struct StandardMIDI: SongDecoding {
     }
     func decode(_ file: SongFile) throws -> Song {
         guard let song = try read(file, capture: nil) else { throw MIDIError.invalid }
-        guard let edits = file.edits else { return song }
-        return try song.applying(edits)
+        return try file.applyingChanges(to: song)
     }
 
     // Export needs the exact event pair behind each note, including overlapping

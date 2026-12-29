@@ -50,7 +50,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var song: Song
     private var lanes = [EditorTrack]()
     private var laneIndex = [Int: Int]()
-    private let sidebar = 184.0, ruler = 32.0
+    private let sidebar = 204.0, ruler = 32.0
+    private var muteOffset: Double { sidebar - 37 }
     private var geometry: EditorLayout
     private var zoom: Double { geometry.zoom }
     private var trackHeight: Double { geometry.trackHeight }
@@ -70,6 +71,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     private var playbackPitches = Set<Int>()
     private var seeking = false
     private var focusedTrack = 0
+    private var muteButtons = [Int: NSButton]()
     private var trackElements = [Int: EditorElement]()
     private var noteElements = [Int: EditorElement]()
     private var overviewZoom = 40.0
@@ -173,6 +175,62 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         laneIndex = Dictionary(uniqueKeysWithValues: lanes.enumerated().map { ($0.element.id, $0.offset) })
     }
 
+    // Only mount controls for visible rows. The sidebar follows horizontal
+    // scrolling while the row centers move with the piano roll transition.
+    func positionMuteButtons() {
+        let view = visibleRect
+        var hidden = Set(muteButtons.keys)
+        for i in lanes.indices {
+            let top = (y(i) + trackHeight / 2 - 14).rounded()
+            if top >= view.maxY { break }
+            guard top >= view.minY + ruler else { continue }
+            hidden.remove(i)
+            let button: NSButton
+            if let existing = muteButtons[i] {
+                button = existing
+            } else {
+                button = NSButton(frame: .zero)
+                button.setButtonType(.pushOnPushOff)
+                button.bezelStyle = .circular
+                button.imagePosition = .imageOnly
+                button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+                button.target = self
+                button.action = #selector(muteTrack(_:))
+                button.tag = i
+                button.cell?.setAccessibilityLabel("Mute \(lanes[i].name), track \(i + 1)")
+                muteButtons[i] = button
+                updateMuteButton(button)
+                addSubview(button)
+            }
+            button.frame = NSRect(x: view.minX + muteOffset, y: top, width: 28, height: 28)
+        }
+        for index in hidden { muteButtons.removeValue(forKey: index)?.removeFromSuperview() }
+    }
+
+    private func updateMuteButton(_ button: NSButton) {
+        let lane = lanes[button.tag]
+        let muted = song.mutedLines.contains(lane.id)
+        button.state = muted ? .on : .off
+        button.image = NSImage(
+            systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", accessibilityDescription: nil)
+        button.toolTip = (muted ? "Unmute " : "Mute ") + lane.name
+    }
+
+    @objc private func muteTrack(_ sender: NSButton) { toggleMute(sender.tag) }
+
+    private func toggleMute(_ index: Int) {
+        guard player.song?.id == song.id else { return }
+        player.toggleMute(lanes[index].id)
+        if let revised = player.song { updateMutes(revised.mutedLines) }
+    }
+
+    private func updateMutes(_ lines: Set<Int>) {
+        guard song.mutedLines != lines else { return }
+        song.mutedLines = lines
+        for button in muteButtons.values { updateMuteButton(button) }
+        needsDisplay = true
+    }
+
     private var selection: Note? { tools.selected(in: song, edits: player.current?.edits) }
     var hasSelection: Bool { selection != nil }
 
@@ -184,9 +242,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
     private var scale: Double { zoom / Double(song.ppq) }
     private var step: Double { grid == 0 ? 1 : max(1, Double(song.ppq * 4) / Double(grid)) }
-    private func x(_ tick: Int) -> Double { sidebar + 10 + Double(tick) * scale }
-    private func tick(_ x: Double) -> Double { max(0, (x - sidebar - 10) / scale) }
-    private var playhead: Double { sidebar + 10 + song.map.tick(position) * scale }
+    var timelineOrigin: Double { sidebar + 10 }
+    private func x(_ tick: Int) -> Double { timelineOrigin + Double(tick) * scale }
+    private func tick(_ x: Double) -> Double { max(0, (x - timelineOrigin) / scale) }
+    private var playhead: Double { timelineOrigin + song.map.tick(position) * scale }
     private var left: Double { visibleRect.minX + sidebar }
     private var rollY: Double { y(tools.expanded ?? -1) + trackHeight }
     private func y(_ index: Int) -> Double { ruler + geometry.offset(of: index) }
@@ -237,6 +296,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         let width = x(end) + (song.editEnd == nil ? max(4 * zoom, 64) : 16)
         let height = ruler + geometry.offset(of: lanes.count)
         setFrameSize(NSSize(width: max(viewport.width, width), height: max(viewport.height, height)))
+        positionMuteButtons()
         needsDisplay = true
     }
 
@@ -332,6 +392,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     func update(song: Song, position: Double, zoom: Double, grid: Int, playbackStart: Double? = nil) {
+        updateMutes(song.mutedLines)
         if self.song.revision != song.revision {
             self.song = song
             stopEdgeScroll()
@@ -363,7 +424,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         }
         if let index = tools.expanded {
             var pitches = Set<Int>()
-            if let playbackStart {
+            if let playbackStart, !song.mutedLines.contains(lanes[index].id) {
                 // Include short attacks between playhead updates, but never cross a seek.
                 let from = min(position, max(previous, playbackStart))
                 song.visit(from: from, through: position) { note in
@@ -839,7 +900,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
     }
 
     override func accessibilityChildren() -> [Any]? {
-        var children = [EditorElement]()
+        var children = [Any]()
         var visible = [Int: EditorElement]()
         for (index, lane) in lanes.enumerated() {
             let track = trackElements[index] ?? EditorElement()
@@ -850,7 +911,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             track.setAccessibilityLabel("\(lane.name), \(lane.instrument), channel \(lane.channel + 1)")
             track.setAccessibilityExpanded(tools.expanded == index)
             track.setAccessibilityFrameInParentSpace(
-                accessibilityRect(NSRect(x: visibleRect.minX, y: y(index), width: sidebar, height: trackHeight)))
+                accessibilityRect(NSRect(x: visibleRect.minX, y: y(index), width: muteOffset, height: trackHeight)))
             track.press = { [weak self] in
                 guard let self else { return }
                 window?.makeFirstResponder(self)
@@ -858,6 +919,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             }
             trackElements[index] = track
             children.append(track)
+            if let button = muteButtons[index] { children.append(button) }
             guard tools.expanded == index else { continue }
             let range = NSRect(x: left, y: rollY, width: max(0, visibleRect.maxX - left), height: rollHeight)
             let from = song.map.seconds(Int(tick(left)))
@@ -883,7 +945,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             }
         }
         noteElements = visible
-        return children
+        return NSAccessibility.unignoredChildren(from: children)
     }
 
     func adjustSelection(_ handle: Note.Handle = .body, steps: Int = 0, semitones: Int = 0, fine: Bool = false) {
@@ -972,6 +1034,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             }
         default:
             switch event.charactersIgnoringModifiers?.lowercased() {
+            case "m" where !event.isARepeat: toggleMute(focusedTrack)
             case "n" where tools.expanded != nil: insertAtCursor()
             case "[": previousNote()
             case "]": nextNote()
@@ -1205,6 +1268,10 @@ extension NoteCanvas {
 
     private func color(_ index: Int) -> NSColor { Self.palette[index % Self.palette.count] }
 
+    private func overviewColor(_ index: Int) -> NSColor {
+        song.mutedLines.contains(lanes[index].id) ? .systemGray : color(index)
+    }
+
     private func fill(_ rect: NSRect, _ color: NSColor, radius: Double = 0) {
         color.setFill()
         if radius > 0 {
@@ -1257,7 +1324,7 @@ extension NoteCanvas {
                 let frame = NSRect(x: view.minX, y: y(i), width: view.width, height: trackHeight)
                 guard frame.intersects(dirty) else { continue }
                 let disclosure = geometry.rolls[i]?.disclosure ?? 0
-                let tint = color(i)
+                let tint = overviewColor(i)
                 if disclosure > 0 { fill(frame, tint.withAlphaComponent(0.12 * disclosure)) }
                 if frame.minX + sidebar > dirty.minX { drawLabel(i, lane, frame, disclosure) }
                 fill(NSRect(x: frame.minX, y: frame.maxY - 1, width: frame.width, height: 1), Self.rule)
@@ -1302,7 +1369,7 @@ extension NoteCanvas {
         let x = frame.minX
         let mid = frame.midY
         let tint = color(index)
-        let badge = NSRect(x: x + 29, y: mid - 16, width: 32, height: 32)
+        let badge = NSRect(x: x + 22, y: mid - 14, width: 28, height: 28)
         fill(badge, tint.withAlphaComponent(0.16), radius: 8)
         let name = lane.instrument.lowercased()
         let symbol =
@@ -1313,15 +1380,17 @@ extension NoteCanvas {
         let config = NSImage.SymbolConfiguration(paletteColors: [tint])
         if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
         {
-            let scale = 19 / max(icon.size.width, icon.size.height)
+            let scale = 17 / max(icon.size.width, icon.size.height)
             let size = NSSize(width: icon.size.width * scale, height: icon.size.height * scale)
             let center = NSPoint(x: badge.midX - size.width / 2, y: mid - size.height / 2)
             icon.draw(
                 in: NSRect(origin: center, size: size), from: .zero, operation: .sourceOver, fraction: 1,
                 respectFlipped: true, hints: nil)
         }
-        text(lane.name, x: x + 70, y: mid - 9, width: sidebar - 82, size: 13, weight: .semibold)
-        text(lane.instrument, x: x + 70, y: mid + 9, width: sidebar - 82, size: 11, color: Self.muted)
+        let label = badge.maxX + 8
+        let width = x + muteOffset - 6 - label
+        text(lane.name, x: label, y: mid - 9, width: width, size: 13, weight: .semibold)
+        text(lane.instrument, x: label, y: mid + 9, width: width, size: 11, color: Self.muted)
         let disclosure = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
             .applying(.init(paletteColors: [Self.muted]))
         if let icon = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
@@ -1330,7 +1399,7 @@ extension NoteCanvas {
         {
             NSGraphicsContext.saveGraphicsState()
             let transform = NSAffineTransform()
-            transform.translateX(by: x + 15, yBy: mid)
+            transform.translateX(by: x + 11, yBy: mid)
             transform.rotate(byDegrees: 90 * progress)
             transform.concat()
             let origin = NSPoint(x: -icon.size.width / 2, y: -icon.size.height / 2)
@@ -1466,7 +1535,7 @@ extension NoteCanvas {
                 * min(h + 1, (trackHeight - 38) / Double(max(1, lane.high - lane.low)))
             let block = NSRect(
                 x: x(note.tick), y: pos.rounded(), width: max(1.5, x(note.off) - x(note.tick) - 1), height: h)
-            if block.intersects(dirty) { fill(block, color(i), radius: 1) }
+            if block.intersects(dirty) { fill(block, overviewColor(i), radius: 1) }
             guard let roll = rolls[i], let keys = geometry.rolls[i] else { return }
             if ids.contains(note.id) {
                 if drag == nil { selected.append(note) }

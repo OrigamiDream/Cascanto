@@ -208,6 +208,7 @@ struct NoteEditor: View {
                 ForEach(
                     [
                         ("↑ / ↓, Return", "Choose and open a track"),
+                        ("M", "Mute or unmute the focused track"),
                         ("N", "Add at playhead"), ("[ / ]", "Select previous / next note"),
                         ("← / →", "Move in time"), ("↑ / ↓", "Change pitch"),
                         ("⇧← / ⇧→", "Shorten / lengthen"), ("⇧↑ / ⇧↓", "Move by octave"),
@@ -363,7 +364,7 @@ private struct Timeline: NSViewRepresentable {
     }
 }
 
-private final class EditorScrollView: NSScrollView {
+final class EditorScrollView: NSScrollView {
     var canvas: NoteCanvas? { documentView as? NoteCanvas }
 
     override func layout() {
@@ -374,6 +375,7 @@ private final class EditorScrollView: NSScrollView {
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
         // The ruler and the instrument column stay fixed inside the viewport.
+        canvas?.positionMuteButtons()
         canvas?.needsDisplay = true
     }
 }

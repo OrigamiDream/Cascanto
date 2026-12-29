@@ -223,6 +223,7 @@ struct Song: Sendable {
     let lastNoteEnd: Double
     let extent: ClosedRange<Int>
     let audio: PianoPerformance
+    var mutedLines = Set<Int>()
     let usesEnsemble: Bool
     let midiChannels: [Int]
     private let index: IntervalIndex<Double>
@@ -249,10 +250,12 @@ struct Song: Sendable {
     }
 
     func applying(_ edits: NoteEdits?) throws -> Song {
-        try Song(
+        var revised = try Song(
             id: id, ppq: ppq, tracks: trackCount, source: sourceNotes, timeline: map, meters: meters,
             keys: keys, markers: markers, controls: controls, written: sourceScore,
             trackNames: trackNames, instrumentNames: instrumentNames, edits: edits)
+        revised.mutedLines = mutedLines
+        return revised
     }
 
     private init(
