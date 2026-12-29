@@ -139,8 +139,8 @@ final class SFZRenderer: PCMRenderer {
     private var nextTempo = 0
 
     init(
-        song: Song, position: Double, format: AVAudioFormat, settings: Settings, file: URL,
-        instruments: SoundFontEnsemble?, checkCancellation: @Sendable () throws -> Void
+        song: Song, performance: PianoPerformance, position: Double, format: AVAudioFormat, settings: Settings,
+        file: URL, instruments: SoundFontEnsemble?, checkCancellation: @Sendable () throws -> Void
     ) throws {
         guard
             let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(PerformanceAudio.chunk))
@@ -163,9 +163,9 @@ final class SFZRenderer: PCMRenderer {
         var routes = [Int: Int]()
         var events = [[Event]]()
         var needsPolyphone = false
-        for (index, note) in song.notes.enumerated() {
+        for (index, note) in performance.notes.enumerated() {
             if index.isMultiple(of: 8192) { try checkCancellation() }
-            if at(song.audio.strikes[index].end) <= -warmup { continue }
+            if at(performance.strikes[index].end) <= -warmup { continue }
             if instruments?.instrument(route: note.route, at: note.start).bankIndex != nil {
                 needsPolyphone = true
                 continue
@@ -194,8 +194,8 @@ final class SFZRenderer: PCMRenderer {
         }
         if needsPolyphone, let instruments {
             polyphone = try GeneralMIDIMixer(
-                song: song, position: position, format: format, settings: settings, instruments: instruments,
-                checkCancellation: checkCancellation)
+                song: song, performance: performance, position: position, format: format, settings: settings,
+                instruments: instruments, checkCancellation: checkCancellation)
         }
     }
 

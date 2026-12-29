@@ -45,6 +45,7 @@ import SwiftUI
     }
 
     init(song: Song, file: SongFile, title: String, settings: Settings, position: Double, video: MovieSettings) {
+        let song = song.forMovie(checkCancellation: {})
         self.song = song
         let video = video.valid ? video : MovieSettings(audioChannels: video.audioChannels)
         var selection = ShortsClip(duration: song.duration, rate: settings.rate, fps: video.fps, position: position)

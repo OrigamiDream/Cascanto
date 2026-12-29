@@ -88,14 +88,15 @@ struct SFZTests {
 
     private func render(
         _ settings: Settings, pitch: Int, at time: Double = 0, gate: Int = 1000,
-        controls: [Change] = [], extra: [Note] = []
+        controls: [Change] = [], extra: [Note] = [], mutedLines: Set<Int> = []
     ) throws
         -> (left: [Float], right: [Float])
     {
         let note = Note(tick: 0, off: gate, pitch: pitch, track: 0, channel: 0, velocity: 127)
-        let song = try Song(
+        var song = try Song(
             id: UUID(), ppq: 500, tracks: 1, notes: [note] + extra, tempos: [0: 500_000], meters: [0: Meter()],
             keys: [0: 0], markers: [], controls: controls)
+        song.mutedLines = mutedLines
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
         let audio = PerformanceAudio(format: format)
         try audio.prepare(song, at: time, settings: settings)
@@ -346,6 +347,22 @@ struct SFZTests {
         let full = Change(tick: 0, status: 0xb0, a: 11, b: 127)
         let maximum = try render(settings, pitch: 60, controls: [full]).left
         #expect(abs(peak(normal) / peak(maximum) - 0.254) < 0.01)
+    }
+
+    @Test func muteSFZAndFallbackVoicesIndependently() throws {
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var settings = try preset("<region> key=60 sample=*sine")
+        settings.instruments = .generalMIDI
+        let other = Note(tick: 0, off: 1000, pitch: 64, track: 0, channel: 1, velocity: 90)
+        let program = Change(tick: 0, status: 0xc1, a: 40, b: 0)
+        func samples(muting lines: Set<Int>) throws -> [Float] {
+            try render(settings, pitch: 60, controls: [program], extra: [other], mutedLines: lines).left
+        }
+        let first = try samples(muting: [other.line])
+        #expect(try first == render(settings, pitch: 60).left)
+        #expect(try peak(samples(muting: [0])) > 0.001)
+        #expect(try peak(samples(muting: [0, other.line])) == 0)
     }
 
     @Test func separateControllersAndGeneralMIDIFallback() throws {

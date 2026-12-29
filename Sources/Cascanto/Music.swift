@@ -201,31 +201,34 @@ struct KeyChange: Sendable {
 }
 struct Marker: Sendable {
     let tick: Int, name: String
+    var lyricTrack: Int?
 }
 
 struct Song: Sendable {
     let id: UUID
     let ppq: Int, trackCount: Int
-    let notes: [Note]
+    var notes: [Note] { audio.notes }
     let map: TempoMap
     let measures: [Measure]
     private(set) var written: WrittenScore?
-    let revision: UUID
+    private(set) var revision: UUID
     let sourceNotes: [Note]
     private let sourceScore: WrittenScore?
     private let meters: [Int: Meter]
     let trackNames: [Int: String], instrumentNames: [Int: String]
     let keys: [KeyChange]
-    let markers: [Marker]
-    let controls: [Change]
-    let playbackControls: [Change]
+    private(set) var markers: [Marker]
+    private(set) var controls: [Change]
+    private(set) var playbackControls: [Change]
     let duration: Double
-    let lastNoteEnd: Double
-    let extent: ClosedRange<Int>
-    let audio: PianoPerformance
+    var lastNoteEnd: Double { map.seconds(lanes.lazy.map(\.end).max() ?? 0) }
+    private(set) var lanes: [Lane]
+    private(set) var extent: ClosedRange<Int>
+    private(set) var audio: PianoPerformance
+    var mutedLines = Set<Int>()
     let usesEnsemble: Bool
-    let midiChannels: [Int]
-    private let index: IntervalIndex<Double>
+    private(set) var midiChannels: [Int]
+    private var index: IntervalIndex<Double>
 
     init(
         id: UUID, ppq: Int, tracks: Int, notes input: [Note], tempos: [Int: Int],
@@ -249,10 +252,67 @@ struct Song: Sendable {
     }
 
     func applying(_ edits: NoteEdits?) throws -> Song {
-        try Song(
+        var revised = try Song(
             id: id, ppq: ppq, tracks: trackCount, source: sourceNotes, timeline: map, meters: meters,
             keys: keys, markers: markers, controls: controls, written: sourceScore,
             trackNames: trackNames, instrumentNames: instrumentNames, edits: edits)
+        revised.mutedLines = mutedLines
+        return revised
+    }
+
+    // One editor row per track, port and channel. Keep empty source rows
+    // addressable after edits and cache the bounds for export previews.
+    struct Lane: Sendable {
+        let track: Int, channel: UInt8, port: UInt8
+        var id: Int { MIDIRoute.line(track: track, port: port, channel: channel) }
+        var route: Int { MIDIRoute.id(port: port, channel: channel) }
+        var low = 127, high = 0
+        var start = Int.max, end = 0, lastAttack = 0
+
+        mutating func include(_ note: Note) {
+            low = min(low, note.pitch)
+            high = max(high, note.pitch)
+            start = min(start, note.tick)
+            lastAttack = note.tick
+            end = max(end, note.off)
+        }
+
+        static func extent(_ lanes: [Lane]) -> ClosedRange<Int> {
+            let low = lanes.lazy.map(\.low).min() ?? 127
+            let high = lanes.lazy.map(\.high).max() ?? 0
+            return high < low ? 21...108 : low...high
+        }
+    }
+
+    // A shared channel still needs its pedal and program changes. A shared
+    // physical track still needs its name and its remaining channels.
+    var fullyMuted: (tracks: Set<Int>, routes: Set<Int>) {
+        let muted = lanes.filter { mutedLines.contains($0.id) }
+        let kept = lanes.filter { !mutedLines.contains($0.id) }
+        return (
+            Set(muted.map(\.track)).subtracting(kept.map(\.track)),
+            Set(muted.map(\.route)).subtracting(kept.map(\.route))
+        )
+    }
+
+    // Render the same performance in the score, roll, keyboard and soundtrack.
+    // Keep the original timeline and track IDs for clip positions and colors.
+    func forMovie(checkCancellation: () throws -> Void) rethrows -> Song {
+        guard !mutedLines.isEmpty else { return self }
+        var movie = self
+        movie.revision = UUID()
+        movie.audio = try audiblePerformance(checkCancellation: checkCancellation)
+        movie.index = IntervalIndex(movie.notes, end: { $0.end })
+        movie.written = try written?.excluding(mutedLines, checkCancellation: checkCancellation)
+        let excluded = fullyMuted
+        movie.markers.removeAll { $0.lyricTrack.map(excluded.tracks.contains) == true }
+        movie.controls.removeAll { excluded.routes.contains($0.route) }
+        movie.playbackControls.removeAll { excluded.routes.contains($0.route) }
+        movie.midiChannels.removeAll { excluded.routes.contains($0) }
+        movie.lanes.removeAll { mutedLines.contains($0.id) }
+        movie.extent = Lane.extent(movie.lanes)
+        movie.mutedLines = []
+        return movie
     }
 
     private init(
@@ -265,7 +325,10 @@ struct Song: Sendable {
         sourceScore = written
         sourceNotes = source
         revision = edits == nil ? id : UUID()
-        self.trackNames = trackNames
+        // Track IDs stay stable when a movie lays out only some of the staves.
+        self.trackNames = written.map { score in
+            Dictionary(uniqueKeysWithValues: zip(score.staves.indices, score.staves.map(\.name)))
+        } ?? trackNames
         self.instrumentNames = instrumentNames
         self.meters = meters
         self.ppq = ppq
@@ -282,19 +345,29 @@ struct Song: Sendable {
             }
             || sorted.contains { $0.channel == 9 }
         playbackControls = Change.forPlayback(self.controls, notes: sorted)
-        var low = 127
-        var high = 0
-        var lastOff = [Int: Int]()
-        for i in sorted.indices {
+        var rows = [Int: Lane]()
+        if let written {
+            for (index, staff) in written.staves.enumerated() {
+                rows[staff.line(at: index)] = Lane(track: index, channel: staff.channel, port: 0)
+            }
+        } else if let edits {
+            for id in edits.removed {
+                let note = source[id]
+                rows[note.line] = Lane(track: note.track, channel: note.channel, port: note.port)
+            }
+        }
+        for (i, note) in sorted.enumerated() {
             if i.isMultiple(of: 8192) { try Task.checkCancellation() }
-            low = min(low, sorted[i].pitch)
-            high = max(high, sorted[i].pitch)
-            let ch = sorted[i].route
-            lastOff[ch] = max(lastOff[ch] ?? 0, sorted[i].off)
+            rows[note.line, default: Lane(track: note.track, channel: note.channel, port: note.port)].include(note)
+        }
+        if rows.isEmpty { rows[0] = Lane(track: 0, channel: 0, port: 0) }
+        lanes = rows.values.sorted { $0.id < $1.id }
+        var lastOff = [Int: Int]()
+        for lane in lanes where lane.end > 0 {
+            lastOff[lane.route] = max(lastOff[lane.route] ?? 0, lane.end)
         }
         midiChannels = lastOff.keys.sorted()
         let lastRelease = lastOff.values.max() ?? 0
-        lastNoteEnd = timeline.seconds(lastRelease)
         // Preserve the audible tail of a held final chord. Empty track padding
         // or unrelated controller events must not create silent bars.
         var finalTick = max(1, lastRelease)
@@ -308,8 +381,7 @@ struct Song: Sendable {
                 finalTick = max(finalTick, c.tick)
             }
         }
-        extent = high < low ? 21...108 : low...high
-        notes = sorted
+        extent = Lane.extent(lanes)
         index = IntervalIndex(sorted, end: { $0.end })
         // Engraved scores have explicit pickup bars, rests and final barlines.
         // An articulation can release the last note well before the score ends.

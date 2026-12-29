@@ -84,6 +84,8 @@ struct WrittenScore: Sendable {
         var clef: Clef
         var abbreviation: String?
         var brace = false
+
+        func line(at index: Int) -> Int { MIDIRoute.line(track: index, port: 0, channel: channel) }
     }
     struct Line: Sendable {
         var clef: Clef
@@ -100,7 +102,8 @@ struct WrittenScore: Sendable {
     struct Span: Sendable {
         enum Kind: Hashable { case slur, pedal, octave, hairpin, trill, textLine }
         let kind: Kind
-        let staff: Int, start: Int
+        var staff: Int
+        let start: Int
         var end: Int
         let value: Int
         var hidden = false
@@ -111,9 +114,10 @@ struct WrittenScore: Sendable {
     }
     struct Glissando {
         struct Anchor: Hashable {
-            let staff: Int, tick: Int, pitch: Pitch
+            var staff: Int
+            let tick: Int, pitch: Pitch
         }
-        let end: Anchor
+        var end: Anchor
         let whiteKeys: Bool, hidden: Bool, play: Bool
     }
     var glissandi = [Glissando.Anchor: Glissando]()
@@ -123,10 +127,69 @@ struct WrittenScore: Sendable {
     var composer: String?
     var tempoMarks = Set<Int>()
     var tempoWords = [Int: String]()
-    var staffOffsets = [Double]()
+    // Keep the same positions across pages, with extra space between instruments.
+    var staffOffsets: [Double] {
+        var offsets = [0.0]
+        for i in staves.indices.dropFirst() {
+            let distance = staves[i - 1].part == staves[i].part ? 16.5 : 19.5
+            offsets.append(offsets[i - 1] + distance)
+        }
+        return offsets
+    }
     var staves: [Staff]
     var measures = [Measure]()
     var lines = [[Line]]()
+
+    func staffIndices(excluding muted: Set<Int>) -> [Int] {
+        staves.indices.filter { !muted.contains(staves[$0].line(at: $0)) }
+    }
+
+    // A staff can also be referenced by a mark on a different staff. Drop
+    // marks with missing endpoints and translate the others to the new layout.
+    func excluding(_ muted: Set<Int>, checkCancellation: () throws -> Void) rethrows -> WrittenScore? {
+        let kept = staffIndices(excluding: muted)
+        guard !kept.isEmpty else { return nil }
+        guard kept.count != staves.count else { return self }
+        let index = Dictionary(uniqueKeysWithValues: zip(kept, kept.indices))
+        var score = self
+        score.staves = kept.map { staves[$0] }
+        score.lines = try lines.enumerated().map { bar, lines in
+            if bar.isMultiple(of: 256) { try checkCancellation() }
+            return kept.map { staff in
+                var line = lines[staff]
+                for i in line.chords.indices where !line.chords[i].marks.grace.isEmpty {
+                    line.chords[i].marks.grace = line.chords[i].marks.grace.compactMap { grace in
+                        guard let original = grace.staff else { return grace }
+                        guard let staff = index[original] else { return nil }
+                        var grace = grace
+                        grace.staff = staff
+                        return grace
+                    }
+                }
+                return line
+            }
+        }
+        score.spans = spans.compactMap { span in
+            guard let start = index[span.staff] else { return nil }
+            var span = span
+            span.staff = start
+            if let end = span.endStaff {
+                guard let target = index[end] else { return nil }
+                span.endStaff = target
+            }
+            return span
+        }
+        score.glissandi = [:]
+        for (anchor, slide) in glissandi {
+            guard let start = index[anchor.staff], let end = index[slide.end.staff] else { continue }
+            var anchor = anchor
+            var slide = slide
+            anchor.staff = start
+            slide.end.staff = end
+            score.glissandi[anchor] = slide
+        }
+        return score
+    }
 }
 
 extension Pitch {
@@ -261,13 +324,6 @@ final class ScoreBuilder {
         }
         score = WrittenScore(staves: staves)
         lines = staves.map { WrittenScore.Line(clef: $0.clef) }
-        // Keep the same staff positions across page turns, with extra space
-        // between instruments for the lower part’s ledger lines and accents.
-        score.staffOffsets = [0]
-        for i in staves.indices.dropFirst() {
-            let distance = staves[i - 1].part == staves[i].part ? 16.5 : 19.5
-            score.staffOffsets.append(score.staffOffsets[i - 1] + distance)
-        }
     }
 
     static func channel(_ part: Int) -> UInt8 { UInt8(part % 15 + (part % 15 >= 9 ? 1 : 0)) }

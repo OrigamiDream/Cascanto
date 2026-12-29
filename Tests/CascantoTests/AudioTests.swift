@@ -55,6 +55,51 @@ struct AudioTests {
         )
     }
 
+    @Test func muteUsesTheEditorLineBeforeSharedChannelSustainAndSeek() throws {
+        var score = try Song(
+            id: UUID(), ppq: 500, tracks: 2,
+            notes: [
+                Note(tick: 0, off: 100, pitch: 60, track: 1, channel: 0, velocity: 90),
+                Note(tick: 200, off: 300, pitch: 60, track: 0, channel: 0, velocity: 80),
+                Note(tick: 200, off: 300, pitch: 61, track: 0, channel: 1, velocity: 80),
+                Note(tick: 200, off: 300, pitch: 62, track: 0, channel: 0, velocity: 80, port: 1),
+            ], tempos: [0: 500_000], meters: [0: Meter()], keys: [0: 0], markers: [],
+            controls: [
+                Change(tick: 0, status: 0xb0, a: 64, b: 127),
+                Change(tick: 600, status: 0xb0, a: 64, b: 0),
+            ])
+        #expect(score.audio.strikes.first?.end == 0.2)
+        score.mutedLines = [score.notes[1].line]
+        let performance = score.audiblePerformance(checkCancellation: {})
+        #expect(performance.notes.map(\.id) == [0, 2, 3])
+        #expect(performance.held(at: 0.4).map(\.velocity) == [90])
+        #expect(performance.strikes.first?.end == 0.6)
+    }
+
+    @Test(arguments: [InstrumentMode.single, .generalMIDI])
+    func muteSilencesOnlyTheChosenTrackIncludingHeldNotes(_ mode: InstrumentMode) async throws {
+        let out = try OfflinePiano()
+        var settings = Settings()
+        settings.instruments = mode
+        let notes = [
+            Note(tick: 0, off: 1_000, pitch: 60, track: 0, channel: 0, velocity: 95),
+            Note(tick: 0, off: 1_000, pitch: 74, track: 1, channel: 0, velocity: 80),
+        ]
+        func piece(_ notes: [Note]) throws -> Song {
+            try Song(
+                id: UUID(), ppq: 500, tracks: 2, notes: notes, tempos: [0: 500_000],
+                meters: [0: Meter()], keys: [0: 0], markers: [], controls: [])
+        }
+        var score = try piece(notes)
+        let reference = try await out.render(piece([notes[1]]), at: 0.25, settings: settings)
+        score.mutedLines = [notes[0].line]
+        let solo = try await out.render(score, at: 0.25, settings: settings)
+        #expect((solo.max() ?? 0) > 0.001)
+        #expect(solo == reference)
+        score.mutedLines.insert(notes[1].line)
+        #expect(try await out.render(score, at: 0.25, settings: settings).allSatisfy { $0 == 0 })
+    }
+
     @Test func polyphonePreservesSavedInstrumentIdentifiers() throws {
         let piano = try SoundFontCatalog(files: [PianoBank.jv1080.url]).programs
         #expect(Set(piano.map(\.id)) == Set((0..<6).map { SoundFontProgram.ID(msb: 121, lsb: 0, program: UInt8($0)) }))

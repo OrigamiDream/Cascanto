@@ -183,7 +183,13 @@ struct ExportDialog: View {
     }
 
     @ViewBuilder private var formatSummary: some View {
-        if session.format == .mp4 {
+        if player.song?.mutedLines.isEmpty == false {
+            if session.format == .mp4 && session.includeAudio {
+                Text("Muted tracks are omitted from video and audio.")
+            } else {
+                Text("Muted tracks are omitted from this export.")
+            }
+        } else if session.format == .mp4 {
             if session.includeAudio {
                 Text("H.264 video with \(session.audioChannels.rawValue.lowercased()) AAC audio")
             } else {

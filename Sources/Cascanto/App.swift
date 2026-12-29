@@ -77,11 +77,26 @@ final class CascantoDocument: NSDocument {
     }
     private func record(_ old: Project) {
         guard !reverting else { return }
-        let noteEdit = old.selected == player.project.selected && old.files.indices.contains(old.selected)
-            && old.files[old.selected].id == player.current?.id && old.files[old.selected].edits != player.current?.edits
-        undoManager?.registerUndo(withTarget: self) { doc in doc.player.restore(old) }
-        undoManager?.setActionName(noteEdit ? "Note Edit" : "Project Change")
-        if undoManager == nil { updateChangeCount(.changeDone) }
+        guard let undoManager else { return updateChangeCount(.changeDone) }
+        undoManager.registerUndo(withTarget: self) { doc in doc.player.restore(old) }
+        // Keep the original action's name when registering its inverse.
+        guard !undoManager.isUndoing, !undoManager.isRedoing else { return }
+        var action = "Project Change"
+        if old.selected == player.project.selected, old.files.indices.contains(old.selected),
+            let current = player.current, old.files[old.selected].id == current.id
+        {
+            let previous = old.files[old.selected]
+            if previous.edits != current.edits {
+                action = "Note Edit"
+            } else if previous.lineNames != current.lineNames {
+                action = "Rename Track"
+            } else if previous.mutedLines != current.mutedLines {
+                action =
+                    (current.mutedLines?.count ?? 0) > (previous.mutedLines?.count ?? 0)
+                    ? "Mute Track" : "Unmute Track"
+            }
+        }
+        undoManager.setActionName(action)
     }
     override func close() {
         player.changed = nil

@@ -5,6 +5,116 @@ import UniformTypeIdentifiers
 @testable import Cascanto
 
 struct MIDIExportTests {
+    private func roundTrip(_ file: SongFile) throws -> Song {
+        let data = try MIDIExport(song: SongDecoder().decode(file), source: file).encoded()
+        return try StandardMIDI().decode(SongFile(name: "Export", data: data))
+    }
+
+    @Test func mutedTracksLoseTheirNamesAndEventsButKeepGlobalTiming() throws {
+        let muted: [UInt8] = [
+            0, 255, 3, 3, 79, 117, 116, 0, 255, 81, 3, 6, 26, 128, 0, 255, 88, 4, 3, 2, 24, 8,
+            0, 0xc0, 19, 0, 0x90, 60, 90, 96, 0x80, 60, 0, 0, 255, 47, 0,
+        ]
+        let kept: [UInt8] = [
+            0, 255, 3, 2, 73, 110, 0, 0xc0, 12, 96, 0x90, 64, 79, 48, 64, 0, 0, 255, 47, 0,
+        ]
+        var file = SongFile(name: "Shared channel", data: Data(smf([muted, kept], ppq: 96)))
+        file.mutedLines = [0]
+        let result = try roundTrip(file)
+        #expect(result.trackCount == 1 && result.trackNames == [0: "In"])
+        #expect(result.controls.map(\.a) == [12])
+        #expect(result.notes.map(\.pitch) == [64])
+        #expect(result.notes.first?.start == 0.4 && result.notes.first?.off == 144)
+        #expect(result.measures.first?.meter == Meter(count: 3))
+        file.mutedLines = [0, 16]
+        let silent = try roundTrip(file)
+        #expect(silent.trackCount == 1 && silent.trackNames.isEmpty)
+        #expect(silent.notes.isEmpty && silent.controls.isEmpty)
+        #expect(silent.map.values.first?.bpm == 150)
+        file.mutedLines = nil
+        #expect(try MIDIExport(song: SongDecoder().decode(file), source: file).encoded() == file.data)
+    }
+
+    @Test func mutesWithinOneMIDITrackFollowPortsChannelsAndNoteEdits() throws {
+        let events: [UInt8] = [
+            0, 0xc1, 25, 0, 255, 33, 1, 2, 0, 0xb1, 7, 32, 0, 0x91, 64, 88, 48, 64, 0,
+            0, 0x92, 55, 90, 48, 0x82, 55, 0, 0, 255, 33, 1, 3, 0, 0xc1, 10,
+            0, 0x91, 60, 77, 48, 0x81, 60, 0, 0, 255, 47, 0,
+        ]
+        var file = SongFile(name: "Split", data: Data(smf([events])))
+        let song = try SongDecoder().decode(file)
+        var edits = NoteEdits()
+        edits.put(song.notes[0].adjusted(.body, ticks: 144, semitones: 3), in: song)
+        edits.put(song.notes[2].adjusted(.body, ticks: -72, semitones: 1), in: song)
+        var inserted = song.notes[0]
+        inserted.id = edits.nextID
+        edits.put(inserted, in: song)
+        file.edits = edits
+        file.mutedLines = [song.notes[0].line]
+        let result = try roundTrip(file)
+        #expect(result.trackCount == 1)
+        #expect(result.notes.map(\.pitch) == [61, 55])
+        #expect(result.notes.map(\.tick) == [24, 48] && result.notes.map(\.off) == [72, 96])
+        #expect(result.notes.map(\.port) == [3, 2] && result.notes.map(\.channel) == [1, 2])
+        #expect(result.controls.map(\.a) == [10] && result.controls.first?.port == 3)
+    }
+
+    @Test func lyricsAndPedalsOfMutedTracksDisappearFromTheScoreAndMIDI() throws {
+        let conductor: [UInt8] = [
+            0, 255, 6, 1, 65, 0, 0xb0, 64, 127, 0, 0xb1, 64, 127, 0, 255, 47, 0,
+        ]
+        let muted: [UInt8] = [0, 255, 5, 1, 66, 0, 0x90, 60, 90, 96, 0x80, 60, 0, 0, 255, 47, 0]
+        let kept: [UInt8] = [0, 255, 5, 1, 67, 0, 0x91, 69, 90, 96, 0x81, 69, 0, 0, 255, 47, 0]
+        var file = SongFile(name: "Lyrics", data: Data(smf([conductor, muted, kept])))
+        file.mutedLines = [16]
+        let song = try SongDecoder().decode(file)
+        for result in [song.forMovie(checkCancellation: {}), try roundTrip(file)] {
+            #expect(result.markers.map(\.name) == ["A", "C"])
+            #expect(result.controls.map(\.status) == [0xb1])
+            #expect(result.notes.map(\.pitch) == [69])
+        }
+        #expect(song.markers.count == 3 && song.controls.count == 2)
+    }
+
+    @Test func writtenScoreDropsMutedStavesAndTheirPrograms() throws {
+        let xml = """
+            <score-partwise><part-list>
+            <score-part id="A"><part-name>First</part-name>
+              <midi-instrument><midi-channel>1</midi-channel><midi-program>5</midi-program></midi-instrument>
+            </score-part><score-part id="B"><part-name>Second</part-name>
+              <midi-instrument><midi-channel>2</midi-channel><midi-program>42</midi-program></midi-instrument>
+            </score-part></part-list>
+            <part id="A"><measure><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>
+            <part id="B"><measure>
+              <direction><direction-type><pedal type="start"/></direction-type></direction>
+              <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note>
+              <direction><direction-type><pedal type="stop"/></direction-type></direction>
+            </measure></part>
+            </score-partwise>
+            """
+        var file = SongFile(name: "Parts", data: Data(xml.utf8), format: .musicxml)
+        file.mutedLines = [0]
+        let result = try roundTrip(file)
+        #expect(result.trackCount == 2 && result.trackNames == [1: "Second"])
+        #expect(result.notes.map(\.pitch) == [62] && result.notes.first?.track == 1)
+        #expect(result.controls.map(\.a) == [41, 64, 64])
+        let source = try SongDecoder().decode(file)
+        let movie = source.forMovie(checkCancellation: {})
+        let score = try #require(movie.written)
+        #expect(score.staves.map(\.name) == ["Second"] && score.staffOffsets == [0])
+        #expect(score.lines[0].count == 1 && score.spans.map(\.staff) == [0])
+        #expect(EditorTrack.lanes(movie).map(\.name) == ["Second"])
+        let key = SystemKey(id: movie.revision, first: 0, width: 1600, height: 580, options: ScoreOptions())
+        #expect(try Engraver().render(song: movie, key: key).heads.count == 1)
+        #expect(source.written?.staves.count == 2 && source.written?.spans.first?.staff == 1)
+        file.mutedLines = [0, 17]
+        let silent = try roundTrip(file)
+        #expect(silent.trackCount == 1 && silent.notes.isEmpty && silent.controls.isEmpty)
+        let blank = try SongDecoder().decode(file).forMovie(checkCancellation: {})
+        #expect(blank.written == nil && blank.notes.isEmpty)
+        #expect(try Engraver().render(song: blank, key: key).heads.isEmpty)
+    }
+
     @Test func importedMIDIKeepsOriginalEventsAndRunningStatus() async throws {
         // SysEx, channel pressure and release velocities aren't part of Song.
         let events: [UInt8] = [

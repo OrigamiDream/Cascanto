@@ -13,6 +13,7 @@ import Testing
     var primes = [(revision: UUID, position: Double, settings: Settings)]()
     var starts = [Playhead]()
     var revisions = [UUID]()
+    var mutes = [Set<Int>]()
     var stops = 0
     var deviceTime: (@MainActor @Sendable (Double) -> Double)?
     func prime(_ song: Song, at position: Double, settings: Settings) {
@@ -23,12 +24,96 @@ import Testing
             position: position, hostTime: CACurrentMediaTime() + 1, rate: settings.rate, deviceTime: deviceTime)
         starts.append(clock)
         revisions.append(song.revision)
+        mutes.append(song.mutedLines)
         return clock
     }
     func stop() { stops += 1 }
 }
 
 @MainActor struct PlayerTests {
+    @Test func trackNamesFollowOnlyTheRenamedLaneWithoutRestartingPlayback() async throws {
+        let events: [UInt8] = [
+            0, 0xff, 3, 4, 75, 101, 121, 115,
+            0, 0x90, 60, 90, 0, 0x91, 64, 80, 96, 0x80, 60, 0, 0, 0x81, 64, 0, 0, 255, 47, 0,
+        ]
+        let file = SongFile(name: "Duet", data: Data(smf([events], ppq: 96)))
+        let song = try SongDecoder().decode(file)
+        let lanes = EditorTrack.lanes(song)
+        try #require(lanes.map(\.name) == ["Keys", "Keys"])
+        let output = TestOutput()
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        player.project = Project(files: [file, Example.daybreak.file])
+        player.song = song
+        player.play()
+        await player.preparing?.value
+        var changes = 0
+        player.changed = { _ in changes += 1 }
+        player.renameTrack(lanes[1], to: "  \n")
+        player.renameTrack(lanes[1], to: "  Harmony  ")
+        player.renameTrack(lanes[1], to: "Harmony")
+        #expect(changes == 1 && player.playing && output.stops == 0)
+        let saved = try Project.read(player.project.encoded())
+        #expect(saved.version == 4 && saved.files[1].lineNames == nil)
+        let reopened = try SongDecoder().decode(saved.files[0])
+        #expect(EditorTrack.lanes(reopened).map { $0.displayName(in: saved.files[0]) } == ["Keys", "Harmony"])
+        #expect(try MIDIExport(song: reopened, source: saved.files[0]).encoded() == file.data)
+        player.renameTrack(lanes[1], to: "Keys")
+        #expect(player.current?.lineNames == nil && changes == 2)
+        #expect(try Project.read(player.project.encoded()).version == 1)
+    }
+
+    @Test func trackMutesFollowTheSongAcrossPlaybackEditsUndoAndReopening() async throws {
+        let output = TestOutput()
+        output.deviceTime = { _ in 0.25 }
+        let player = Player(output: output)
+        defer { player.cleanup() }
+        let file = Example.daybreak.file
+        let original = try SongDecoder().decode(file)
+        let first = original.notes[0]
+        let second = original.notes[1]
+        let project = Project(files: [file, Example.afterglow.file])
+        player.project = project
+        player.song = original
+        player.editing = true
+        player.seek(2)
+        player.play()
+        await player.preparing?.value
+        player.toggleMute(first.line)
+        await player.preparing?.value
+        #expect(output.starts.map(\.position) == [2, 2.25])
+        #expect(output.mutes == [[], [first.line]])
+        #expect(player.playing && player.duration == original.duration)
+        player.pause()
+        let muted = player.project
+        let saved = try Project.read(muted.encoded())
+        #expect(saved.version == 4 && saved.files[1].mutedLines == nil)
+        let reopened = try SongDecoder().decode(saved.files[0])
+        #expect(reopened.mutedLines == [first.line] && reopened.notes == original.notes)
+        let data = try MIDIExport(song: reopened, source: saved.files[0]).encoded()
+        let exported = try StandardMIDI().decode(SongFile(name: "Export", data: data))
+        let audible = original.notes.filter { $0.line != first.line }
+        #expect(exported.notes.map(\.pitch) == audible.map(\.pitch))
+        player.audition([first])
+        player.audition([second])
+        #expect(output.auditions == [[second]])
+        player.editNote(first.adjusted(.body, ticks: 0, semitones: 1))
+        #expect(player.song?.mutedLines == [first.line])
+        player.restore(muted)
+        player.restore(project)
+        #expect(player.song?.mutedLines == [] && player.song?.notes == original.notes)
+        player.restore(muted)
+        #expect(player.song?.mutedLines == [first.line] && !player.playing)
+        player.showShorts()
+        #expect(player.shorts?.song.notes == audible)
+        #expect(player.shorts?.player.song?.notes == audible)
+        #expect(player.song?.notes == original.notes)
+        player.showingShorts = false
+        player.toggleMute(first.line)
+        #expect(player.current?.mutedLines == nil)
+        #expect(try Project.read(player.project.encoded()).version == 1)
+    }
+
     @Test func exportRequiresASongAndPausesPlaybackWithoutMovingThePlayhead() async throws {
         let player = Player(output: TestOutput())
         defer { player.cleanup() }

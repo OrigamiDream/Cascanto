@@ -106,6 +106,68 @@ struct MovieExportTests {
         #expect(lastSound > 2.55)
     }
 
+    @Test func mutedOpeningTrackLeavesTheOtherTrackOnTimeInTheMovie() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        let url = URL.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let opening: [UInt8] = [0, 0x90, 60, 90, 48, 0x80, 60, 0, 0, 255, 47, 0]
+        let later: [UInt8] = [96, 0x90, 76, 95, 48, 0x80, 76, 0, 0, 255, 47, 0]
+        var file = SongFile(name: "Tracks", data: Data(smf([opening, later], ppq: 96)))
+        file.mutedLines = [0]
+        let song = try SongDecoder().decode(file)
+        let video = MovieSettings(width: 640, height: 360, fps: 24, leadingMargin: 0, trailingMargin: 0)
+        try await MovieExport(song: song, settings: Settings(), video: video).write(to: url)
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let audio = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let decoded = try DecodedMovie(asset: asset, track: track, audio: audio)
+        let piano = PianoLayout(range: .piano, extent: 76...76, width: 640)
+        var frame = 0
+        while let buffer = decoded.frames.copyNextSampleBuffer() {
+            defer { frame += 1 }
+            guard frame == 3 || frame == 15 else { continue }
+            let image = try #require(buffer.imageBuffer)
+            CVPixelBufferLockBaseAddress(image, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+            let base = try #require(CVPixelBufferGetBaseAddress(image)).assumingMemoryBound(to: UInt8.self)
+            let row = 350 * CVPixelBufferGetBytesPerRow(image)
+            // The muted key stays white. The other key lights up on its own beat.
+            #expect(base[row + Int(piano[60].middle) * 4 + 1] > 155)
+            #expect((base[row + Int(piano[76].middle) * 4 + 1] < 155) == (frame == 15))
+        }
+        #expect(frame > 15)
+        #expect(try abs(decoded.soundTimes(expectedChannels: 2).first - 0.5) < 0.01)
+    }
+
+    @Test func movieHidesMutedNotesFromScoreRangeAndEffectsEvenWithoutAudio() throws {
+        var song = try Song(
+            id: UUID(), ppq: 500, tracks: 2,
+            notes: [
+                Note(tick: 0, off: 200, pitch: 60, track: 0, channel: 0, velocity: 80),
+                Note(tick: 950, off: 1000, pitch: 115, track: 1, channel: 0, velocity: 80),
+            ], tempos: [0: 500_000], meters: [0: Meter(count: 2)], keys: [0: 0], markers: [], controls: [])
+        var settings = Settings()
+        settings.look.trailLength = 1.5
+        let video = MovieSettings(fps: 30, includeAudio: false, leadingMargin: 0, trailingMargin: 0)
+        func heads(_ song: Song) throws -> [InkHead] {
+            let key = SystemKey(id: song.revision, first: 0, width: 1600, height: 580, options: settings.score)
+            return try Engraver().render(song: song, key: key).heads
+        }
+        song.mutedLines = [16]
+        let movie = song.forMovie(checkCancellation: {})
+        #expect(movie.extent == 60...60 && movie.lastNoteEnd == 0.2)
+        #expect(movie.duration == song.duration && movie.revision != song.revision)
+        #expect(try heads(movie).count == 1)
+        #expect(MovieExport(song: song, settings: settings, video: video).frameCount == 46)
+        #expect(MovieExport(song: movie, settings: settings, video: video).frameCount == 46)
+        song.mutedLines = [0, 16]
+        let empty = song.forMovie(checkCancellation: {})
+        #expect(empty.notes.isEmpty && empty.audio.strikes.isEmpty)
+        #expect(try heads(empty).isEmpty)
+        #expect(MovieExport(song: song, settings: settings, video: video).frameCount == 30)
+        #expect(song.notes.count == 2 && song.extent == 60...115)
+    }
+
     @Test func videoOnlySkipsMissingBankAndReplacesDestinationAfterSuccess() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")

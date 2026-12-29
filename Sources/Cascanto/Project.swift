@@ -362,8 +362,9 @@ struct Project: Codable, Sendable {
     var selected = 0
     var settings = Settings()
 
-    // Older builds would discard additional banks or embedded movies on autosave.
+    // Older builds would discard unknown project data on autosave.
     private var requiredVersion: Int {
+        if files.contains(where: { $0.mutedLines?.isEmpty == false || $0.lineNames?.isEmpty == false }) { return 4 }
         if settings.soundFontPriority.count > 1 { return 3 }
         return settings.nocturne.video.embedded == nil ? 1 : 2
     }
@@ -372,7 +373,7 @@ struct Project: Codable, Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         var saved = self
-        if (1...3).contains(version) { saved.version = requiredVersion }
+        if (1...4).contains(version) { saved.version = requiredVersion }
         return try encoder.encode(saved)
     }
     static func read(_ data: Data) throws -> Self {

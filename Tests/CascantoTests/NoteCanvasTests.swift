@@ -13,7 +13,75 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
     override func location(in view: NSView?) -> NSPoint { point }
 }
 
+extension NoteCanvas {
+    fileprivate func editorElements() throws -> [NSAccessibilityElement] {
+        try #require(accessibilityChildren()).compactMap { $0 as? NSAccessibilityElement }
+    }
+}
+
 @MainActor struct NoteCanvasTests {
+    @Test func muteButtonsFollowTheSidebarWithoutChangingTheOpenTrackOrSelection() throws {
+        _ = NSApplication.shared
+        let events: [UInt8] = [0, 0x90, 60, 88, 96, 0x80, 60, 0, 0, 255, 47, 0]
+        let source = SongFile(name: "Tracks", data: Data(smf(Array(repeating: events, count: 12), ppq: 24)))
+        let player = Player(output: TestOutput())
+        let song = try SongDecoder().decode(source)
+        player.project = Project(files: [source])
+        player.song = song
+        player.editing = true
+        let tools = EditorTools()
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
+        canvas.reduceMotion = true
+        let frame = NSRect(x: 0, y: 0, width: 420, height: 500)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        let scroll = EditorScrollView(frame: frame)
+        window.contentView = scroll
+        scroll.documentView = canvas
+        canvas.fit(to: scroll.contentSize)
+        func button(_ index: Int) throws -> NSButton {
+            try #require(canvas.subviews.compactMap { $0 as? NSButton }.first { $0.tag == index })
+        }
+        let second = try button(1)
+        let x = second.frame.midX
+        let control = try #require(
+            canvas.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityProtocol }
+                .first { $0.accessibilityRole() == .checkBox && $0.accessibilityLabel()?.contains("Track 2") == true })
+        #expect(control.accessibilityValue() as? Int == 0)
+        _ = control.accessibilityPerformPress()
+        #expect(control.accessibilityValue() as? Int == 1)
+        #expect(player.current?.mutedLines == [song.notes[1].line] && tools.expanded == nil)
+        #expect(second.toolTip == "Unmute Track 2")
+        canvas.selectFirstNote(nil)
+        let selection = tools.selection
+        try #require(selection != nil && tools.expanded == 0)
+        canvas.scroll(NSPoint(x: 80, y: 0))
+        let first = try button(0)
+        #expect(canvas.visibleRect.minX > 0 && first.frame.midX - canvas.visibleRect.minX == x)
+        let center = NSPoint(x: first.frame.midX, y: first.frame.midY)
+        #expect(scroll.contentView.hitTest(canvas.convert(center, to: scroll)) === first)
+        first.performClick(nil)
+        #expect(player.current?.mutedLines == [song.notes[0].line, song.notes[1].line])
+        #expect(tools.expanded == 0 && tools.selection == selection)
+        let key = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "m",
+                charactersIgnoringModifiers: "m", isARepeat: false, keyCode: 46))
+        canvas.keyDown(with: key)
+        #expect(first.state == .off && player.current?.mutedLines == [song.notes[1].line])
+        canvas.scroll(NSPoint(x: 80, y: canvas.bounds.height - canvas.visibleRect.height))
+        #expect(first.superview == nil)
+        #expect(try button(11).state == .off)
+        canvas.scroll(.zero)
+        #expect(try button(1).state == .on)
+        player.restore(Project(files: [source]))
+        canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: tools.grid)
+        #expect(try button(1).state == .off)
+        #expect(tools.expanded == 0 && tools.selection == selection)
+    }
+
     @Test func selectedWhiteKeyFillsTheSpaceBehindBothBlackKeys() throws {
         _ = NSApplication.shared
         let events: [UInt8] = [
@@ -57,7 +125,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         // Click C♯ during D playback. Both keys light up, but only C♯ is selected and auditioned.
         let selectedRow = try #require(pixel(340, center))
         canvas.update(song: song, position: 0, zoom: tools.zoom, grid: tools.grid, playbackStart: 0)
-        let children = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let children = try canvas.editorElements()
         let notes = children.filter { $0.accessibilityRole() == .button }
         try #require(notes.count == 3)
         let sharp = window.convertFromScreen(notes[1].accessibilityFrame())
@@ -141,7 +209,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         canvas.fit(to: scroll.contentSize)
         canvas.reduceMotion = true
         canvas.toggleFocusedTrack(nil)
-        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let elements = try canvas.editorElements()
         let notes = elements.filter { $0.accessibilityRole() == .button }
         try #require(notes.count == 5)
 
@@ -250,7 +318,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         canvas.fit(to: scroll.contentSize)
         canvas.reduceMotion = true
         canvas.toggleFocusedTrack(nil)
-        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let elements = try canvas.editorElements()
         let button = try #require(elements.first { $0.accessibilityRole() == .button })
         let first = canvas.convert(window.convertFromScreen(button.accessibilityFrame()), from: nil)
         let right = canvas.visibleRect.width
@@ -282,7 +350,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         canvas.mouseDragged(with: try event(.leftMouseDragged, right - 100))
         hold(10)
         #expect(canvas.visibleRect.minX == fast)
-        canvas.mouseDragged(with: try event(.leftMouseDragged, 184))
+        canvas.mouseDragged(with: try event(.leftMouseDragged, canvas.timelineOrigin - 10))
         hold(10)
         #expect(canvas.visibleRect.minX < fast)
         let cancelled = canvas.visibleRect.minX
@@ -382,7 +450,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         player.changed = { _ in changes += 1 }
 
         func buttons() throws -> [NSAccessibilityElement] {
-            try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+            try canvas.editorElements()
                 .filter { $0.accessibilityRole() == .button }
         }
         func frame(_ index: Int) throws -> NSRect {
@@ -553,15 +621,34 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         }
         let track = try menu(65, 70)
         #expect(track.item(withTitle: "Paste at Playhead")?.isEnabled == false)
+        let otherTrack = try menu(65, 190)
+        try invoke("Rename…", in: track)
+        let rename = try #require(tools.renamingTrack)
+        #expect(rename.name == "Track 1" && rename.kind == .track)
+        tools.renamingTrack = nil
+        #expect(player.current?.lineNames == nil)
+        try invoke("Rename…", in: otherTrack)
+        let bassRename = try #require(tools.renamingTrack)
+        #expect(bassRename.name == "Track 2")
+        try bassRename.apply("  Bass / Left Hand  ")
+        tools.renamingTrack = nil
+        canvas.refreshTrackHeaders()
+        #expect(player.current?.lineNames == [17: "Bass / Left Hand"] && tools.expanded == nil)
+        #expect(try canvas.editorElements().last?.accessibilityLabel()?.hasPrefix("Bass / Left Hand,") == true)
+        #expect(canvas.subviews.contains { $0.toolTip == "Mute Bass / Left Hand" })
+        try invoke("Rename…", in: otherTrack)
+        #expect(tools.renamingTrack?.name == "Bass / Left Hand")
+        tools.renamingTrack = nil
         try invoke("Expand Track", in: track)
         #expect(tools.expanded == 0)
-        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let elements = try canvas.editorElements()
         let first = try #require(elements.first { $0.accessibilityRole() == .button })
         func frame(_ element: NSAccessibilityElement) -> NSRect {
             canvas.convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
         }
         let rect = frame(first)
         let noteMenu = try menu(rect.minX + 16, rect.midY)
+        #expect(noteMenu.item(withTitle: "Rename…") == nil)
         #expect(try selected().velocity == 90)
         #expect(noteMenu.items.allSatisfy { $0.keyEquivalent.isEmpty })
         try invoke("Adjust Note…", in: noteMenu)
@@ -593,9 +680,9 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(NoteClipboard(pasteboard: pasteboard).canPaste)
         tools.preferences.fixedNoteVelocity = 111
         #expect(Preferences(store: store).fixedNoteVelocity == 111)
-        let headers = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let headers = try canvas.editorElements()
         let other = frame(try #require(headers.last))
-        try invoke("Paste Here", in: try menu(304, other.midY))
+        try invoke("Paste Here", in: try menu(canvas.timelineOrigin + 110, other.midY))
         let pasted = try selected()
         #expect(tools.expanded == 1 && pasted.track == 1 && pasted.channel == 1)
         #expect(pasted.tick == 120 && pasted.off == 168 && pasted.velocity == 119 && pasted.pitch == 64)
@@ -628,7 +715,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         try invoke("Copy Track Notes", in: lane)
         let original = try #require(player.song).notes.filter { $0.line == 17 }
         let count = changes
-        try invoke("Paste Here", in: try menu(250, 65))
+        try invoke("Paste Here", in: try menu(canvas.timelineOrigin + 56, 65))
         let revised = try #require(player.song)
         let copies = revised.notes.filter { $0.line == 0 && $0.id < 0 }
         #expect(changes == count + 1 && copies.count == original.count)
@@ -672,7 +759,8 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         let recognizer = try #require(canvas.gestureRecognizers.first { $0 is NSMagnificationGestureRecognizer })
         let action = try #require(recognizer.action)
         let pinch = TestPinch(target: nil, action: nil)
-        func send(_ state: NSGestureRecognizer.State, _ amount: Double, x: Double = 514) {
+        func send(_ state: NSGestureRecognizer.State, _ amount: Double) {
+            let x = canvas.timelineOrigin + 320
             pinch.phase = state
             pinch.magnification = amount
             pinch.point = NSPoint(x: canvas.visibleRect.minX + x, y: tools.expanded == nil ? 90 : 260)
@@ -681,7 +769,7 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         }
         for expanded in [false, true] {
             if expanded {
-                let tracks = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+                let tracks = try canvas.editorElements()
                 #expect(tracks[0].accessibilityPerformPress())
                 canvas.nextNote()
                 #expect(canvas.hasSelection)
@@ -754,6 +842,24 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         manager.redo()
         #expect(player.song?.notes == revised.notes && player.position == 2)
 
+        player.toggleMute(note.line)
+        for _ in 0..<100 where manager.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(manager.undoActionName == "Mute Track")
+        manager.undo()
+        #expect(player.song?.mutedLines == [] && manager.redoActionName == "Mute Track")
+        manager.redo()
+        #expect(player.song?.mutedLines == [note.line] && player.position == 2)
+        let lane = try #require(EditorTrack.lanes(revised).first { $0.id == note.line })
+        player.renameTrack(lane, to: "Melody")
+        for _ in 0..<100 where manager.groupingLevel > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(manager.undoActionName == "Rename Track")
+        manager.undo()
+        #expect(player.current?.lineNames == nil && player.song?.mutedLines == [note.line])
+        manager.redo()
+        #expect(lane.displayName(in: player.current) == "Melody" && player.position == 2)
+        manager.undo()
+        manager.undo()
+
         let tools = EditorTools()
         let canvas = NoteCanvas(player: player, song: revised, tools: tools)
         canvas.fit(to: NSSize(width: 960, height: 640))
@@ -814,12 +920,12 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
                     isARepeat: false, keyCode: code))
             canvas.keyDown(with: e)
         }
-        let tracks = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let tracks = try canvas.editorElements()
         #expect(tracks.count == 2 && tracks[0].accessibilityRole() == .disclosureTriangle)
         #expect(tracks[0].accessibilityLabel()?.contains("Grand Piano") == true)
         #expect(tracks[0].isAccessibilityEnabled())
         #expect(tracks[0].accessibilityPerformPress())
-        let elements = try #require(canvas.accessibilityChildren() as? [NSAccessibilityElement])
+        let elements = try canvas.editorElements()
         let first = try #require(elements.first { $0.accessibilityRole() == .button })
         #expect(first.accessibilityLabel()?.contains("bar 1") == true)
         #expect(first.isAccessibilityEnabled())
@@ -832,21 +938,22 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(tools.expanded == nil)
         try mouse(.leftMouseDown, 64, 88)
         #expect(tools.expanded == 0 && tools.selection == nil)
-        try mouse(.leftMouseDown, 370, 220, count: 2)
-        try mouse(.leftMouseUp, 370, 220)
+        let origin = canvas.timelineOrigin
+        try mouse(.leftMouseDown, origin + 176, 220, count: 2)
+        try mouse(.leftMouseUp, origin + 176, 220)
         #expect(canvas.hasSelection && window.firstResponder === canvas)
         let added = try #require(player.song?.notes.first { $0.id < 0 })
         #expect(added.tick == 192 && added.off == 216 && added.track == 0)
         #expect(output.auditions.map { $0.map(\.pitch) } == [[added.pitch]])
-        try mouse(.leftMouseDown, 380, 220)
-        try mouse(.leftMouseDragged, 424, 184)
+        try mouse(.leftMouseDown, origin + 186, 220)
+        try mouse(.leftMouseDragged, origin + 230, 184)
         #expect(player.song?.notes.first { $0.id < 0 }?.tick == 192)
-        try mouse(.leftMouseUp, 424, 184)
+        try mouse(.leftMouseUp, origin + 230, 184)
         let moved = try #require(player.song?.notes.first { $0.id < 0 })
         #expect(moved.tick == 240 && moved.off == 264 && moved.pitch == added.pitch + 2)
-        try mouse(.leftMouseDown, 433, 184)
-        try mouse(.leftMouseDragged, 477, 184)
-        try mouse(.leftMouseUp, 477, 184)
+        try mouse(.leftMouseDown, origin + 239, 184)
+        try mouse(.leftMouseDragged, origin + 283, 184)
+        try mouse(.leftMouseUp, origin + 283, 184)
         #expect(player.song?.notes.first { $0.id < 0 }?.off == 312)
         try key(123)
         try key(124, .shift)
@@ -860,8 +967,8 @@ private final class TestPinch: NSMagnificationGestureRecognizer {
         #expect(output.auditions.count == 2 && output.auditions.last?.first?.tick == 0)
         try key(30, [], "]")
         #expect(tools.selection != nil && tools.selection != -1)
-        try mouse(.leftMouseDown, 370, 18)
-        try mouse(.leftMouseUp, 370, 18)
+        try mouse(.leftMouseDown, origin + 176, 18)
+        try mouse(.leftMouseUp, origin + 176, 18)
         #expect(player.position == 1 && !player.playing)
         try mouse(.leftMouseDown, 60, 60)
         #expect(tools.expanded == nil && !canvas.hasSelection)
