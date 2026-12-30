@@ -123,6 +123,81 @@ struct ScoreTests {
         #expect(notes.allSatisfy { $0.rhythm.tuplet == 3 && $0.end - $0.tick == 32 })
     }
 
+    // Count distinct strokes in the blank space beyond the outer notes.
+    // Sample between attacks, where a flag alone cannot reach.
+    private func beamLayers(_ image: SystemImage, at tick: Double, upper: Bool = true) throws -> Int {
+        let heads = image.heads.map(\.y)
+        let edge = try #require(upper ? heads.min() : heads.max())
+        let rows = upper ? 0..<Int((edge - 1) * image.scale) : Int((edge + 1) * image.scale)..<image.key.height
+        let x = Int(image.cursor(tick) * image.scale)
+        var layers = 0
+        var ink = false
+        for y in rows {
+            let dark = image.pixels[4 * (y * image.key.width + x)] < 128
+            if dark && !ink { layers += 1 }
+            ink = dark
+        }
+        return layers
+    }
+
+    @Test func detachedShortNotesBeamOverASustainedPartWithoutExtendingHighlights() throws {
+        // The extra chord at 480 would otherwise take the short line's voice.
+        let midi = try song(
+            [(0, 3840, 60), (480, 720, 72)], ppq: 960,
+            additionalTracks: [[(0, 15, 96), (480, 495, 96), (960, 990, 96), (1440, 1470, 96)]])
+        let image = try page(midi, ScoreOptions(bars: 2, annotate: false))
+        #expect(try beamLayers(image, at: 240) == 6)
+        #expect(try beamLayers(image, at: 720) == 0)
+        #expect(try beamLayers(image, at: 1200) == 5)
+        #expect(active(image, 14).count == 2)
+        #expect(active(image, 15).count == 1)
+        #expect(active(image, 480).count == 3)
+        #expect(active(image, 495).count == 2)
+    }
+
+    @Test func printedRestsKeyChangesAndDifferentLinesBreakDetachedBeams() throws {
+        let run: [Event] = [(0, 15, 96), (480, 495, 96)]
+        let options = ScoreOptions(bars: 2, annotate: false)
+        let gap = try song(run, ppq: 960)
+        let staff = Notation(song: gap, options: options).staff(0, upper: true)
+        #expect(staff.contains { $0.rest && $0.end == 480 })
+        #expect(try beamLayers(page(gap, options), at: 240) == 0)
+        let split = try song([(0, 3840, 60)], ppq: 960, additionalTracks: [[run[0]], [run[1]]])
+        #expect(try beamLayers(page(split, options), at: 240) == 0)
+        let change = try song([(0, 3840, 60)], keys: [0: 0, 240: 1], ppq: 960, additionalTracks: [run])
+        var signed = options
+        signed.useKeySignatures = true
+        #expect(try beamLayers(page(change, options), at: 240) == 6)
+        #expect(try beamLayers(page(change, signed), at: 240) == 0)
+    }
+
+    @Test func simultaneousShortAttacksShareAStemButKeepBothReleases() throws {
+        let midi = try song(
+            [(0, 3840, 60)], ppq: 960,
+            additionalTracks: [[(0, 15, 96), (240, 255, 96), (240, 295, 100), (480, 495, 96)]])
+        let options = ScoreOptions(bars: 2, annotate: false)
+        let staff = Notation(song: midi, options: options).staff(0, upper: true)
+        let chord = try #require(staff.first { $0.tick == 240 })
+        #expect(chord.heads.map(\.off) == [255, 295])
+        #expect(chord.rhythm.beams == 4)
+        let image = try page(midi, options)
+        #expect(try beamLayers(image, at: 120) == 4)
+        #expect(try beamLayers(image, at: 360) == 4)
+        #expect(active(image, 255).count == 2)
+        #expect(active(image, 295).count == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func detachedOuterPulsesBeamInPairsInCommonTime(upper: Bool) throws {
+        let pitch = upper ? 96 : 24
+        let pulses: [Event] = (0..<4).map { ($0 * 960, $0 * 960 + 30, pitch) }
+        let midi = try song([(0, 3840, upper ? 60 : 52)], ppq: 960, additionalTracks: [pulses])
+        let image = try page(midi, ScoreOptions(bars: 2, annotate: false))
+        #expect(try beamLayers(image, at: 480, upper: upper) == 5)
+        #expect(try beamLayers(image, at: 1440, upper: upper) == 0)
+        #expect(try beamLayers(image, at: 2400, upper: upper) == 5)
+    }
+
     @Test func shortBassBlocksLeaveRestsAndLowRunsBeamUp() throws {
         let pitches = [26, 29, 33, 38, 41, 45, 50, 53, 57]
         var values = [Event]()
