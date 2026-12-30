@@ -10,7 +10,7 @@
 
 ## Reviewing and merging open pull requests
 
-When asked to review and merge open PRs, review each one against its stated purpose. If their goals conflict, adjust the implementation to reconcile the intended behaviors and verify them together. Merge the requested PRs into `main`.
+When asked to review and merge open PRs, review each one against its stated purpose. If their goals conflict, adjust the implementation to reconcile the intended behaviors and verify them together. Use only **Squash and merge** to merge each requested PR into `main`.
 
 After merging, run `./build-app.sh` on this Mac from the updated `main`. Give the author the path to the resulting `dist/Cascanto.app` so they can test it.
 
