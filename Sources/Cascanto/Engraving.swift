@@ -601,7 +601,7 @@ private final class Paper {
         // without changing which part carries the running melody.
         let runs = voices.values.filter { indices in
             zip(indices, indices.dropFirst()).contains { a, b in
-                staff[a].rhythm.beams > 0 && staff[b].rhythm.beams > 0 && staff[a].end == staff[b].tick
+                staff[b].canBeam(after: staff[a])
             }
         }
         let lowRun =
@@ -626,23 +626,32 @@ private final class Paper {
                 } else if first.rhythm.beams > 0 && first.marks.beam == nil {
                     // Four straight eighths form a half-bar group in 4/4.
                     // Subdivided beats and tuplets retain their individual beams.
-                    let pair =
-                        measure.meter == Meter() && first.rhythm.denominator == 8
+                    let startsHalfBar =
+                        measure.meter == Meter() && (first.tick - measure.start).isMultiple(of: 2 * beat)
+                    let eighths =
+                        startsHalfBar && first.rhythm.denominator == 8
                         && first.rhythm.dots == 0 && first.rhythm.tuplet == 0
-                        && (first.tick - measure.start) % (2 * beat) == 0
                         && i + 3 < indices.count
                         && (1...3).allSatisfy { k in
                             let c = staff[indices[i + k]]
                             return c.rhythm.denominator == 8 && c.rhythm.dots == 0
                                 && c.rhythm.tuplet == 0 && c.tick == first.tick + k * ppq / 2
                         }
-                    let span = pair ? beat * 2 : beat
+                    // Two detached attacks on consecutive beats can share the
+                    // same half-bar span in the outer voice, clear of inner chords.
+                    let repeated =
+                        startsHalfBar && voice == 0 && first.rhythm.beams >= 3
+                        && j < indices.count && staff[indices[j]].detachedBeam
+                        && staff[indices[j]].tick == first.tick + beat
+                        && staff[indices[j]].rhythm.beams == first.rhythm.beams
+                        && (j + 1 == indices.count || staff[indices[j + 1]].tick >= first.tick + 2 * beat)
+                    let span = eighths || repeated ? beat * 2 : beat
                     let group = (first.tick - measure.start) / span
                     let boundary = axis.anchors[axis.anchors.boundary { $0.tick > first.tick }].tick
                     while j < indices.count {
                         let c = staff[indices[j]]
-                        guard c.tick < boundary, c.rhythm.beams > 0, c.marks.beam == nil || c.marks.beam == .middle,
-                            staff[indices[j - 1]].end == c.tick,
+                        guard c.tick < boundary, c.marks.beam == nil || c.marks.beam == .middle,
+                            c.canBeam(after: staff[indices[j - 1]]),
                             (c.tick - measure.start) / span == group,
                             first.rhythm.tuplet == c.rhythm.tuplet,
                             first.rhythm.tuplet == 0 || j - i < first.rhythm.tuplet
@@ -652,8 +661,12 @@ private final class Paper {
                 }
                 let group = Array(indices[i..<j])
                 let up: Bool
+                // Keep detached low blocks outside the staff when another
+                // part already occupies the space above them.
+                let outerBass =
+                    !upper && voice == 0 && voices.count > 1 && group.dropFirst().contains { staff[$0].detachedBeam }
                 let lowAccompaniment =
-                    !upper && group.count > 1
+                    !upper && group.count > 1 && !outerBass
                     && group.allSatisfy { staff[$0].heads.first!.pitch.step < center }
                 if let clef {
                     // Respect explicit stems. In polyphony, odd-numbered written

@@ -83,6 +83,11 @@ struct Chord: Sendable {
     var marks = ScoreMarks()
     var voice = 0
     fileprivate var source = Int.max
+    fileprivate(set) var detachedBeam = false
+
+    func canBeam(after previous: Chord) -> Bool {
+        rhythm.beams > 0 && previous.rhythm.beams > 0 && (previous.end == tick || detachedBeam)
+    }
 
     init(tick: Int, end: Int, rhythm: Rhythm, wholeRest: Bool = false, voice: Int = 0) {
         self.tick = tick
@@ -373,12 +378,17 @@ struct Notation {
                 } else if gate <= beat / 2 && attacks.count > 1 {
                     groupEnd = at + gate
                 }
+                // A burst of detached 64ths or shorter on one line needs one
+                // stem. Keep each head's sounding gate even for unequal releases.
+                let shortChord =
+                    track == nil && options.grid == 0 && gate <= song.ppq / 16 && 2 * gate < gap
+                    && ((i > 0 && at - ticks[i - 1] <= beat) || (next < bar.end && gap <= beat))
                 for n in attacks {
                     var pulse = pattern[n.tick]
                     if let p = pulse, !followsPulse(n, p, at: i, ticks: ticks, onsets: onsets) {
                         pulse = nil
                     }
-                    let shared = gate <= 2 * (n.off - n.tick) && gate <= beat
+                    let shared = shortChord || (gate <= 2 * (n.off - n.tick) && gate <= beat)
                     let end = notatedEnd(
                         n, at: at, bar: bar, next: next, groupEnd: shared ? groupEnd : nil, pulse: pulse)
                     if let p = pulse, let start = p.missingStart, p.start == at && p.end == end {
@@ -582,13 +592,29 @@ struct Notation {
         result.sort { $0.tick == $1.tick ? $0.end > $1.end : $0.tick < $1.tick }
         joinTupletTies(&result)
         var cursor = bar.start
-        assignVoices(&result, upper: upper)
+        let beat = bar.meter.beat(song.ppq)
         var rests = [Chord]()
-        for i in result.indices {
-            let at = result[i].tick
-            if at - cursor > max(1, song.ppq / 64) { rests += parts(cursor, at, measure: bar, rest: true) }
-            cursor = max(cursor, result[i].end)
+        var previousOnLine = [Int: Int]()
+        var continuations = [Int: Int]()
+        for (i, chord) in result.enumerated() {
+            let at = chord.tick
+            if at - cursor > max(1, song.ppq / 64) {
+                rests += parts(cursor, at, measure: bar, rest: true)
+                previousOnLine.removeAll(keepingCapacity: true)
+            }
+            cursor = max(cursor, chord.end)
+            // A sustained part can fill the space between staccato attacks.
+            // Follow the same MIDI line only as far as the next printed rest.
+            if track == nil, let j = previousOnLine.updateValue(i, forKey: chord.source) {
+                let prior = result[j]
+                guard prior.end < at, at - prior.tick <= beat,
+                    prior.rhythm.beams > 0, chord.rhythm.beams > 0,
+                    prior.rhythm.tuplet == 0, chord.rhythm.tuplet == 0
+                else { continue }
+                continuations[j] = i
+            }
         }
+        assignVoices(&result, upper: upper, continuations: continuations)
         let trailing = bar.end - cursor
         if trailing > max(1, song.ppq / 64), trailing * 8 > bar.end - (groups.last?.tick ?? bar.start) {
             rests += parts(cursor, bar.end, measure: bar, rest: true)
@@ -602,13 +628,14 @@ struct Notation {
         var end = 0
         var tuplet = 0
         var source = -1
+        var continuation = -1
         var stepTotal = 0
         var count = 0
     }
 
     /// Continue a beamed line when another voice finishes on the same tick.
     /// Voice parity also controls stem direction in the engraver.
-    private func assignVoices(_ chords: inout [Chord], upper: Bool) {
+    private func assignVoices(_ chords: inout [Chord], upper: Bool, continuations: [Int: Int]) {
         var voices = [Voice]()
         for i in chords.indices {
             chords[i].heads.sort { ($0.pitch.step, $0.pitch.alteration) < ($1.pitch.step, $1.pitch.alteration) }
@@ -616,6 +643,14 @@ struct Notation {
             var best = -1
             var chosen = voices.count
             for (j, voice) in voices.enumerated() where voice.end <= chord.tick {
+                // Reserve a short run's voice if another part arrives first.
+                // An exact rhythmic handoff can still use it.
+                if voice.continuation > i && voice.end < chord.tick { continue }
+                if voice.continuation == i {
+                    chosen = j
+                    chords[i].detachedBeam = true
+                    break
+                }
                 // Completing a tuplet takes precedence over a track change.
                 let continuesTuplet =
                     voice.end == chord.tick && voice.tuplet != 0 && voice.tuplet == chord.rhythm.tuplet
@@ -632,6 +667,7 @@ struct Notation {
             voices[chosen].end = chord.end
             voices[chosen].tuplet = chord.rhythm.tuplet
             voices[chosen].source = chord.source
+            voices[chosen].continuation = continuations[i] ?? -1
             voices[chosen].stepTotal += chord.heads.first!.pitch.step + chord.heads.last!.pitch.step
             voices[chosen].count += 1
         }
