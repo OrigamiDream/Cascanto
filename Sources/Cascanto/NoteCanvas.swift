@@ -87,7 +87,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private struct Drag {
         let start: NSPoint
-        let noteTick: Int
+        let anchorTick: Int
         let handle: Note.Handle
         let original: [Note]
         var preview: [Note]
@@ -583,8 +583,8 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         changeSelection(ids, primary: note.id)
         let notes = selectedNotes
         drag = Drag(
-            start: convert(event.locationInWindow, from: nil), noteTick: note.tick, handle: handle,
-            original: notes, preview: notes, click: click)
+            start: convert(event.locationInWindow, from: nil), anchorTick: handle == .right ? note.off : note.tick,
+            handle: handle, original: notes, preview: notes, click: click)
     }
 
     private func updateMarquee(to point: NSPoint) {
@@ -760,12 +760,10 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             ticks = 0
         } else if grid == 0 || modifiers.contains(.option) {
             ticks = Int(delta.rounded())
-        } else if drag.handle == .body {
-            // Snap the grabbed note's start, then move the whole selection by the same amount.
-            let target = snappedTick(Double(drag.noteTick) + delta)
-            ticks = Int(target.rounded()) - drag.noteTick
         } else {
-            ticks = Int(((delta / step).rounded() * step).rounded())
+            // Snap the grabbed edge or note start, then apply one delta to the selection.
+            let target = snappedTick(Double(drag.anchorTick) + delta)
+            ticks = Int(target.rounded()) - drag.anchorTick
         }
         let pitch = Int((dy / row).rounded())
         drag.preview = drag.original.adjusted(drag.handle, ticks: ticks, semitones: pitch, end: song.editEnd)

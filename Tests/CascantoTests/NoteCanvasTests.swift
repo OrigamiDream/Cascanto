@@ -17,6 +17,32 @@ extension NoteCanvas {
     fileprivate func editorElements() throws -> [NSAccessibilityElement] {
         try #require(accessibilityChildren()).compactMap { $0 as? NSAccessibilityElement }
     }
+
+    fileprivate func dragNote(
+        _ index: Int, _ handle: Note.Handle = .body, dx: Double, dy: Double = 0, flags: NSEvent.ModifierFlags = []
+    ) throws {
+        let window = try #require(window)
+        let notes = try editorElements().filter { $0.accessibilityRole() == .button }
+        try #require(notes.indices.contains(index))
+        let rect = window.convertFromScreen(notes[index].accessibilityFrame())
+        let x =
+            switch handle {
+            case .body: rect.midX
+            case .left: rect.minX + 2
+            case .right: rect.maxX - 2
+            }
+        let start = NSPoint(x: x, y: rect.midY)
+        let end = NSPoint(x: start.x + dx, y: start.y + dy)
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        mouseDown(with: try event(.leftMouseDown, start))
+        mouseDragged(with: try event(.leftMouseDragged, end))
+        mouseUp(with: try event(.leftMouseUp, end))
+    }
 }
 
 @MainActor struct NoteCanvasTests {
@@ -415,7 +441,7 @@ extension NoteCanvas {
         #expect(result.tick == third.tick && result.off == third.off + Int((stretched + right - handle).rounded()))
     }
 
-    @Test func draggingSnapsTheGrabbedNoteStartAndKeepsGroupTiming() throws {
+    private func snapEditor() throws -> (Player, EditorTools, NoteCanvas, StudioWindow) {
         _ = NSApplication.shared
         // Two off-grid attacks at ticks 7 and 109. The second 3/8 bar starts at tick 144.
         let events: [UInt8] = [
@@ -436,52 +462,70 @@ extension NoteCanvas {
         let frame = NSRect(x: 0, y: 0, width: 960, height: 640)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         let controller = StudioWindow(window: window)
-        defer { controller.close() }
         window.contentView = canvas
         canvas.fit(to: frame.size)
         canvas.toggleFocusedTrack(nil)
+        return (player, tools, canvas, controller)
+    }
 
-        func drag(_ index: Int, dx: Double, dy: Double = 0, flags: NSEvent.ModifierFlags = []) throws {
-            let notes = try canvas.editorElements().filter { $0.accessibilityRole() == .button }
-            try #require(notes.indices.contains(index))
-            let rect = window.convertFromScreen(notes[index].accessibilityFrame())
-            let start = NSPoint(x: rect.midX, y: rect.midY)
-            let end = NSPoint(x: start.x + dx, y: start.y + dy)
-            func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
-                try #require(
-                    NSEvent.mouseEvent(
-                        with: type, location: point, modifierFlags: flags, timestamp: 0,
-                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-            }
-            canvas.mouseDown(with: try event(.leftMouseDown, start))
-            canvas.mouseDragged(with: try event(.leftMouseDragged, end))
-            canvas.mouseUp(with: try event(.leftMouseUp, end))
-        }
-
-        try drag(0, dx: 24)
+    @Test func draggingSnapsTheGrabbedNoteStartAndKeepsGroupTiming() throws {
+        let (player, tools, canvas, controller) = try snapEditor()
+        defer { controller.close() }
+        try canvas.dragNote(0, dx: 24)
         #expect(player.song?.notes[0].tick == 24)
         #expect(player.song?.notes[0].off == 65)
-        try drag(0, dx: -5, flags: .option)
+        try canvas.dragNote(0, dx: -5, flags: .option)
         #expect(player.song?.notes[0].tick == 19)
-        try drag(0, dx: 0, dy: 22)
+        try canvas.dragNote(0, dx: 0, dy: 22)
         #expect(player.song?.notes[0].pitch == 61 && player.song?.notes[0].tick == 19)
-        try drag(0, dx: 6, dy: -22, flags: .shift)
+        try canvas.dragNote(0, dx: 6, dy: -22, flags: .shift)
         #expect(player.song?.notes[0].pitch == 60 && player.song?.notes[0].tick == 19)
 
         // A quarter-note grid restarts at the barline. Grab the later note of the pair.
         canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: 4)
         canvas.selectAll(nil)
-        try drag(1, dx: 64)
+        try canvas.dragNote(1, dx: 64)
         #expect(player.song?.notes.map(\.tick) == [54, 144])
         #expect(player.song?.notes.map(\.off) == [95, 199])
-        try drag(1, dx: -5)
+        try canvas.dragNote(1, dx: -5)
         #expect(player.song?.notes.map(\.tick) == [54, 144])
-        try drag(1, dx: 149)
+        try canvas.dragNote(1, dx: 149)
         #expect(player.song?.notes.map(\.tick) == [198, 288])
 
         // Even a small drag can move an off-grid start across the midpoint between grid lines.
-        try drag(0, dx: -8)
+        try canvas.dragNote(0, dx: -8)
         #expect(player.song?.notes.map(\.tick) == [144, 234])
+    }
+
+    @Test func resizingSnapsEitherGrabbedEdgeAndKeepsTheOppositeEdgeFixed() throws {
+        let (player, tools, canvas, controller) = try snapEditor()
+        defer { controller.close() }
+
+        // The second note spans ticks 109...164 on a 24-tick grid.
+        try canvas.dragNote(1, .left, dx: -7)
+        #expect(player.song?.notes[1].tick == 96 && player.song?.notes[1].off == 164)
+        // The edge passes the midpoint at 180 even though the pointer is still just inside it.
+        try canvas.dragNote(1, .right, dx: 18)
+        #expect(player.song?.notes[1].tick == 96 && player.song?.notes[1].off == 192)
+
+        try canvas.dragNote(1, .left, dx: 13, flags: .option)
+        try canvas.dragNote(1, .right, dx: -5, flags: .option)
+        #expect(player.song?.notes[1].tick == 109 && player.song?.notes[1].off == 187)
+
+        // Only the grabbed edge snaps. The other selected edge moves by the same amount.
+        canvas.selectAll(nil)
+        try canvas.dragNote(1, .left, dx: 8)
+        #expect(player.song?.notes.map(\.tick) == [18, 120])
+        #expect(player.song?.notes.map(\.off) == [48, 187])
+        try canvas.dragNote(1, .right, dx: -16)
+        #expect(player.song?.notes.map(\.tick) == [18, 120])
+        #expect(player.song?.notes.map(\.off) == [29, 168])
+
+        // Resize just the second note back to the 3/8 barline with quarter-note Snap.
+        canvas.selectFirstNote(nil)
+        canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: 4)
+        try canvas.dragNote(1, .right, dx: -30)
+        #expect(player.song?.notes.map(\.off) == [29, 144])
     }
 
     @Test func marqueeShiftClickAndGroupCommandsUseOneEditPerGesture() throws {
