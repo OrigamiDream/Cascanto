@@ -82,7 +82,7 @@ struct NoteEditor: View {
                     Text("Off").tag(0)
                     ForEach([4, 8, 16, 32, 64, 128, 256], id: \.self) { Text("1/\($0)") }
                 }.fixedSize().help(
-                    "Align new and dragged notes to the grid. Choose Off for single-tick precision."
+                    "Align note starts and dragged edges to the grid. Choose Off for single-tick precision."
                 )
                 Divider().frame(height: 16)
                 tool("Zoom Out", image: "minus.magnifyingglass") {
@@ -204,7 +204,7 @@ struct NoteEditor: View {
                 "Drag a selected note or its edge to move or resize the group. While dragging, hold near the left or right edge to scroll. Click the note count to adjust velocities. Control-click for more actions."
             )
             Text(
-                "Snap aligns the start of the note you drag to the nearest grid line. Other selected notes keep their spacing. Resizing and arrow keys use grid steps. Hold Option to bypass Snap."
+                "Snap aligns the start of a moved note or the edge you drag to the nearest grid line. Other selected notes change by the same amount. Hold Option to bypass Snap."
             )
             Divider()
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
