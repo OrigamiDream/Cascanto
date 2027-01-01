@@ -415,6 +415,75 @@ extension NoteCanvas {
         #expect(result.tick == third.tick && result.off == third.off + Int((stretched + right - handle).rounded()))
     }
 
+    @Test func draggingSnapsTheGrabbedNoteStartAndKeepsGroupTiming() throws {
+        _ = NSApplication.shared
+        // Two off-grid attacks at ticks 7 and 109. The second 3/8 bar starts at tick 144.
+        let events: [UInt8] = [
+            0, 0xff, 0x58, 4, 3, 3, 24, 8,
+            7, 0x90, 60, 80, 41, 0x80, 60, 0,
+            61, 0x90, 64, 90, 55, 0x80, 64, 0, 0, 255, 47, 0,
+        ]
+        let file = SongFile(name: "Snap", data: Data(smf([events], ppq: 96)))
+        let song = try SongDecoder().decode(file)
+        let player = Player(output: TestOutput())
+        player.project = Project(files: [file])
+        player.song = song
+        player.editing = true
+        let tools = EditorTools()
+        tools.zoom = 96  // One point per tick.
+        tools.grid = 16
+        let canvas = NoteCanvas(player: player, song: song, tools: tools)
+        let frame = NSRect(x: 0, y: 0, width: 960, height: 640)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let controller = StudioWindow(window: window)
+        defer { controller.close() }
+        window.contentView = canvas
+        canvas.fit(to: frame.size)
+        canvas.toggleFocusedTrack(nil)
+
+        func drag(_ index: Int, dx: Double, dy: Double = 0, flags: NSEvent.ModifierFlags = []) throws {
+            let notes = try canvas.editorElements().filter { $0.accessibilityRole() == .button }
+            try #require(notes.indices.contains(index))
+            let rect = window.convertFromScreen(notes[index].accessibilityFrame())
+            let start = NSPoint(x: rect.midX, y: rect.midY)
+            let end = NSPoint(x: start.x + dx, y: start.y + dy)
+            func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+                try #require(
+                    NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: flags, timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            canvas.mouseDown(with: try event(.leftMouseDown, start))
+            canvas.mouseDragged(with: try event(.leftMouseDragged, end))
+            canvas.mouseUp(with: try event(.leftMouseUp, end))
+        }
+
+        try drag(0, dx: 24)
+        #expect(player.song?.notes[0].tick == 24)
+        #expect(player.song?.notes[0].off == 65)
+        try drag(0, dx: -5, flags: .option)
+        #expect(player.song?.notes[0].tick == 19)
+        try drag(0, dx: 0, dy: 22)
+        #expect(player.song?.notes[0].pitch == 61 && player.song?.notes[0].tick == 19)
+        try drag(0, dx: 6, dy: -22, flags: .shift)
+        #expect(player.song?.notes[0].pitch == 60 && player.song?.notes[0].tick == 19)
+
+        // A quarter-note grid restarts at the barline. Grab the later note of the pair.
+        canvas.update(song: try #require(player.song), position: 0, zoom: tools.zoom, grid: 4)
+        canvas.selectAll(nil)
+        try drag(1, dx: 64)
+        #expect(player.song?.notes.map(\.tick) == [54, 144])
+        #expect(player.song?.notes.map(\.off) == [95, 199])
+        try drag(1, dx: -5)
+        #expect(player.song?.notes.map(\.tick) == [54, 144])
+        try drag(1, dx: 149)
+        #expect(player.song?.notes.map(\.tick) == [198, 288])
+
+        // Even a small drag can move an off-grid start across the midpoint between grid lines.
+        try drag(0, dx: -8)
+        #expect(player.song?.notes.map(\.tick) == [144, 234])
+    }
+
     @Test func marqueeShiftClickAndGroupCommandsUseOneEditPerGesture() throws {
         _ = NSApplication.shared
         // Uneven gates and off-grid attacks. Channel 2 overlaps the first key.

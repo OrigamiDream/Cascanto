@@ -87,6 +87,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
 
     private struct Drag {
         let start: NSPoint
+        let noteTick: Int
         let handle: Note.Handle
         let original: [Note]
         var preview: [Note]
@@ -582,7 +583,7 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         changeSelection(ids, primary: note.id)
         let notes = selectedNotes
         drag = Drag(
-            start: convert(event.locationInWindow, from: nil), handle: handle,
+            start: convert(event.locationInWindow, from: nil), noteTick: note.tick, handle: handle,
             original: notes, preview: notes, click: click)
     }
 
@@ -743,25 +744,31 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
             return true
         }
         guard var drag else { return false }
-        let interval = modifiers.contains(.option) ? 1 : step
-        // Quantize only the displacement. Even with Snap on, a vertical
-        // drag preserves the imported attack, and a move preserves its gate.
         let travel = p.x - drag.start.x
         var dy = drag.start.y - p.y
         // A small amount of pointer movement during a click can represent
         // dozens of MIDI ticks at overview zoom. Wait for an intentional drag.
         guard drag.moved || max(abs(travel), abs(dy)) >= 2 else { return false }
         drag.moved = true
-        var dx = min(visibleRect.maxX, max(left, p.x)) - drag.start.x
         var horizontal = abs(travel) >= min(3, scale)
         if drag.handle == .body && modifiers.contains(.shift) {
             if abs(travel) < abs(dy) { horizontal = false } else { dy = 0 }
         }
-        if !horizontal { dx = 0 }
-        let delta = (dx / scale / interval).rounded() * interval
+        let delta = (min(visibleRect.maxX, max(left, p.x)) - drag.start.x) / scale
+        let ticks: Int
+        if !horizontal {
+            ticks = 0
+        } else if grid == 0 || modifiers.contains(.option) {
+            ticks = Int(delta.rounded())
+        } else if drag.handle == .body {
+            // Snap the grabbed note's start, then move the whole selection by the same amount.
+            let target = snappedTick(Double(drag.noteTick) + delta)
+            ticks = Int(target.rounded()) - drag.noteTick
+        } else {
+            ticks = Int(((delta / step).rounded() * step).rounded())
+        }
         let pitch = Int((dy / row).rounded())
-        drag.preview = drag.original.adjusted(
-            drag.handle, ticks: Int(delta.rounded()), semitones: pitch, end: song.editEnd)
+        drag.preview = drag.original.adjusted(drag.handle, ticks: ticks, semitones: pitch, end: song.editEnd)
         self.drag = drag
         needsDisplay = true
         return horizontal
@@ -816,17 +823,30 @@ final class NoteCanvas: NSView, NSMenuItemValidation {
         needsDisplay = true
     }
 
-    private func insertionTick(_ tick: Double, fine: Bool) -> Double {
-        let interval = fine ? 1 : step
-        let origin = Double(song.measures[song.bar(Int(tick))].start)
-        return origin + ((tick - origin) / interval).rounded() * interval
+    private func gridMeasure(at tick: Int) -> Measure {
+        let bar = song.measures[song.bar(tick)]
+        guard tick >= bar.end, song.editEnd == nil else { return bar }
+        // The ruler extends beyond the last MIDI bar so notes can be dragged into empty measures.
+        let length = max(1, song.ppq * 4 * bar.meter.count / bar.meter.unit)
+        let start = bar.end + (tick - bar.end) / length * length
+        return Measure(start: start, end: start + length, meter: bar.meter)
+    }
+
+    private func snappedTick(_ tick: Double, fine: Bool = false) -> Double {
+        guard grid > 0, !fine else { return tick.rounded() }
+        let bar = gridMeasure(at: Int(tick))
+        let origin = Double(bar.start)
+        let snapped = origin + ((tick - origin) / step).rounded() * step
+        // The final grid interval can be shorter than a full step, as in 3/8 with quarter-note Snap.
+        let end = Double(bar.end)
+        return abs(end - tick) <= abs(snapped - tick) ? end : snapped
     }
 
     private var nextID: Int { player.current?.edits?.nextID ?? -1 }
 
     private func insert(tick: Double, pitch: Int, fine: Bool) {
         guard let i = tools.expanded else { return }
-        let snapped = insertionTick(tick, fine: fine)
+        let snapped = snappedTick(tick, fine: fine)
         let start = Int(snapped.rounded())
         let end = min(song.editEnd ?? Int.max, Int((snapped + (grid == 0 ? Double(song.ppq) : step)).rounded()))
         guard end > start else {
@@ -1155,7 +1175,7 @@ extension NoteCanvas {
     @objc(paste:) func pasteNotes(_ sender: Any?) {
         guard clipboard.canPaste else { return }
         let target = target(sender)
-        let start = Int(insertionTick(target.tick ?? cursorTick, fine: target.fine).rounded())
+        let start = Int(snappedTick(target.tick ?? cursorTick, fine: target.fine).rounded())
         do {
             let notes = try clipboard.read().notes(at: start, in: song, lane: lanes[target.lane], firstID: nextID)
             open(target)
@@ -1203,7 +1223,7 @@ extension NoteCanvas {
         case #selector(renameTrack(_:)): return player.current?.id == song.id
         case #selector(insertAtCursor(_:)):
             let destination = target(item)
-            let time = insertionTick(destination.tick ?? cursorTick, fine: destination.fine)
+            let time = snappedTick(destination.tick ?? cursorTick, fine: destination.fine)
             return Int(time.rounded()) < (song.editEnd ?? Int.max)
         case #selector(newNoteVelocity): return true
         default: return tools.expanded != nil
@@ -1522,9 +1542,7 @@ extension NoteCanvas {
             if i < song.measures.count {
                 bar = song.measures[i]
             } else if song.editEnd == nil {
-                bar = Measure(
-                    start: bar.end, end: bar.end + max(1, song.ppq * 4 * bar.meter.count / bar.meter.unit),
-                    meter: bar.meter)
+                bar = gridMeasure(at: bar.end)
             } else {
                 let end = x(bar.end)
                 if end < rect.maxX {
