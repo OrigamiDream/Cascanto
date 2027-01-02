@@ -149,6 +149,68 @@ struct RecentProjectsTests {
         #expect(restored.folders.map(\.name) == ["Scores", "Empty"])
     }
 
+    @Test @MainActor func folderCoversKeepSmallCollagesAndLetEveryLargerProjectTakeCenter() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let files = try (1...24).map { try fixture.write("Song \($0).cascanto") }
+        let projects = fixture.load(files).projects
+        for count in 0...4 {
+            let cover = FolderCover(projects: Array(projects.prefix(count)))
+            #expect(!cover.usesCoverFlow)
+            let cards = cover.cards(focus: 0, incoming: [])
+            #expect(cards.map(\.offset) == Array(0..<count))
+            #expect(cards.map(\.element.id) == cover.projects.map(\.id))
+        }
+        for count in [5, 6, 7, 8, 24] {
+            let cover = FolderCover(projects: Array(projects.prefix(count)))
+            #expect(cover.usesCoverFlow)
+            #expect(cover.index(at: -1, width: 273) == 0)
+            #expect(cover.index(at: 273, width: 273) == count - 1)
+            for index in 0..<count {
+                let x = (CGFloat(index) + 0.5) * 273 / CGFloat(count)
+                let focus = cover.index(at: x, width: 273)
+                #expect(focus == index)
+                let cards = cover.cards(focus: focus, incoming: [])
+                #expect(cards.count == min(count, 7))
+                #expect(Set(cards.map(\.element.id)).count == cards.count)
+                #expect(cards.first { $0.offset == 0 }?.element.id == projects[index].id)
+                #expect(cards.first { $0.offset == -1 }?.element.id == projects[(index + count - 1) % count].id)
+                #expect(cards.first { $0.offset == 1 }?.element.id == projects[(index + 1) % count].id)
+            }
+        }
+    }
+
+    @Test @MainActor func coverFlowTurnsTheOuterEdgesTowardTheViewer() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let files = try (1...7).map { try fixture.write("Song \($0).cascanto") }
+        let cover = FolderCover(projects: fixture.load(files).projects)
+        let front = cover.pose(at: 0)
+        #expect(front.x == 0 && front.turn == 0)
+        for index in 1...3 {
+            let left = cover.pose(at: -index)
+            let right = cover.pose(at: index)
+            #expect(left.x < 0 && left.turn > 0)
+            #expect(right.x > 0 && right.turn < 0)
+            #expect(left.x == -right.x && left.turn == -right.turn)
+            #expect(left.width == right.width && right.width < front.width)
+        }
+    }
+
+    @Test @MainActor func folderCoverBringsArrivalsForwardWithoutChangingRecency() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let files = try (1...12).map { try fixture.write("Song \($0).cascanto") }
+        let cover = FolderCover(projects: fixture.load(files).projects)
+        let incoming = Set(cover.projects[5...8].map(\.id))
+        let arrival = cover.cards(focus: 2, incoming: incoming)
+        #expect(arrival.first { $0.offset == 0 }?.element.id == cover.projects[5].id)
+        #expect(incoming.isSubset(of: Set(arrival.map(\.element.id))))
+        let idle = cover.cards(focus: 0, incoming: [])
+        #expect(idle.first { $0.offset == 0 }?.element.id == files[0].standardizedFileURL)
+        #expect(incoming.isDisjoint(with: idle.map(\.element.id)))
+    }
+
     @Test @MainActor func localDragExcludesTheSelectionAndClippedCards() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
